@@ -96,7 +96,7 @@ impl Rules {
                         push(2, "user-added", "", format!("new account created on {}: {}", l.host, sanitize(l.msg)));
                     }
                 }
-                "named" => self.named(l.msg, &mut push),
+                "named" => self.named(l.msg, now, &mut push),
                 "znc" => {
                     let m = l.msg.to_lowercase();
                     if m.contains("fail") && (m.contains("login") || m.contains("auth") || m.contains("password")) {
@@ -138,6 +138,12 @@ impl Rules {
                 push(3, "internal-blocked", &src, format!("internal host {src} blocked going to {dst} {proto}/{dpt} (lateral movement?)"));
             } else {
                 push(5, "fwd-drop", &src, format!("{proto}/{dpt} → {dst}"));
+                if dpt == "53" {
+                    let thr = self.cfg.thresholds.dns_drops_per_min;
+                    if self.crosses("dns-flood", "", now, 60, thr) {
+                        push(3, "dns-flood", "", format!("{thr}+ blocked DNS packets to ns in 1 min (latest from {src}): reflection/flood attempt, firewall is dropping it"));
+                    }
+                }
             }
         }
     }
@@ -167,8 +173,15 @@ impl Rules {
         }
     }
 
-    fn named(&self, msg: &str, push: &mut impl FnMut(u8, &'static str, &str, String)) {
+    fn named(&mut self, msg: &str, now: u64, push: &mut impl FnMut(u8, &'static str, &str, String)) {
         let ip = first_ipv4(msg).unwrap_or("").to_string();
+        if msg.contains("(REFUSED)") || msg.contains("rate limit") {
+            let thr = self.cfg.thresholds.dns_refused_per_min;
+            if self.crosses("dns-refused", "", now, 60, thr) {
+                push(3, "dns-refused-burst", &ip, format!("{thr}+ refused/rate-limited DNS answers in 1 min (latest client {ip}): queries are reaching BIND, check the .221 firewall rule"));
+            }
+            return;
+        }
         if msg.contains("denied") && (msg.contains("AXFR") || msg.contains("IXFR") || msg.contains("transfer")) {
             push(4, "dns-axfr-denied", &ip, format!("zone transfer refused for {ip}"));
         } else if msg.contains("transfer of") && msg.contains("started") {
@@ -286,6 +299,20 @@ mod tests {
         assert!(e.iter().any(|x| x.rule == "web-probe"));
         assert!(e.iter().any(|x| x.rule == "honey-login" && !x.text.contains("hunter2")));
         assert!(e.iter().any(|x| x.rule == "multi-vector" && x.level == 3));
+    }
+    #[test]
+    fn dns_flood() {
+        let mut r = Rules::new(&Config::default());
+        let mut out = Vec::new();
+        for _ in 0..300 {
+            r.process("2026-11-29T16:00:00+00:00 irc kernel: FWD-DROP: IN=enp5s0f0 OUT=incusbr0 SRC=34.53.155.213 DST=10.10.10.221 PROTO=UDP SPT=31250 DPT=53", 1000, &mut out);
+        }
+        assert_eq!(out.iter().filter(|e| e.rule == "dns-flood" && e.level == 3).count(), 1);
+        let mut out2 = Vec::new();
+        for _ in 0..200 {
+            r.process("2026-11-29T13:30:00+00:00 ns named: client @0x7f 34.53.155.213#31250 (duo.nl): query failed (REFUSED) for duo.nl/IN/ANY at query.c:5745", 1000, &mut out2);
+        }
+        assert_eq!(out2.iter().filter(|e| e.rule == "dns-refused-burst").count(), 1);
     }
     #[test]
     fn honey_out() {

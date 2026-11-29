@@ -43,6 +43,10 @@ pub struct Thresholds {
     pub web_probe_per_ip_10m: usize,
     pub web_5xx_global_5m: usize,
     pub honey_logins_per_ip_10m: usize,
+    /// Dropped port-53 packets to ns per minute (firewall now only admits Hurricane Electric).
+    pub dns_drops_per_min: usize,
+    /// REFUSED / rate-limited answers from BIND per minute (backup signal if traffic gets through).
+    pub dns_refused_per_min: usize,
 }
 
 impl Default for Thresholds {
@@ -55,6 +59,8 @@ impl Default for Thresholds {
             web_probe_per_ip_10m: 15,
             web_5xx_global_5m: 20,
             honey_logins_per_ip_10m: 25,
+            dns_drops_per_min: 300,
+            dns_refused_per_min: 200,
         }
     }
 }
