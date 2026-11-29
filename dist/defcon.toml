@@ -27,3 +27,13 @@ web_4xx_per_ip_5m       = 60
 web_probe_per_ip_10m    = 15
 web_5xx_global_5m       = 20
 honey_logins_per_ip_10m = 25
+
+# Per-host dead-man (defcon 0.2): hosts that must log something (heartbeat timers send a
+# line every 5 min) and the allowed silence in minutes. Silence -> DEFCON 2 host-silence.
+# Listing this table replaces the defaults, so list every host you want watched.
+[expect_hosts]
+irc   = 15
+www   = 15
+ns    = 15
+znc   = 15
+honey = 15

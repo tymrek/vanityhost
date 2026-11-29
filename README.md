@@ -8,7 +8,7 @@ on logmon, scores events with regex/JSON rules, and alerts:
 | 5 | normal (web hits, crawlers, telescope noise, your logins) | hourly summary file only |
 | 4 | hostile but routine (probes, honeypot logins, scanners) | hourly summary file only |
 | 3 | notable (bursts, multi-vector IPs, sudo failures, lateral blocks) | one Discord summary every 15 min |
-| 2 | serious (ssh reaching sshd from outside, honeypot egress, new account, log silence) | Discord @you + ntfy p4, repeat 30 min, p5 after 1 h, until ✅ |
+| 2 | serious (ssh reaching sshd from outside, honeypot egress, new account, log silence, a watched host silent 15 min) | Discord @you + ntfy p4, repeat 30 min, p5 after 1 h, until ✅ |
 | 1 | critical (successful ssh from an untrusted IP) | Discord @everyone + ntfy p5, repeat 5 min until ✅ |
 
 Acknowledge by tapping the ✅ the bot puts under its own message. Acked items stay quiet

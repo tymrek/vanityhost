@@ -7,7 +7,7 @@ mod util;
 
 use config::{Config, Secrets};
 use rules::{Ev, Rules};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::BufRead;
 use std::time::Duration;
 
@@ -67,6 +67,10 @@ fn main() {
 
     let (mut lines, mut evs) = (Vec::new(), Vec::new());
     let (mut last_line, mut silent, mut last_tick, mut last_prune) = (start, false, 0, start);
+    // Per-host dead-man: every expected host starts with a full grace period.
+    let mut seen: HashMap<String, u64> = cfg.expect_hosts.keys().map(|h| (h.clone(), start)).collect();
+    let mut quiet: HashSet<String> = HashSet::new();
+    let mut last_host_check = start;
     loop {
         let now = util::now();
         lines.clear();
@@ -79,7 +83,37 @@ fn main() {
             }
         }
         for l in &lines {
+            if let Some(parts) = rules::split(l) {
+                match seen.get_mut(parts.host) {
+                    Some(t) => *t = now,
+                    None => {
+                        seen.insert(parts.host.to_string(), now);
+                    }
+                }
+            }
             rules.process(l, now, &mut evs);
+        }
+        if now >= last_host_check + 30 {
+            last_host_check = now;
+            for (host, mins) in &cfg.expect_hosts {
+                let last = seen.get(host).copied().unwrap_or(start);
+                if now > last + mins * 60 {
+                    if quiet.insert(host.clone()) {
+                        evs.push(Ev {
+                            level: 2,
+                            rule: "host-silence",
+                            key: host.clone(),
+                            host: host.clone(),
+                            text: format!(
+                                "no log lines or heartbeats from {host} for {} min: container down, rsyslog stopped, or someone went dark",
+                                (now - last) / 60
+                            ),
+                        });
+                    }
+                } else if quiet.remove(host) {
+                    eprintln!("defcon: {host} is logging again");
+                }
+            }
         }
         if !silent && now > last_line + cfg.silence_minutes * 60 {
             silent = true;

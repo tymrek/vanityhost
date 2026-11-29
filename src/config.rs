@@ -1,4 +1,5 @@
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 
 #[derive(Deserialize, Clone)]
@@ -28,6 +29,9 @@ pub struct Config {
     /// Destination ports the honeypot may legitimately reach (DNS, NTP).
     pub honey_out_ignore_ports: Vec<u16>,
     pub thresholds: Thresholds,
+    /// Hosts that must be heard from (any line, heartbeats included), with the
+    /// allowed silence in minutes. A host quiet for longer pages DEFCON 2.
+    pub expect_hosts: BTreeMap<String, u64>,
 }
 
 #[derive(Deserialize, Clone)]
@@ -85,6 +89,7 @@ impl Default for Config {
             ]),
             honey_out_ignore_ports: vec![53, 123],
             thresholds: Thresholds::default(),
+            expect_hosts: ["irc", "www", "ns", "znc", "honey"].iter().map(|h| (h.to_string(), 15)).collect(),
         }
     }
 }
