@@ -1,0 +1,29 @@
+# /etc/defcon/defcon.toml — every key is optional; these are the built-in defaults.
+# Secrets live in secrets.toml, never here.
+
+log_dir   = "/var/log/remote"            # rsyslog writes <host>/<program>.log here
+out_dir   = "/var/spool/logmon/defcon"   # hourly summaries; crash pulls these for the Ollama digest
+state_dir = "/var/lib/defcon"            # 'level' file holds the current DEFCON number
+secrets   = "/etc/defcon/secrets.toml"
+
+# Sources that are "us": home, WireGuard, backnet.
+trusted = ["203.0.113.10", "10.20.0.0/24", "10.10.10.0/24", "127.0.0.0/8"]
+
+silence_minutes     = 15   # no log lines this long -> DEFCON 2
+batch_minutes       = 15   # DEFCON 3 summary interval
+suppress_hours      = 6    # after ack/report, don't re-alert the same thing at the same level
+d2_repeat_minutes   = 30
+d2_escalate_minutes = 60   # unacked DEFCON 2 -> ntfy priority 5
+d1_repeat_minutes   = 5
+ack_poll_seconds    = 30
+keep_days           = 30
+
+honey_out_ignore_ports = [53, 123]
+
+[thresholds]
+scanner_per_ip_10m      = 200
+telescope_global_1m     = 1000
+web_4xx_per_ip_5m       = 60
+web_probe_per_ip_10m    = 15
+web_5xx_global_5m       = 20
+honey_logins_per_ip_10m = 25

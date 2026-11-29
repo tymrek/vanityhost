@@ -1,0 +1,139 @@
+use serde::Deserialize;
+use std::net::Ipv4Addr;
+
+#[derive(Deserialize, Clone)]
+#[serde(default)]
+pub struct Config {
+    /// Directory written by rsyslog: <dir>/<host>/<program>.log
+    pub log_dir: String,
+    /// Hourly/daily summaries for the nightly Ollama digest (pulled by crash via rrsync).
+    pub out_dir: String,
+    /// Small state files (current level).
+    pub state_dir: String,
+    pub secrets: String,
+    /// Sources treated as "us": home IP, WireGuard net, backnet.
+    pub trusted: Vec<String>,
+    pub silence_minutes: u64,
+    pub batch_minutes: u64,
+    pub suppress_hours: u64,
+    pub d2_repeat_minutes: u64,
+    pub d2_escalate_minutes: u64,
+    pub d1_repeat_minutes: u64,
+    pub ack_poll_seconds: u64,
+    pub keep_days: u64,
+    /// Substrings (lowercase) in a request URI that mark it as a probe.
+    pub attack_paths: Vec<String>,
+    /// User-Agent substrings (lowercase) for well-behaved crawlers.
+    pub crawlers: Vec<String>,
+    /// Destination ports the honeypot may legitimately reach (DNS, NTP).
+    pub honey_out_ignore_ports: Vec<u16>,
+    pub thresholds: Thresholds,
+}
+
+#[derive(Deserialize, Clone)]
+#[serde(default)]
+pub struct Thresholds {
+    pub scanner_per_ip_10m: usize,
+    pub telescope_global_1m: usize,
+    pub web_4xx_per_ip_5m: usize,
+    pub web_probe_per_ip_10m: usize,
+    pub web_5xx_global_5m: usize,
+    pub honey_logins_per_ip_10m: usize,
+}
+
+impl Default for Thresholds {
+    fn default() -> Self {
+        Thresholds {
+            scanner_per_ip_10m: 200,
+            // nft logs the telescope at 20/s = 1200/min; ~1000 means the limiter is saturated.
+            telescope_global_1m: 1000,
+            web_4xx_per_ip_5m: 60,
+            web_probe_per_ip_10m: 15,
+            web_5xx_global_5m: 20,
+            honey_logins_per_ip_10m: 25,
+        }
+    }
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect();
+        Config {
+            log_dir: "/var/log/remote".into(),
+            out_dir: "/var/spool/logmon/defcon".into(),
+            state_dir: "/var/lib/defcon".into(),
+            secrets: "/etc/defcon/secrets.toml".into(),
+            trusted: s(&["203.0.113.10", "10.20.0.0/24", "10.10.10.0/24", "127.0.0.0/8"]),
+            silence_minutes: 15,
+            batch_minutes: 15,
+            suppress_hours: 6,
+            d2_repeat_minutes: 30,
+            d2_escalate_minutes: 60,
+            d1_repeat_minutes: 5,
+            ack_poll_seconds: 30,
+            keep_days: 30,
+            attack_paths: s(&[
+                "wp-login", "wp-admin", "xmlrpc.php", "/.env", "/.git", "phpmyadmin", "/cgi-bin",
+                "../", "%2e%2e", "/etc/passwd", "/vendor/phpunit", "/boaform", "/actuator",
+                "/.aws", "/config.json", "/server-status", "/shell", "eval-stdin", "/hnap1",
+                "/owa/", "/autodiscover", "/.ds_store", "/solr/", "/console", "/manager/html",
+                "jndi:", "${", "<script", "union select", "/.svn", "/backup", ".sql",
+            ]),
+            crawlers: s(&[
+                "googlebot", "bingbot", "duckduckbot", "applebot", "yandexbot", "baiduspider",
+                "facebookexternalhit", "linkedinbot", "twitterbot", "discordbot", "slurp",
+            ]),
+            honey_out_ignore_ports: vec![53, 123],
+            thresholds: Thresholds::default(),
+        }
+    }
+}
+
+#[derive(Deserialize, Clone)]
+pub struct Secrets {
+    pub discord_token: String,
+    pub discord_channel: String,
+    pub discord_user: String,
+    pub ntfy_url: String,
+}
+
+pub fn load<T: for<'de> Deserialize<'de>>(path: &str) -> Result<T, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+    toml::from_str(&text).map_err(|e| format!("{path}: {e}"))
+}
+
+#[derive(Clone)]
+pub struct Net {
+    addr: u32,
+    mask: u32,
+}
+
+impl Net {
+    pub fn parse(s: &str) -> Option<Net> {
+        let (a, bits) = match s.split_once('/') {
+            Some((a, b)) => (a, b.parse::<u32>().ok()?),
+            None => (s, 32),
+        };
+        let ip: Ipv4Addr = a.trim().parse().ok()?;
+        if bits > 32 {
+            return None;
+        }
+        let mask = if bits == 0 { 0 } else { u32::MAX << (32 - bits) };
+        Some(Net { addr: u32::from(ip) & mask, mask })
+    }
+}
+
+#[derive(Clone)]
+pub struct NetList(pub Vec<Net>);
+
+impl NetList {
+    pub fn contains(&self, ip: &str) -> bool {
+        match ip.parse::<Ipv4Addr>() {
+            Ok(ip) => {
+                let v = u32::from(ip);
+                self.0.iter().any(|n| v & n.mask == n.addr)
+            }
+            Err(_) => false,
+        }
+    }
+}
