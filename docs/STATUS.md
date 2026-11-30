@@ -119,6 +119,7 @@ Last updated: 2026-11-30. Plan and rules: `CLAUDE.md`. Reference system: `~/clus
 | 15 | Generalise | Domain → `example.com`; user name → configurable `admin_user`; tunnel → `wg0` default; owner name → `AUTHORS`. Private defaults (10.10.10.0/24 …) stay. |
 | 16 | Real-values file | Renamed to `private.toml` so the blocklisted name never appears in tracked files. |
 | 17 | Commit identity | Keep the current git author/committer identity; check-private doesn't scan identity fields. |
+| 18 | Publishing | `main` fast-forwarded to `v0.1` and pushed (no force). Backup branch gone; reflogs expired and gc'd, so only the squashed root and later commits remain locally. |
 
 ## Not settings (by design)
 
@@ -141,9 +142,17 @@ The full plan (milestones M0–M3, release track, operator decisions R1–R6) is
    never the production tunnel (changing WireGuard on crash needs approval first).
 2. Plan step 4 onward: phases, firewall and WireGuard first. Every script stays
    shellcheck-clean (`shellcheck` on bash, `-s sh` for sh parts) before it's committed.
-3. When ready to publish: push `main`/`v0.1` (never `pre-squash-backup`), then delete the
-   backup branch once you're satisfied.
 
 ## Open questions
 
-None open.
+From `docs/ROADMAP.md` ("Decisions needed from the operator"). Each row gives the
+roadmap's suggested default; none is decided yet.
+
+| # | Question | Suggested default | Blocks |
+|---|----------|-------------------|--------|
+| R1 | Template engine: stdlib `string.Template` or Jinja2 | stdlib (no dependency on the host) | M1a templates + renderer |
+| R2 | defcon/clusterwatch: move into this repo or submodules | move into `components/` | M1 phase 07-defcon, release track |
+| R3 | License | Apache-2.0 OR MIT | release track (before going public) |
+| R4 | CMS admin access path for WireGuard clients: split-horizon DNS in ns, or hosts entries | split-horizon view in BIND for 10.20.0.0/24 | M3 |
+| R5 | Default passive FTP range size | 50 ports | M2e ftp role |
+| R6 | Do customer sites get their own Incus project (separate quotas/limits) | not in v0.2; revisit with M3 | M2c / M3 |
