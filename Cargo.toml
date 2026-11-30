@@ -1,0 +1,13 @@
+[package]
+name = "clusterwatch"
+version = "0.1.0"
+edition = "2021"
+description = "Desktop log viewer for the example.com cluster (tabs per source, activity highlight, WireGuard aware)"
+
+[dependencies]
+eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+strip = true

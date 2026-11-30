@@ -1,0 +1,502 @@
+//! clusterwatch — desktop view of the example.com cluster logs.
+//!
+//! One tab per source, each fed by the read-only viewer scripts on irc over ssh
+//! (`ssh irc weblog -n 200` etc.). Tabs light up on new activity, the status bar
+//! shows WireGuard, the DEFCON level and disk use (from logmon's heartbeat), and
+//! the tunnel is started automatically if it is down when the app launches.
+
+use eframe::egui::{self, text::LayoutJob, Color32, FontId, RichText, TextFormat};
+use std::collections::VecDeque;
+use std::io::{BufRead, BufReader, Read};
+use std::process::{Child, Command, Stdio};
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+const HOST: &str = "irc";
+const WG_IF: &str = "wg0";
+const WG_UNIT: &str = "wg-quick@wg0";
+const MAX_LINES: usize = 5000;
+const HB_REMOTE: &str = "logmon@10.10.10.224:defcon/heartbeat";
+const HB_KEY: &str = ".ssh/logmon_ed25519";
+
+enum Msg {
+    Line(String),
+    Replace(Vec<String>),
+    Status(String),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Stream,
+    Every(u64),
+}
+
+struct Tab {
+    title: &'static str,
+    lines: VecDeque<String>,
+    unread: usize,
+    alert: bool,
+    status: String,
+    rx: mpsc::Receiver<Msg>,
+    filter: String,
+    follow: bool,
+    kind: Kind,
+}
+
+#[derive(Default, Clone)]
+struct Health {
+    wg_up: bool,
+    level: Option<u8>,
+    defcon: String,
+    disk: String,
+    hb_age: Option<u64>,
+    note: String,
+}
+
+struct App {
+    tabs: Vec<Tab>,
+    sel: usize,
+    health: Arc<Mutex<Health>>,
+    children: Arc<Mutex<Vec<Child>>>,
+    dark: bool,
+    wg_msg: String,
+}
+
+fn home() -> String {
+    std::env::var("HOME").unwrap_or_else(|_| ".".into())
+}
+
+fn wg_up() -> bool {
+    Command::new("ip")
+        .args(["link", "show", WG_IF])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+/// Uses polkit: no prompt with the clusterwatch polkit rule, else the desktop asks for a password.
+fn start_wg() -> String {
+    match Command::new("systemctl").args(["start", WG_UNIT]).output() {
+        Ok(o) if o.status.success() => "WireGuard started".into(),
+        Ok(o) => format!("WireGuard start failed: {}", String::from_utf8_lossy(&o.stderr).trim()),
+        Err(e) => format!("WireGuard start failed: {e}"),
+    }
+}
+
+fn ssh_cmd(remote: &[String]) -> Command {
+    let mut c = Command::new("ssh");
+    c.args(["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", HOST]);
+    c.args(remote);
+    c
+}
+
+fn spawn_stream(remote: Vec<String>, tx: mpsc::Sender<Msg>, children: Arc<Mutex<Vec<Child>>>, ctx: egui::Context) {
+    thread::spawn(move || {
+        let mut first = true;
+        loop {
+            if !wg_up() {
+                let _ = tx.send(Msg::Status("waiting for WireGuard".into()));
+                ctx.request_repaint();
+                thread::sleep(Duration::from_secs(5));
+                continue;
+            }
+            let mut args = remote.clone();
+            args.extend(["-n".to_string(), if first { "200" } else { "20" }.to_string()]);
+            let child = ssh_cmd(&args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
+            let mut child = match child {
+                Ok(c) => c,
+                Err(e) => {
+                    let _ = tx.send(Msg::Status(format!("cannot run ssh: {e}")));
+                    thread::sleep(Duration::from_secs(30));
+                    continue;
+                }
+            };
+            let out = child.stdout.take().unwrap();
+            let mut err = child.stderr.take().unwrap();
+            let pid = child.id();
+            children.lock().unwrap().push(child);
+            let _ = tx.send(Msg::Status("live".into()));
+            ctx.request_repaint();
+            for line in BufReader::new(out).lines().map_while(Result::ok) {
+                if tx.send(Msg::Line(line)).is_err() {
+                    return;
+                }
+                ctx.request_repaint();
+            }
+            let mut e = String::new();
+            let _ = err.read_to_string(&mut e);
+            {
+                let mut ch = children.lock().unwrap();
+                if let Some(i) = ch.iter().position(|c| c.id() == pid) {
+                    let mut c = ch.remove(i);
+                    let _ = c.wait();
+                }
+            }
+            let reason = e.lines().last().unwrap_or("connection closed").to_string();
+            let hint = if reason.contains("Permission denied") { " (ssh key not loaded? run ssh-add)" } else { "" };
+            let _ = tx.send(Msg::Status(format!("disconnected: {reason}{hint}; retrying in 10 s")));
+            ctx.request_repaint();
+            first = false;
+            thread::sleep(Duration::from_secs(10));
+        }
+    });
+}
+
+fn spawn_every(remote: Vec<String>, secs: u64, tx: mpsc::Sender<Msg>, ctx: egui::Context) {
+    thread::spawn(move || loop {
+        if !wg_up() {
+            let _ = tx.send(Msg::Status("waiting for WireGuard".into()));
+        } else {
+            let _ = tx.send(Msg::Status("running…".into()));
+            ctx.request_repaint();
+            match ssh_cmd(&remote).stdin(Stdio::null()).output() {
+                Ok(o) if o.status.success() => {
+                    let lines = String::from_utf8_lossy(&o.stdout).lines().map(String::from).collect();
+                    let _ = tx.send(Msg::Replace(lines));
+                    let _ = tx.send(Msg::Status(format!("updated, refreshes every {secs} s")));
+                }
+                Ok(o) => {
+                    let e = String::from_utf8_lossy(&o.stderr);
+                    let _ = tx.send(Msg::Status(format!("failed: {}", e.lines().last().unwrap_or("?"))));
+                }
+                Err(e) => {
+                    let _ = tx.send(Msg::Status(format!("cannot run ssh: {e}")));
+                }
+            }
+        }
+        ctx.request_repaint();
+        thread::sleep(Duration::from_secs(secs));
+    });
+}
+
+fn spawn_health(h: Arc<Mutex<Health>>, ctx: egui::Context) {
+    thread::spawn(move || loop {
+        let up = wg_up();
+        let mut new = Health { wg_up: up, ..Default::default() };
+        if up {
+            let dst = std::env::temp_dir().join(format!("clusterwatch-hb-{}", std::process::id()));
+            let key = format!("{}/{}", home(), HB_KEY);
+            let ok = Command::new("rsync")
+                .args(["--timeout=20", "-e", &format!("ssh -i {key} -o BatchMode=yes -o ConnectTimeout=10"), HB_REMOTE])
+                .arg(&dst)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            if ok {
+                if let Ok(t) = std::fs::read_to_string(&dst) {
+                    for l in t.lines() {
+                        match l.split_once('=') {
+                            Some(("level", v)) => new.level = v.trim().parse().ok(),
+                            Some(("defcon", v)) => new.defcon = v.trim().into(),
+                            Some(("disk_pct", v)) => new.disk = format!("{}%", v.trim()),
+                            Some(("ts", v)) => {
+                                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+                                new.hb_age = v.trim().parse::<u64>().ok().map(|t| now.saturating_sub(t));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            } else {
+                new.note = "heartbeat unreachable".into();
+            }
+        }
+        *h.lock().unwrap() = new;
+        ctx.request_repaint();
+        thread::sleep(Duration::from_secs(30));
+    });
+}
+
+// ---------- colouring ----------
+
+fn ansi_color(code: &str) -> Option<Color32> {
+    Some(match code {
+        "31" => Color32::from_rgb(255, 110, 110),
+        "32" => Color32::from_rgb(120, 220, 120),
+        "33" => Color32::from_rgb(240, 200, 80),
+        "35" => Color32::from_rgb(220, 130, 220),
+        "36" => Color32::from_rgb(110, 200, 235),
+        "97" => Color32::WHITE,
+        _ => return None,
+    })
+}
+
+/// Lines without ANSI colour get keyword colouring (defcon's journal, attackcheck).
+fn should_be_zero(line: &str) -> Option<bool> {
+    if !line.contains("(should be 0)") {
+        return None;
+    }
+    Some(line.split(':').nth(1).and_then(|v| v.split_whitespace().next()).and_then(|n| n.parse::<u64>().ok()).unwrap_or(0) == 0)
+}
+
+fn keyword_color(line: &str, base: Color32) -> Color32 {
+    if let Some(ok) = should_be_zero(line) {
+        return if ok { Color32::from_rgb(120, 220, 120) } else { Color32::from_rgb(255, 90, 90) };
+    }
+    if line.contains("DEFCON 1") || line.contains("HONEY-OUT") {
+        Color32::from_rgb(255, 90, 90)
+    } else if line.contains("DEFCON 2") || line.contains("silent") || line.contains("failed") {
+        Color32::from_rgb(255, 165, 60)
+    } else if line.contains("DEFCON 3") {
+        Color32::from_rgb(240, 200, 80)
+    } else if line.contains("acknowledged") || line.contains("logging again") {
+        Color32::from_rgb(120, 220, 120)
+    } else if line.starts_with("---") || line.starts_with("===") {
+        Color32::from_rgb(110, 200, 235)
+    } else {
+        base
+    }
+}
+
+fn layout(line: &str, base: Color32) -> LayoutJob {
+    let font = FontId::monospace(13.0);
+    let mut job = LayoutJob::default();
+    if !line.contains('\u{1b}') {
+        job.append(line, 0.0, TextFormat { font_id: font, color: keyword_color(line, base), ..Default::default() });
+        return job;
+    }
+    let (mut fg, mut bg) = (base, Color32::TRANSPARENT);
+    let mut rest = line;
+    while !rest.is_empty() {
+        match rest.find("\u{1b}[") {
+            Some(0) => {
+                let end = rest.find('m').unwrap_or(rest.len() - 1);
+                for code in rest[2..end].split(';') {
+                    match code {
+                        "" | "0" => (fg, bg) = (base, Color32::TRANSPARENT),
+                        "41" => bg = Color32::from_rgb(150, 30, 30),
+                        c => fg = ansi_color(c).unwrap_or(fg),
+                    }
+                }
+                rest = &rest[end + 1..];
+            }
+            Some(i) => {
+                job.append(&rest[..i], 0.0, TextFormat { font_id: font.clone(), color: fg, background: bg, ..Default::default() });
+                rest = &rest[i..];
+            }
+            None => {
+                job.append(rest, 0.0, TextFormat { font_id: font.clone(), color: fg, background: bg, ..Default::default() });
+                break;
+            }
+        }
+    }
+    job
+}
+
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut it = s.chars().peekable();
+    while let Some(c) = it.next() {
+        if c == '\u{1b}' {
+            for d in it.by_ref() {
+                if d == 'm' {
+                    break;
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// attackcheck lines like "HONEY-OUT: 3   (should be 0)" with a non-zero count.
+fn needs_attention(lines: &[String]) -> bool {
+    lines.iter().any(|l| should_be_zero(l) == Some(false))
+}
+
+impl App {
+    fn new(cc: &eframe::CreationContext) -> Self {
+        let ctx = cc.egui_ctx.clone();
+        ctx.set_theme(egui::Theme::Dark);
+        let children = Arc::new(Mutex::new(Vec::new()));
+        let health = Arc::new(Mutex::new(Health::default()));
+        let mut wg_msg = String::new();
+        if !wg_up() {
+            wg_msg = start_wg();
+        }
+        let defs: [(&'static str, &str, Kind); 5] = [
+            ("Web · www", "weblog", Kind::Stream),
+            ("Telescope · irc", "scopelog", Kind::Stream),
+            ("Honeypot · honey", "honeylog", Kind::Stream),
+            ("defcon · logmon", "defconlog", Kind::Stream),
+            ("Attack check", "attackcheck 10", Kind::Every(60)),
+        ];
+        let tabs = defs
+            .into_iter()
+            .map(|(title, cmd, kind)| {
+                let (tx, rx) = mpsc::channel();
+                let remote: Vec<String> = cmd.split(' ').map(String::from).collect();
+                match kind {
+                    Kind::Stream => spawn_stream(remote, tx, children.clone(), ctx.clone()),
+                    Kind::Every(s) => spawn_every(remote, s, tx, ctx.clone()),
+                }
+                Tab { title, lines: VecDeque::new(), unread: 0, alert: false, status: "starting".into(), rx, filter: String::new(), follow: true, kind }
+            })
+            .collect();
+        spawn_health(health.clone(), ctx);
+        let sel = std::env::args().skip_while(|a| a != "--tab").nth(1).and_then(|n| n.parse::<usize>().ok()).unwrap_or(0).min(4);
+        App { tabs, sel, health, children, dark: true, wg_msg }
+    }
+
+    fn drain(&mut self) {
+        for (i, t) in self.tabs.iter_mut().enumerate() {
+            while let Ok(m) = t.rx.try_recv() {
+                match m {
+                    Msg::Line(l) => {
+                        t.lines.push_back(l);
+                        if t.lines.len() > MAX_LINES {
+                            t.lines.pop_front();
+                        }
+                        if i != self.sel {
+                            t.unread += 1;
+                        }
+                    }
+                    Msg::Replace(v) => {
+                        t.alert = needs_attention(&v);
+                        t.lines = v.into();
+                    }
+                    Msg::Status(s) => t.status = s,
+                }
+            }
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.drain();
+        ctx.request_repaint_after(Duration::from_millis(500));
+        let base = if self.dark { Color32::from_gray(215) } else { Color32::from_gray(30) };
+
+        egui::TopBottomPanel::top("tabs").show(ctx, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for i in 0..self.tabs.len() {
+                    let t = &self.tabs[i];
+                    let sel = i == self.sel;
+                    let label = if t.unread > 0 && !sel { format!("{}  ({})", t.title, t.unread) } else { t.title.to_string() };
+                    let mut btn = egui::Button::new(RichText::new(label).size(15.0).strong()).selected(sel).min_size(egui::vec2(150.0, 30.0));
+                    if t.alert {
+                        btn = btn.fill(Color32::from_rgb(150, 30, 30));
+                    } else if t.unread > 0 && !sel {
+                        btn = btn.fill(Color32::from_rgb(170, 100, 20));
+                    }
+                    if ui.add(btn).clicked() {
+                        self.sel = i;
+                        self.tabs[i].unread = 0;
+                    }
+                }
+            });
+        });
+
+        egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
+            let h = self.health.lock().unwrap().clone();
+            ui.horizontal(|ui| {
+                if h.wg_up {
+                    ui.label(RichText::new("WireGuard: up").color(Color32::from_rgb(120, 220, 120)));
+                } else {
+                    ui.label(RichText::new("WireGuard: DOWN").color(Color32::from_rgb(255, 110, 110)));
+                    if ui.button("Start WireGuard").clicked() {
+                        self.wg_msg = start_wg();
+                    }
+                }
+                ui.separator();
+                match h.level {
+                    Some(l) => {
+                        let c = match l {
+                            1 => Color32::from_rgb(255, 80, 80),
+                            2 => Color32::from_rgb(255, 150, 50),
+                            3 => Color32::from_rgb(240, 200, 80),
+                            _ => Color32::from_rgb(120, 220, 120),
+                        };
+                        ui.label(RichText::new(format!("DEFCON {l}")).strong().color(c));
+                    }
+                    None => {
+                        ui.label("DEFCON ?");
+                    }
+                }
+                if !h.defcon.is_empty() && h.defcon != "active" {
+                    ui.label(RichText::new(format!("defcon {}", h.defcon)).color(Color32::from_rgb(255, 110, 110)));
+                }
+                ui.separator();
+                ui.label(format!("disk {}", if h.disk.is_empty() { "?" } else { &h.disk }));
+                if let Some(a) = h.hb_age {
+                    ui.separator();
+                    let txt = format!("heartbeat {a} s ago");
+                    ui.label(if a > 900 { RichText::new(txt).color(Color32::from_rgb(255, 150, 50)) } else { RichText::new(txt) });
+                }
+                if !h.note.is_empty() {
+                    ui.separator();
+                    ui.label(RichText::new(&h.note).color(Color32::from_rgb(255, 150, 50)));
+                }
+                if !self.wg_msg.is_empty() {
+                    ui.separator();
+                    ui.label(&self.wg_msg);
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button(if self.dark { "Light mode" } else { "Dark mode" }).clicked() {
+                        self.dark = !self.dark;
+                        ctx.set_theme(if self.dark { egui::Theme::Dark } else { egui::Theme::Light });
+                    }
+                });
+            });
+        });
+
+        egui::CentralPanel::default().show(ctx, |ui| {
+            let t = &mut self.tabs[self.sel];
+            t.unread = 0;
+            ui.horizontal(|ui| {
+                ui.label("filter:");
+                ui.add(egui::TextEdit::singleline(&mut t.filter).desired_width(260.0).hint_text("text to match"));
+                if t.kind == Kind::Stream {
+                    ui.checkbox(&mut t.follow, "follow");
+                    if ui.button("clear").clicked() {
+                        t.lines.clear();
+                    }
+                }
+                ui.separator();
+                ui.label(RichText::new(&t.status).italics());
+                ui.label(format!("· {} lines", t.lines.len()));
+            });
+            ui.separator();
+            let f = t.filter.to_lowercase();
+            let idx: Vec<usize> = if f.is_empty() {
+                (0..t.lines.len()).collect()
+            } else {
+                (0..t.lines.len()).filter(|&i| strip_ansi(&t.lines[i]).to_lowercase().contains(&f)).collect()
+            };
+            let row_h = ui.text_style_height(&egui::TextStyle::Monospace).max(16.0);
+            egui::ScrollArea::both()
+                .auto_shrink([false, false])
+                .stick_to_bottom(t.follow && t.kind == Kind::Stream)
+                .show_rows(ui, row_h, idx.len(), |ui, range| {
+                    for i in range {
+                        ui.label(layout(&t.lines[idx[i]], base));
+                    }
+                });
+        });
+    }
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        for c in self.children.lock().unwrap().iter_mut() {
+            let _ = c.kill();
+        }
+    }
+}
+
+fn main() -> eframe::Result<()> {
+    let opts = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1250.0, 780.0])
+            .with_title("clusterwatch · example.com"),
+        ..Default::default()
+    };
+    eframe::run_native("clusterwatch", opts, Box::new(|cc| Ok(Box::new(App::new(cc)))))
+}
