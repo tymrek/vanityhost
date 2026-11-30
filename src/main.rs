@@ -355,7 +355,7 @@ impl App {
             wg_msg = start_wg();
         }
         let defs: [(&'static str, &str, Kind); 6] = [
-            ("Web · www", "weblog", Kind::Stream),
+            ("Web · www", "weblog -w", Kind::Stream),
             ("Telescope · irc", "scopelog", Kind::Stream),
             ("Honeypot · honey", "honeylog", Kind::Stream),
             ("defcon · logmon", "defconlog", Kind::Stream),
@@ -609,7 +609,7 @@ impl eframe::App for App {
                         let on = t.picked.contains(&seq);
                         // Reserve a slot behind the text so the highlight is drawn under it.
                         let bg = ui.painter().add(egui::Shape::Noop);
-                        let resp = ui.add(egui::Label::new(layout(line, base)).selectable(true));
+                        let resp = ui.add(egui::Label::new(layout(line, base)).selectable(true).extend());
                         if on {
                             let r = egui::Rect::from_min_max(egui::pos2(ui.max_rect().left(), resp.rect.top()), egui::pos2(ui.max_rect().right(), resp.rect.bottom()));
                             ui.painter().set(bg, egui::Shape::rect_filled(r, 0.0, hl));
