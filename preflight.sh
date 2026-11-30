@@ -6,6 +6,10 @@
 #   -c CONFIG      config file (default: ./config.toml)
 #   --no-network   skip checks that send packets (ping, HTTPS, DNS, TCP connects)
 #
+# HTTPS checks use curl, or Python urllib (same timeout, certificate and host name
+# verification) when curl is absent. The SSH session and its source address come from
+# lib/session.sh, which also works under sudo.
+#
 # Prerequisite: python3 >= 3.11 (reads the TOML config). Checked first, in plain sh.
 # Changes nothing: no package installs, no writes outside the terminal, no service or
 # firewall changes. Run it as root for the full set. Without root, the checks that need
@@ -371,14 +375,22 @@ else
 fi
 
 # where is this session coming from, and will it survive lockdown?
-if [[ -n ${SSH_CONNECTION:-} ]]; then
-  src=${SSH_CONNECTION%% *}
+# lib/session.sh walks the process ancestry to sshd (sudo drops SSH_CONNECTION), with
+# loginctl as the fallback. VH_SESSION_* stay set for anything that sources this later.
+# shellcheck source=lib/session.sh
+. "$HERE/lib/session.sh"
+vh_session
+how="via $VH_SESSION_METHOD${VH_SESSION_SSHD_PID:+, sshd pid $VH_SESSION_SSHD_PID}"
+if [[ $VH_SESSION_KIND == ssh && -z $VH_SESSION_SOURCE ]]; then
+  row WARN session "SSH session ($how) but its source address is unknown: can't tell whether it survives lockdown"
+elif [[ $VH_SESSION_KIND == ssh ]]; then
+  src=$VH_SESSION_SOURCE
   if [[ $VH_ADMIN_HOME_SSH_FALLBACK == 1 && $src == "$VH_ADMIN_HOME_IP" ]]; then
-    row PASS session "SSH from $src = home_ip (break-glass rule keeps it)"
+    row PASS session "SSH from $src = home_ip, break-glass rule keeps it ($how)"
   elif python3 -I -c 'import ipaddress,sys; sys.exit(ipaddress.ip_address(sys.argv[1]) not in ipaddress.ip_network(sys.argv[2]))' "$src" "$VH_WG_NET" 2>/dev/null; then
-    row PASS session "SSH from $src over WireGuard"
+    row PASS session "SSH from $src over WireGuard ($how)"
   else
-    row WARN session "SSH from $src: after lockdown only WireGuard$([[ $VH_ADMIN_HOME_SSH_FALLBACK == 1 ]] && echo " and $VH_ADMIN_HOME_IP") can reach sshd; bring the tunnel up first"
+    row WARN session "SSH from $src ($how): after lockdown only WireGuard$([[ $VH_ADMIN_HOME_SSH_FALLBACK == 1 ]] && echo " and $VH_ADMIN_HOME_IP") can reach sshd; bring the tunnel up first"
   fi
 else
   row INFO session "not an SSH session (console)"
@@ -430,15 +442,40 @@ fi
 section "reachability"
 if [[ $NETWORK -eq 0 ]]; then
   row SKIP network "--no-network"
-elif ! have curl; then
-  row SKIP network "curl not installed"
 else
+  # http_head URL: status line + headers on stdout, like `curl -sS -I`; non-zero exit on
+  # connection/TLS errors only (an HTTP error status is still an answer). curl if present,
+  # else Python urllib with the same timeout and certificate + hostname verification.
+  if have curl; then
+    client=curl
+    http_head() { curl -sS -I -m "$VH_PREFLIGHT_NET_TIMEOUT_S" "$1" 2>&1; }
+  else
+    client=urllib
+    http_head() {
+      python3 -I - "$1" "$VH_PREFLIGHT_NET_TIMEOUT_S" <<'PY' 2>&1
+import ssl, sys, urllib.error, urllib.request
+url, timeout = sys.argv[1], float(sys.argv[2])
+ctx = ssl.create_default_context()          # verifies the chain and the host name
+req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "vanityhost-preflight"})
+try:
+    r = urllib.request.urlopen(req, timeout=timeout, context=ctx)
+except urllib.error.HTTPError as e:         # 4xx/5xx: the server answered
+    r = e
+except Exception as e:
+    print(f"urllib: {getattr(e, 'reason', e)}")
+    sys.exit(1)
+print(f"HTTP/{r.version / 10:g} {r.status}")
+for k, v in r.headers.items():
+    print(f"{k}: {v}")
+PY
+    }
+  fi
   first=1
   for url in $VH_PREFLIGHT_REACHABILITY_URLS; do
-    hdr=$(curl -sS -I -m "$VH_PREFLIGHT_NET_TIMEOUT_S" "$url" 2>&1) && rc=0 || rc=$?
+    hdr=$(http_head "$url") && rc=0 || rc=$?
     if [[ $rc -eq 0 ]]; then
       code=$(awk 'NR==1{print $2}' <<<"$hdr")
-      row PASS "https" "$url → HTTP $code"
+      row PASS "https" "$url → HTTP $code ($client)"
       if [[ $first -eq 1 ]]; then
         first=0
         d=$(awk -F': ' 'tolower($1)=="date"{print $2}' <<<"$hdr" | tr -d '\r')
@@ -458,7 +495,7 @@ else
     fi
   done
   if [[ $VH_ALERTS_DISCORD == 1 ]]; then
-    if curl -sS -o /dev/null -m "$VH_PREFLIGHT_NET_TIMEOUT_S" https://discord.com/api/v10/gateway 2>/dev/null; then
+    if http_head https://discord.com/api/v10/gateway >/dev/null; then
       row PASS discord "discord.com API reachable"
     else
       row WARN discord "discord.com unreachable: DEFCON alerts would not arrive"

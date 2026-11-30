@@ -188,9 +188,15 @@ VM on crash, which stays on 23.10 for now.
      PASS 42 · WARN 2 · FAIL 0 · SKIP 1, exit 0. WARNs: documentation-range block
      (expected in the lab) and NTP not yet synchronised right after the restore.
      Reachability skipped because the base install has no curl (phase 01 installs it).
-   - Preflight bug found: under `sudo` over SSH the `session` check says "console",
-     because sudo drops SSH_CONNECTION. It has to detect the SSH session another way
-     (SUDO_USER's sshd parent / `loginctl`) before the lockdown guard relies on it.
+   - Fixed (2026-11-30): `lib/session.sh` (`vh_session`) walks the process ancestry to
+     `sshd`/`sshd-session` and reads SSH_CONNECTION from the nearest ancestor's
+     `/proc/<pid>/environ`; fallback `loginctl show-session` by audit session id. Exposes
+     `VH_SESSION_KIND/SOURCE/METHOD/SSHD_PID`; `bash lib/session.sh` prints them. Preflight
+     over SSH with sudo now reports `SSH from 198.51.100.217 = home_ip` (via environ); a
+     reparented process gets the same answer via loginctl. Reachability falls back to
+     Python urllib without curl: PASS 49 · WARN 2 · FAIL 0 · SKIP 0.
+   - `lab/vbox-lab.sh` gained `push`, `run CMD…` (sudo in the VM, password from the
+     credentials file on stdin), `snapshot NAME` and `restore [NAME]`.
    - VirtualBox 7.0.14 on crash; host-only network for 198.51.100.216/29 with crash at
      .217 and VirtualBox DHCP off; VM `vanityhost-lab` (Debian 13.8 netinst, unattended,
      4 vCPU, 8 GB, 40 GB, only NIC host-only, static .218/29 gw .217, admin user with the

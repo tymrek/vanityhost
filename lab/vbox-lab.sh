@@ -9,7 +9,12 @@
 #   iso         download + verify the Debian 13 netinst ISO into ~/.cache/vanityhost/iso
 #   create      VM vanityhost-lab: unattended install, wait for SSH, power off, snapshot "clean"
 #   up          net, iso, create (each step is skipped when already done)
-#   restore     power off, restore snapshot "clean", start headless
+#   restore [NAME]   power off, restore snapshot NAME (default "clean"), start, wait for SSH
+#   snapshot NAME    take snapshot NAME of the VM's current state (refuses an existing NAME)
+#   push        copy preflight.sh, lib/, phases/, templates/ and lab/lab.toml to ~/vanityhost
+#               in the VM (replaces the previous copy)
+#   run CMD...  run CMD as root in the VM's ~/vanityhost (sudo; the password comes from
+#               lab/vbox/build/credentials on stdin and is never printed); exit status is CMD's
 #   start | stop | status
 #
 # As root (sudo), the crash-side changes. Each one prints exactly what it does first:
@@ -58,8 +63,9 @@ while [[ $# -gt 0 ]]; do
     *) break ;;
   esac
 done
-[[ $# -eq 1 ]] || usage
+[[ $# -ge 1 ]] || usage
 CMD=$1
+shift
 
 need_user() { [[ $EUID -ne 0 ]] || die "$CMD: run as your own user, not root"; }
 need_root() { [[ $EUID -eq 0 ]] || die "$CMD: needs root: sudo $0 $CMD"; }
@@ -408,16 +414,62 @@ vm_create() {
   fi
 }
 
-vm_restore() {
+snap_exists() { VBoxManage snapshot "$VM" list --machinereadable 2>/dev/null | grep -q "=\"$1\"\$"; }
+
+vm_restore() { # [NAME]
   need_user
-  has_snap || die "$VM has no snapshot '$SNAP': run '$0 create'"
+  local name=${1:-$SNAP}
+  snap_exists "$name" || die "$VM has no snapshot '$name'"
   vm_stop
   [[ $(vm_state) == poweroff || $(vm_state) == aborted || $(vm_state) == saved ]] ||
     VBoxManage controlvm "$VM" poweroff >/dev/null
   wait_off 30 || true
-  VBoxManage snapshot "$VM" restore "$SNAP"
+  VBoxManage snapshot "$VM" restore "$name" >/dev/null
   VBoxManage startvm "$VM" --type headless >/dev/null
-  say "restored '$SNAP' and started $VM"
+  wait_ssh
+  say "restored '$name' and started $VM (SSH up)"
+}
+
+vm_snapshot() { # NAME
+  need_user
+  [[ -n ${1:-} ]] || usage
+  ! snap_exists "$1" || die "snapshot '$1' exists (delete it first: VBoxManage snapshot $VM delete $1)"
+  VBoxManage snapshot "$VM" take "$1" --description "lab/vbox-lab.sh snapshot, $(date -u +%FT%TZ)" >/dev/null
+  say "snapshot '$1' taken (restore: $0 restore $1)"
+}
+
+SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new)
+vm_ssh() { ssh "${SSH_OPTS[@]}" -o UserKnownHostsFile="$BUILD/known_hosts" "$ADMIN@$IP" "$@"; }
+
+wait_ssh() {
+  local i
+  for ((i = 0; i < 120; i += 3)); do
+    timeout 3 bash -c "</dev/tcp/$IP/22" 2>/dev/null && return 0
+    sleep 3
+  done
+  die "no SSH on $IP after 120 s"
+}
+
+vm_push() {
+  need_user
+  guard
+  local p paths=()
+  for p in preflight.sh lib phases templates lab/lab.toml; do
+    [[ -e $ROOT/$p ]] && paths+=("$p")
+  done
+  tar -C "$ROOT" --exclude=__pycache__ -cf - "${paths[@]}" |
+    vm_ssh 'rm -rf ~/vanityhost.new && mkdir ~/vanityhost.new && tar xf - -C ~/vanityhost.new &&
+            rm -rf ~/vanityhost && mv ~/vanityhost.new ~/vanityhost'
+  say "pushed ${paths[*]} to $ADMIN@$IP:~/vanityhost"
+}
+
+vm_run() { # CMD...
+  need_user
+  guard
+  [[ $# -ge 1 ]] || usage
+  [[ -s $BUILD/credentials ]] || die "no $BUILD/credentials"
+  local q; q=$(printf '%q ' "$@")
+  vm_ssh "cd ~/vanityhost && sudo -S -p '' $q" < "$BUILD/credentials"
 }
 
 status() {
@@ -447,7 +499,10 @@ case "$CMD" in
   iso) need_user; iso_get ;;
   create) vm_create ;;
   up) net_up; vm_create ;;
-  restore) vm_restore ;;
+  restore) vm_restore "$@" ;;
+  snapshot) vm_snapshot "$@" ;;
+  push) vm_push ;;
+  run) vm_run "$@" ;;
   start) need_user; [[ $(vm_state) == running ]] || VBoxManage startvm "$VM" --type headless ;;
   stop) need_user; vm_stop ;;
   status) status ;;
