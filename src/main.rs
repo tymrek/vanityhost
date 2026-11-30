@@ -315,6 +315,30 @@ fn strip_ansi(s: &str) -> String {
     out
 }
 
+/// IPv4/IPv6 addresses in a log line, in order, without duplicates. Handles
+/// `SRC=1.2.3.4`, `1.2.3.4:443`, `[2001:db8::1]:443` and plain tokens.
+fn find_ips(line: &str) -> Vec<String> {
+    let clean = strip_ansi(line);
+    let mut out: Vec<String> = Vec::new();
+    for tok in clean.split(|c: char| !(c.is_ascii_hexdigit() || c == '.' || c == ':')) {
+        let tok = tok.trim_matches('.').trim_end_matches(':');
+        let cand = if tok.parse::<std::net::IpAddr>().is_ok() {
+            Some(tok)
+        } else {
+            // a.b.c.d:port
+            tok.rsplit_once(':').map(|(a, _)| a).filter(|a| a.parse::<std::net::Ipv4Addr>().is_ok())
+        };
+        if let Some(ip) = cand {
+            // Bare numbers, times (12:34:56) and MACs don't parse as addresses, so a
+            // successful parse is an address; "::" alone is not interesting.
+            if ip != "::" && !out.iter().any(|o| o == ip) {
+                out.push(ip.to_string());
+            }
+        }
+    }
+    out
+}
+
 /// attackcheck lines like "HONEY-OUT: 3   (should be 0)" with a non-zero count.
 fn needs_attention(lines: &[String]) -> bool {
     lines.iter().any(|l| should_be_zero(l) == Some(false))
@@ -355,8 +379,16 @@ impl App {
     }
 
     /// Copy to CLIPBOARD (Ctrl+V) through egui and to PRIMARY (middle-click) through arboard.
-    fn copy(&mut self, ctx: &egui::Context, text: String, what: &str) {
-        let n = text.lines().count();
+    /// Whatever egui put on CLIPBOARD this frame (our buttons or a text selection's
+    /// Ctrl+C) is mirrored to PRIMARY, so middle-click paste gets it too.
+    fn mirror_to_primary(&mut self, ctx: &egui::Context) {
+        let copied = ctx.output(|o| {
+            o.commands.iter().rev().find_map(|c| match c {
+                egui::OutputCommand::CopyText(t) => Some(t.clone()),
+                _ => None,
+            })
+        });
+        let Some(text) = copied else { return };
         #[cfg(target_os = "linux")]
         let primary_ok = {
             use arboard::{LinuxClipboardKind, SetExtLinux};
@@ -364,8 +396,9 @@ impl App {
         };
         #[cfg(not(target_os = "linux"))]
         let primary_ok = false;
-        ctx.copy_text(text);
-        self.copy_note = format!("copied {n} {what} line{}{}", if n == 1 { "" } else { "s" }, if primary_ok { "" } else { " (PRIMARY unavailable)" });
+        let shown: String = text.chars().take(60).collect();
+        let more = if text.chars().count() > 60 { "…" } else { "" };
+        self.copy_note = format!("copied: {}{more}{}", shown.replace('\n', " ⏎ "), if primary_ok { "" } else { " (PRIMARY unavailable)" });
     }
 
     fn drain(&mut self) {
@@ -483,7 +516,9 @@ impl eframe::App for App {
             });
         });
 
-        let mut to_copy: Option<(String, &'static str)> = None;
+        let mut to_copy: Option<String> = None;
+        let mut new_filter: Option<String> = None;
+        let text_sel = egui::text_selection::LabelSelectionState::load(ctx).has_selection();
         egui::CentralPanel::default().show(ctx, |ui| {
             let t = &mut self.tabs[self.sel];
             t.unread = 0;
@@ -513,10 +548,10 @@ impl eframe::App for App {
                 }
                 ui.separator();
                 if ui.add_enabled(!t.picked.is_empty(), egui::Button::new(format!("copy selected ({})", t.picked.len()))).clicked() {
-                    to_copy = Some((picked_text(t), "selected"));
+                    to_copy = Some(picked_text(t));
                 }
                 if ui.button("copy visible").clicked() {
-                    to_copy = Some((visible_text(t, &idx), "visible"));
+                    to_copy = Some(visible_text(t, &idx));
                 }
                 if !t.picked.is_empty() && ui.button("deselect").clicked() {
                     t.picked.clear();
@@ -525,8 +560,8 @@ impl eframe::App for App {
                 ui.separator();
                 ui.label(RichText::new(&t.status).italics());
                 ui.label(format!("· {} lines", t.lines.len()));
-                if !t.picked.is_empty() {
-                    ui.label(RichText::new("· paused while lines are selected (Esc clears)").color(Color32::from_rgb(240, 200, 80)));
+                if !t.picked.is_empty() || text_sel {
+                    ui.label(RichText::new("· paused while something is selected (Esc clears)").color(Color32::from_rgb(240, 200, 80)));
                 }
             });
             ui.separator();
@@ -548,16 +583,21 @@ impl eframe::App for App {
                 if esc {
                     t.picked.clear();
                     t.anchor = None;
+                    let mut st = egui::text_selection::LabelSelectionState::load(ui.ctx());
+                    st.clear_selection();
+                    st.store(ui.ctx());
                 }
-                if copy && !t.picked.is_empty() {
-                    to_copy = Some((picked_text(t), "selected"));
+                // A text selection inside a line wins: egui copies it itself.
+                if copy && !text_sel && !t.picked.is_empty() {
+                    to_copy = Some(picked_text(t));
                 }
             }
 
             let row_h = ui.text_style_height(&egui::TextStyle::Monospace).max(16.0);
             let hl = if self.dark { Color32::from_rgb(40, 70, 120) } else { Color32::from_rgb(180, 205, 245) };
             // A selection freezes the view so the lines don't scroll out from under the mouse.
-            let follow = t.follow && t.kind == Kind::Stream && t.picked.is_empty();
+            let dragging = ui.input(|i| i.pointer.primary_down());
+            let follow = t.follow && t.kind == Kind::Stream && t.picked.is_empty() && !text_sel && !dragging;
             egui::ScrollArea::both()
                 .auto_shrink([false, false])
                 .stick_to_bottom(follow)
@@ -568,7 +608,7 @@ impl eframe::App for App {
                         let on = t.picked.contains(&seq);
                         // Reserve a slot behind the text so the highlight is drawn under it.
                         let bg = ui.painter().add(egui::Shape::Noop);
-                        let resp = ui.add(egui::Label::new(layout(line, base)).selectable(false).sense(egui::Sense::click()));
+                        let resp = ui.add(egui::Label::new(layout(line, base)).selectable(true));
                         if on {
                             let r = egui::Rect::from_min_max(egui::pos2(ui.max_rect().left(), resp.rect.top()), egui::pos2(ui.max_rect().right(), resp.rect.bottom()));
                             ui.painter().set(bg, egui::Shape::rect_filled(r, 0.0, hl));
@@ -603,25 +643,41 @@ impl eframe::App for App {
                             }
                         }
                         resp.context_menu(|ui| {
-                            if ui.button("Copy this line").clicked() {
-                                to_copy = Some((strip_ansi(line), "selected"));
+                            let ips = find_ips(line);
+                            for ip in &ips {
+                                if ui.button(format!("Copy {ip}")).clicked() {
+                                    to_copy = Some(ip.clone());
+                                    ui.close_menu();
+                                }
+                                if ui.button(format!("Filter on {ip}")).clicked() {
+                                    new_filter = Some(ip.clone());
+                                    ui.close_menu();
+                                }
+                            }
+                            if !ips.is_empty() {
+                                ui.separator();
+                            }
+                            if ui.button("Copy line").clicked() {
+                                to_copy = Some(strip_ansi(line));
                                 ui.close_menu();
                             }
-                            if !t.picked.is_empty() && ui.button(format!("Copy selected ({})", t.picked.len())).clicked() {
-                                to_copy = Some((picked_text(t), "selected"));
-                                ui.close_menu();
-                            }
-                            if ui.button("Copy all visible").clicked() {
-                                to_copy = Some((visible_text(t, &idx), "visible"));
+                            if t.picked.len() > 1 && ui.button(format!("Copy {} selected lines", t.picked.len())).clicked() {
+                                to_copy = Some(picked_text(t));
                                 ui.close_menu();
                             }
                         });
                     }
                 });
+            if let Some(f) = new_filter {
+                t.filter = f;
+                t.picked.clear();
+                t.anchor = None;
+            }
         });
-        if let Some((text, what)) = to_copy {
-            self.copy(ctx, text, what);
+        if let Some(text) = to_copy {
+            ctx.copy_text(text);
         }
+        self.mirror_to_primary(ctx);
     }
 }
 
@@ -641,4 +697,16 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
     eframe::run_native("clusterwatch", opts, Box::new(|cc| Ok(Box::new(App::new(cc)))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::find_ips;
+    #[test]
+    fn ips() {
+        assert_eq!(find_ips("TELESCOPE: IN=enp5s0f0 SRC=203.0.113.9 DST=198.51.100.219 PROTO=TCP SPT=443 DPT=23"), vec!["203.0.113.9", "198.51.100.219"]);
+        assert_eq!(find_ips("12:34:56 conn from 192.0.2.7:51544 mac aa:bb:cc:dd:ee:ff"), vec!["192.0.2.7"]);
+        assert_eq!(find_ips("v6 [2001:db8::1]:443 and ::1 and \u{1b}[31m10.0.0.1\u{1b}[0m."), vec!["2001:db8::1", "::1", "10.0.0.1"]);
+        assert!(find_ips("status 404 1234 bytes 2026-11-30").is_empty());
+    }
 }
