@@ -1,0 +1,146 @@
+# vanityhost — status
+
+Last updated: 2026-11-30. Plan and rules: `CLAUDE.md`. Reference system: `~/cluster_docs/`
+(snapshot `configs/2026-11-29`, STATE.txt taken 2026-11-30T03:33Z).
+
+## Done
+
+- **Plan step 1: `config.example.toml`** (done).
+  - Every literal in the snapshot is either a setting, derived from other settings, or
+    listed as FIXED at the end of the file. Each block's comment names its source file.
+  - Placeholders: lab block 198.51.100.216/29 (same last octets as production),
+    `example.com`, home IP 203.0.113.10, peer keys `REPLACE_WITH_…`.
+  - Secrets are referenced by file path under `[secrets]`, never stored as values.
+  - Updated for the re-run snapshot:
+    - `[logging.forward]`: one identical file on the host and in every container except logmon.
+    - `[logging.local]`: journald 200M, local logrotate (3 × daily, 100M), hourly timer.
+    - `[logging.heartbeat]`: 5 min, `local6.info`, tag `heartbeat`.
+    - `[viewers]`: passwordless sudo, `defconlog`, default `-n 10`, attackcheck tail sizes.
+    - `honey_logins_per_ip_10m = 250`.
+- **`private.toml`** (formerly named after the production domain): real production
+  values (0600), git-ignored along with `config.toml` and `*.local.toml`. It holds the
+  home IP, contact addresses, peer public keys, admin user and workstation tunnel name,
+  but no secrets. It follows the example's layout and comments; keep the two in step.
+- **Lab config**: `python3 -I lab/mkconfig.py` merges `lab/lab.override.toml` into
+  `private.toml` and writes `lab/lab.toml` (git-ignored, 0600).
+  - Ranges move, keeping last octets: uplink (real /29 from `private.toml`) → 198.51.100.216/29,
+    backnet 10.10.10.0/24 → 10.110.10.0/24, honeynet 10.10.20.0/24 → 10.110.20.0/24,
+    WireGuard 10.20.0.0/24 → 10.120.0.0/24. Comments are remapped too.
+  - `admin.home_ip = 198.51.100.217` (crash on the lab bridge = the /29 gateway) and
+    `home_ssh_fallback = true`.
+  - mkconfig refuses: unknown override keys, range-size changes, new ranges that overlap
+    each other or any production range, and leftover production addresses.
+- **`lab/route-guard.sh TARGET…`**: refuses a target inside any production range (read
+  from `private.toml`) or one the kernel routes via the operator's tunnel (`[admin].workstation_wg_interface`
+  from `private.toml`, default `wg0`; `VH_GUARD_DEVS` overrides). It fails
+  closed if `private.toml` is missing. Exit 0 ok / 3 refused / 2 config error. Tests run
+  inside the lab VM by default; anything run from crash calls the guard first. Tested on
+  crash: production addresses refused by range, and (with the ranges masked) by route;
+  lab addresses pass.
+- All of these files parse with Python `tomllib`.
+- **Plan step 2: `preflight.sh`**, done. shellcheck 0.9.0 is clean on
+  `preflight.sh` and `lab/route-guard.sh`, and on the sh preamble alone with `-s sh`. The
+  one finding (SC2015 in `reset()`) was fixed.
+  - A POSIX-sh preamble checks python3 >= 3.11 first. If it's missing it prints the
+    install hint (`apt-get install python3`) and exits 2; then it re-execs under bash.
+    Tested with no python3, a fake 3.9, and a run via `/bin/sh` (dash).
+  - Read-only. Output is a PASS/WARN/FAIL/INFO/SKIP table in sections: bootstrap, config,
+    os, kernel, tools, network, ports, access, resources, clock, reachability, existing
+    state. Exit 0 = no FAIL, 1 = FAIL, 2 = usage error, unreadable config or missing
+    prerequisite.
+    `--no-network` skips everything that sends packets.
+  - `lib/config.py` parses the TOML and does the config-consistency checks in Python
+    (`ipaddress`), and `env` exports `VH_*` shell variables. The phases will use it too.
+  - Checks:
+    - config: CIDR math, duplicate addresses, overlaps, peer keys, heartbeat vs dead-man;
+    - system: Debian 13 + arch, not running inside a container;
+    - kernel modules: nf_conntrack_bridge and nft_meta_bridge for the isolate table,
+      nf_log_syslog, wireguard;
+    - cgroup2 and user namespaces;
+    - network: uplink missing or down → WARN; other NICs → INFO; host_ip and default route
+      must match → FAIL; public IPs free or already ours; private ranges vs. existing routes;
+    - ports: 22 listening, 53/80/443/51820 free;
+    - access: admin user and SSH key present, `sshd -T` pubkey on, current session
+      survives lockdown;
+    - resources: disk and RAM;
+    - clock: NTP, plus skew vs. HTTP Date (WARN above 5 s, FAIL above 60 s);
+    - reachability: HTTPS to Debian, Incus images, Let's Encrypt and Discord; 53/tcp to
+      the NOTIFY targets;
+    - existing state: Incus instances, nft tables, secrets file permissions.
+  - New `[preflight]` thresholds in `config.example.toml`.
+  - Tested on crash, as non-root, with and without network: no stderr output, and only
+    the expected FAILs (Ubuntu, no `enp5s0f0`, no authorized_keys). The first run caught
+    the lab/production range collision (decision 10); with the lab ranges it's gone.
+- **Real values kept out of tracked files.**
+  - Tracked files use placeholders: 198.51.100.216/29 for the /29, `example.com` for the
+    domain, a configurable `[host].admin_user` for the user name, and `wg0` as the default
+    tunnel name (`[admin].workstation_wg_interface`). The owner name is in `AUTHORS`. Real
+    values live in `private.toml` and the git-ignored `docs/private/production.md`
+    (/29 → role table, home IP, domain, user and tunnel names, reference PDF name).
+    Private defaults such as 10.10.10.0/24 stay as they are (decision 15).
+  - `tools/check-private.py` derives its blocklist at run time from `private.toml`
+    vs. `config.example.toml`:
+    - addresses: every IPv4 address or CIDR that the example doesn't also have; a CIDR
+      blocks everything inside it;
+    - words: the domain and its first label, the admin user, the workstation tunnel
+      name and the peer public keys, matched case-insensitively in file contents, file
+      paths and commit messages.
+
+    It fails closed if `private.toml` is missing. Author and committer identities aren't
+    checked (decision 17).
+  - Hooks in `.githooks/` (enabled with `git config core.hooksPath .githooks`; a fresh
+    clone must set it again, as the README says): `pre-commit` scans the index, `commit-msg` the message,
+    `pre-push` every commit being pushed (trees + messages).
+  - Tested: a staged leak is blocked, placeholders pass, a leak in a commit message is
+    blocked, a missing `private.toml` blocks, and a push of `v0.1` to a local bare repo
+    was blocked with nothing transferred.
+- **History squashed** into a single root commit made from the cleaned tree. `main` and
+  `v0.1` both point at it. The old history stays on the local branch
+  `pre-squash-backup`, which must never be pushed; the pre-push hook would block it.
+
+## Decisions (answers to the 2026-11-29 questions)
+
+| # | Topic | Decision |
+|---|-------|----------|
+| 1 | defcon.toml keys | Not drift: production omits `dns_*` and `[expect_hosts]` and relies on defcon's built-in defaults (300/200; irc/www/ns/znc/honey = 15). **Write every key explicitly.** Production `honey_logins_per_ip_10m` is now 250. |
+| 2 | Home SSH rule | A deliberate **break-glass** fallback, not temporary. Example defaults to `false`; `private.toml` and the lab use `true`. |
+| 3 | BIND transfer/notify | Intentional, so separate settings stay. HE: AXFR from slave.dns.he.net 216.218.133.2, NOTIFY to ns1.he.net 216.218.130.2. |
+| 4 | Container logging configs | `collect-remote.sh` now captures them; the snapshot was re-run. |
+| 5 | Real-values config | Yes: git-ignored `private.toml`. |
+| 6 | Extra NICs | Preflight lists extra NICs as **info**. It warns only if the configured `uplink.interface` is missing or down. |
+| 7 | logmon heartbeat | No heartbeat unit on logmon, by design: crash's dead-man switch watches it via `defcon-heartbeat`. |
+| 8 | Rendered defcon.toml | Header says "explicit values", not "built-in defaults". |
+| 9 | Lab config | Generated: `private.toml` + `lab/lab.override.toml`. |
+| 10 | Lab ranges | The lab's bridges live on crash, where 10.10.10/24 and 10.20.0/24 already route into the operator's tunnel to production. So the lab uses backnet 10.110.10.0/24, honeynet 10.110.20.0/24, WG 10.120.0.0/24, same last octets. Plus the routing guard; tests run inside the VM by default. |
+| 11 | Lab break-glass | `admin.home_ip` = crash on the lab bridge = the /29 gateway (.217). |
+| 12 | Preflight thresholds | Disk 10/20 GiB, RAM 1/2 GiB, timeout 5 s accepted. Clock: WARN > 5 s, FAIL > 60 s. |
+| 13 | python3 | python3 >= 3.11 is a documented prerequisite, checked first in plain sh (hint, exit 2). |
+| 14 | History | Squash into one root commit; backup branch `pre-squash-backup`; `main` and `v0.1` both point at the new root. Not pushed. |
+| 15 | Generalise | Domain → `example.com`; user name → configurable `admin_user`; tunnel → `wg0` default; owner name → `AUTHORS`. Private defaults (10.10.10.0/24 …) stay. |
+| 16 | Real-values file | Renamed to `private.toml` so the blocklisted name never appears in tracked files. |
+| 17 | Commit identity | Keep the current git author/committer identity; check-private doesn't scan identity fields. |
+
+## Not settings (by design)
+
+| Kind | Values | Why |
+|------|--------|-----|
+| Secrets | WG private key, Discord token/channel/user, ntfy URL, ZNC passwords, OpenCanary honeycreds | Safety rules; referenced by `*_file` path |
+| Derived | zone serial, host WG public key, defcon `trusted`, NOTIFY SNAT source, NIC secondary addresses, firewall secondaries set, `[defcon.expect_hosts]` host list, Incus `inet incus` table, storage-pool paths | Computed from other settings at install time |
+| Runtime state | Incus `volatile.*`, image serial/hash, snapshot names, WG endpoints/handshakes | Not configuration |
+| Fixed | role names; log prefixes `TELESCOPE`/`FWD-DROP`/`HONEY-OUT`; tags `caddy-access`/`opencanary`/`heartbeat`; facilities `local5`/`local6`; scopelog/honeylog port tables | defcon rules, srchost.json and the quarantine rule match these literals |
+| Invariants | honeynet NAT off; honey egress only to logmon:514; bridge `isolate` table; no `flush ruleset`; source-IP host naming | Turning any off reopens a 2026-11-29 finding |
+
+## Next
+
+1. Plan step 3: lab VM on crash (`images:debian/13`), with the fake /29 bridge carrying
+   .217 on crash, driven by `lab/lab.toml`. Snapshot `clean`. Run preflight as root
+   inside it: the first real target. Lab WireGuard needs its own interface on crash,
+   never the production tunnel (changing WireGuard on crash needs approval first).
+2. Plan step 4 onward: phases, firewall and WireGuard first. Every script stays
+   shellcheck-clean (`shellcheck` on bash, `-s sh` for sh parts) before it's committed.
+3. When ready to publish: push `main`/`v0.1` (never `pre-squash-backup`), then delete the
+   backup branch once you're satisfied.
+
+## Open questions
+
+None open.

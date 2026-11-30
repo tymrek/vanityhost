@@ -1,0 +1,438 @@
+# vanityhost — config.example.toml
+#
+# One file describes one host. Copy it to config.toml and edit. Every value here was a
+# literal in the example.com snapshot ~/cluster_docs/configs/2026-11-29 (STATE.txt taken
+# 2026-11-30T03:33Z, after collect-remote.sh started capturing container logging configs).
+# Each block's comment names the snapshot file(s) the value came from.
+#
+# Placeholders: documentation ranges (RFC 5737) and example.com (RFC 2606). The public
+# block is the lab /29 (198.51.100.216/29). Its last octets match the production /29
+# one-to-one, so .218 is the host, .219 is www, and so on.
+#
+# Secrets are never written in this file. Settings ending in `_file` give the path to a
+# root-only file that holds the secret. See [secrets].
+
+schema_version = 1
+
+# ---------------------------------------------------------------------------
+# Host OS and identity                                   (interfaces, 10-hardening.conf)
+# ---------------------------------------------------------------------------
+[host]
+hostname    = "irc"                 # short name; also the log source name for the host
+admin_user  = "admin"               # sshd AllowUsers; owner of the viewer scripts
+admin_dotfiles = ["/home/admin/.zshrc"]   # ctinit copies these into each container's /root
+admin_shell = "zsh"                 # ctinit installs this in containers ("" = skip)
+
+[host.sshd]                         # 10-hardening.conf
+password_authentication      = false
+kbd_interactive_authentication = false
+permit_root_login            = false
+x11_forwarding               = false
+# sshd listens on port 22. It is reachable only over WireGuard and, if enabled, from
+# [admin].home_ip. See [firewall].
+
+[host.sysctl]                       # 90-quic.conf (Caddy HTTP/3 UDP buffers)
+"net.core.rmem_max" = 7500000
+"net.core.wmem_max" = 7500000
+
+# ---------------------------------------------------------------------------
+# Public network: the provider's routed block                      (interfaces)
+# ---------------------------------------------------------------------------
+[uplink]
+interface   = "enp5s0f0"            # PUBIF; preflight checks it exists and carries host_ip
+block       = "198.51.100.216/29"
+gateway     = "198.51.100.217"
+host_ip     = "198.51.100.218"      # primary address; host SSH fallback target
+resolvers   = ["8.8.8.8"]           # dns-nameservers
+dns_search  = "example.com"         # dns-search; defaults to [site].domain if omitted
+# All other addresses in the block are added as secondary addresses on `interface`. The
+# list is built from the per-role public_ip values below plus [wireguard].endpoint_ip.
+
+# ---------------------------------------------------------------------------
+# Container bridges                            (STATE.txt networks, nftables.conf defines)
+# ---------------------------------------------------------------------------
+[backnet]                           # Incus managed bridge for the normal containers
+bridge      = "incusbr0"
+cidr        = "10.10.10.0/24"
+host_ip     = "10.10.10.218"        # bridge address = host's backnet address (logged as `irc`)
+nat         = true                  # containers -> internet. Never -> wg0 (firewall enforces that)
+
+[honeynet]                          # isolated bridge for the honeypot (only if roles.honey.enabled)
+bridge      = "honeynet"
+cidr        = "10.10.20.0/24"
+host_ip     = "10.10.20.218"
+# NAT is always off on this bridge. That is an invariant, not a setting (see FIXED at the end:
+# source-IP trust).
+
+[incus]
+storage_pool   = "default"          # dir driver; viewer scripts read container logs under
+                                    # /var/lib/incus/storage-pools/<pool>/containers/
+image          = "images:debian/13" # snapshot: Debian trixie amd64
+autostart      = true               # boot.autostart
+snapshot_schedule = "@daily"        # snapshots.schedule
+snapshot_expiry   = "7d"            # snapshots.expiry
+
+# ---------------------------------------------------------------------------
+# Roles (one Incus container each). enabled = false removes the container, its forwards,
+# its firewall rules, its srchost.json entry and its [defcon.expect_hosts] entry.
+#   (STATE.txt incus list/forwards, nftables.conf, srchost.json, db.*)
+# Role names are fixed identifiers (see FIXED at the end). Only the addresses are settings.
+# ---------------------------------------------------------------------------
+[roles.www]                         # Caddy static site
+enabled    = true
+public_ip  = "198.51.100.219"
+backnet_ip = "10.10.10.219"
+tcp_ports  = [80, 443]              # Incus forward + inet edge forward accept
+udp_ports  = [443]                  # HTTP/3
+ping_limit_per_sec = 5              # echo-request to public_ip is answered at this rate (0 = drop)
+
+[roles.ns]                          # BIND hidden primary
+enabled    = true
+public_ip  = "198.51.100.221"       # also the SNAT source for NOTIFYs (secondaries expect it)
+backnet_ip = "10.10.10.221"
+
+[roles.logmon]                      # rsyslog receiver + defcon
+enabled    = true                   # required; preflight refuses to continue if it is false
+backnet_ip = "10.10.10.224"
+# no public_ip: reachable only from the backnet (514/tcp) and from WireGuard (22/tcp)
+
+[roles.znc]                         # IRC bouncer, WireGuard-only
+enabled    = true
+backnet_ip = "10.10.10.223"
+port       = 6697                   # forward wg0 -> znc
+datadir    = "/var/lib/znc"
+
+[roles.honey]                       # OpenCanary on [honeynet], no NAT, egress only to logmon:514
+enabled    = true
+public_ip  = "198.51.100.220"
+honeynet_ip = "10.10.20.220"
+dns_name   = "sql"                  # A record that points at the honeypot (lure)
+
+# ---------------------------------------------------------------------------
+# Administrative access                         (nftables.conf input chain, wg0.conf)
+# ---------------------------------------------------------------------------
+[admin]
+home_ip = "203.0.113.10"            # trusted by defcon; break-glass SSH source
+# Break-glass: direct SSH from home_ip to [uplink].host_ip:22, for when WireGuard is down.
+# Off by default; private.toml and the lab turn it on.
+home_ssh_fallback = false
+# The tunnel interface on the operator's workstation that leads to this host
+# (wg-quick@<name>). lab/route-guard.sh refuses lab targets routed through it.
+workstation_wg_interface = "wg0"
+
+[wireguard]                         # wg0.conf
+interface   = "wg0"
+address     = "10.20.0.1/24"        # host's tunnel address; the /24 is trusted by defcon
+listen_port = 51820
+endpoint_ip = "198.51.100.222"      # public address that accepts 51820/udp
+private_key_file = "/etc/wireguard/host.key"   # loaded by PostUp, never in wg0.conf
+
+# Peers. `forward` = backnet services this peer may reach (default: all of them).
+[[wireguard.peers]]
+name       = "crash"                # operator workstation; pulls logmon's spool over SSH
+public_key = "REPLACE_WITH_PEER_PUBLIC_KEY="
+address    = "10.20.0.2/32"
+
+[[wireguard.peers]]
+name       = "phone"
+public_key = "REPLACE_WITH_PEER_PUBLIC_KEY="
+address    = "10.20.0.3/32"
+
+[wireguard.forward]                 # inet edge forward, iifname wg0
+ssh_to_host   = true                # wg0 -> host:22
+znc           = true                # wg0 -> znc:[roles.znc].port
+logmon_ssh    = true                # wg0 -> logmon:22 (log-spool pull)
+ping          = true                # wg0 echo-request to containers
+
+# ---------------------------------------------------------------------------
+# Website                                                            (Caddyfile)
+# ---------------------------------------------------------------------------
+[site]
+domain        = "example.com"
+canonical     = "www"               # serve on www.<domain>; "" = serve on the apex itself
+apex_redirect = true                # <domain> -> https://www.<domain>{uri}, permanent
+acme_email    = "hostmaster@example.com"   # Caddy global `email`
+web_root      = "/srv/www"
+encode        = ["zstd", "gzip"]
+strip_server_header = true
+
+[site.headers]
+"Strict-Transport-Security" = "max-age=31536000"
+"X-Content-Type-Options"    = "nosniff"
+"Referrer-Policy"           = "strict-origin-when-cross-origin"
+
+[site.svg]                          # SVGs are served with a script-blocking CSP
+content_security_policy = "script-src 'none'"
+
+[site.access_log]
+path      = "/var/log/caddy/access.log"   # also read by weblog/attackcheck and the imfile input
+roll_size = "50MiB"
+roll_keep = 10
+
+# ---------------------------------------------------------------------------
+# DNS: hidden primary, public secondaries        (db.*, named.conf.*, nftables.conf set)
+# ---------------------------------------------------------------------------
+[dns]
+ttl          = 300                  # $TTL
+soa_mname    = "ns1"                # relative to the zone
+soa_contact  = "hostmaster@example.com"   # written as hostmaster.example.com. (RNAME)
+soa_refresh  = 3600
+soa_retry    = 600
+soa_expire   = 1209600
+soa_negative_ttl = 300
+# serial: generated at render time as YYYYMMDDnn (not a setting)
+
+# Published NS set (the secondaries' public names). Default: Hurricane Electric.
+ns_records   = ["ns1.he.net.", "ns2.he.net.", "ns3.he.net.", "ns4.he.net.", "ns5.he.net."]
+# Kept separate on purpose: HE pulls AXFR from slave.dns.he.net and takes NOTIFY at ns1.he.net.
+transfer_from = ["216.218.133.2"]   # allow-transfer ACL ("secondaries"): slave.dns.he.net
+notify_to     = ["216.218.130.2"]   # also-notify; notify explicit: ns1.he.net
+# The firewall admits 53/tcp+udp to ns only from transfer_from + notify_to.
+
+primary_ns_name = "ns1"             # A record -> [roles.ns].public_ip
+host_name       = "irc"             # A record -> [uplink].host_ip ("" = none)
+
+recursion        = false
+hide_version     = true             # version "none"; hostname none
+listen_ipv6      = false
+rate_limit_rps   = 10               # rate-limit responses-per-second
+log_queries      = false            # true invites log floods under reflection abuse
+syslog_facility  = "local5"         # fixed (see FIXED at the end): forwarded and parsed by defcon
+
+[dns.mail]                          # apex MX/SPF/DMARC. Leave mx empty for a domain that does no mail.
+mx = [
+  { pref = 5,  host = "ALT1.ASPMX.L.GOOGLE.COM." },
+  { pref = 5,  host = "ALT2.ASPMX.L.GOOGLE.COM." },
+  { pref = 10, host = "ALT3.ASPMX.L.GOOGLE.COM." },
+  { pref = 10, host = "ALT4.ASPMX.L.GOOGLE.COM." },
+]
+spf   = "v=spf1 include:_spf.google.com -all"
+dmarc = "v=DMARC1; p=none; rua=mailto:dmarc@example.com"
+
+[dns.caa]
+issue = ["letsencrypt.org"]
+
+# Additional records, verbatim, appended to the zone.
+# extra = [ "status IN CNAME stats.example.net." ]
+extra = []
+
+# ---------------------------------------------------------------------------
+# Firewall logging and rate limits                (nftables.conf, nftables-isolate.nft)
+# The ruleset structure and the log prefixes are fixed (see FIXED at the end). These are the knobs.
+# ---------------------------------------------------------------------------
+[firewall]
+telescope_log_per_sec   = 20        # TELESCOPE: unsolicited packets on the uplink
+fwd_drop_log_per_sec    = 10        # FWD-DROP: inet edge forward
+isolate_log_per_sec     = 5         # FWD-DROP: bridge isolate (same-bridge lateral)
+honey_out_log_per_sec   = 5         # HONEY-OUT: honeypot egress attempts
+
+# ---------------------------------------------------------------------------
+# Central logging                                  (50-forward.conf, 10-receive.conf, remote)
+# ---------------------------------------------------------------------------
+[logging]
+port              = 514             # tcp, to [roles.logmon].backnet_ip
+max_message_size  = "64k"
+remote_dir        = "/var/log/remote"   # on logmon: <host>/<program>.log
+
+[logging.forward]                   # /etc/rsyslog.d/50-forward.conf: one identical file on the
+                                    # host and in every container except logmon
+facilities = ["auth", "authpriv", "kern", "local5", "local6"]
+programs   = ["znc", "sshd"]
+queue_max_disk = "100m"             # disk-assisted queue, saved on shutdown, retries forever
+
+[logging.receive_rotate]            # logrotate on logmon for remote_dir/*/*.log (logmon/remote)
+frequency = "daily"
+maxsize   = "500M"
+rotate    = 30
+compress  = true
+
+# Local log caps on the host and in every container, logmon included. Incus dir-storage
+# snapshots copy whole containers, so the logs inside them must stay small.
+#   (logging/size.conf, logging/rsyslog, logging/hourly.conf)
+[logging.local]
+journal_max_use = "200M"            # journald.conf.d/size.conf SystemMaxUse
+rotate_files    = ["/var/log/syslog", "/var/log/mail.log", "/var/log/kern.log",
+                   "/var/log/auth.log", "/var/log/user.log", "/var/log/cron.log"]
+rotate          = 3                 # /etc/logrotate.d/rsyslog
+frequency       = "daily"
+maxsize         = "100M"            # checked every run, so the timer below matters
+compress        = true
+logrotate_timer = "hourly"          # logrotate.timer.d/hourly.conf OnCalendar
+
+# Per-host heartbeat: one syslog line per interval through the normal forwarding path, so
+# defcon can tell a quiet host from a dead one (rule host-silence). It's installed on the
+# host and in every enabled container except logmon, which crash's dead-man switch watches
+# via [defcon.heartbeat] instead. The priority local6.info and the tag `heartbeat` are
+# fixed (see FIXED at the end).        (logging/heartbeat.service, heartbeat.timer)
+[logging.heartbeat]
+interval = "5min"                   # OnUnitActiveSec; keep well under [defcon.expect_hosts]
+on_boot  = "1min"
+accuracy = "15s"
+message  = "alive"
+
+# ---------------------------------------------------------------------------
+# defcon: alerting                                     (defcon.toml, defcon.service)
+# ---------------------------------------------------------------------------
+[defcon]
+out_dir   = "/var/spool/logmon/defcon"   # hourly summaries; also holds the heartbeat file
+state_dir = "/var/lib/defcon"
+# trusted is generated from [admin].home_ip, [wireguard].address, [backnet].cidr and 127.0.0.0/8.
+# Extra trusted sources go here:
+extra_trusted = []
+
+silence_minutes     = 15
+batch_minutes       = 15
+suppress_hours      = 6
+d2_repeat_minutes   = 30
+d2_escalate_minutes = 60
+d1_repeat_minutes   = 5
+ack_poll_seconds    = 30
+keep_days           = 30
+honey_out_ignore_ports = [53, 123]
+
+[defcon.thresholds]
+scanner_per_ip_10m      = 200
+telescope_global_1m     = 1000
+web_4xx_per_ip_5m       = 60
+web_probe_per_ip_10m    = 15
+web_5xx_global_5m       = 20
+honey_logins_per_ip_10m = 250       # live value; raised after the first snapshot
+# Production omits the next two keys, so defcon uses its built-in defaults. The installer
+# writes every key explicitly so the rendered defcon.toml doesn't depend on defaults.
+dns_drops_per_min       = 300
+dns_refused_per_min     = 200
+
+# Per-host dead-man (defcon >= 0.2): allowed silence in minutes. Production relies on
+# defcon's built-in defaults (these five, 15 each); written explicitly here. Listing this
+# table replaces defcon's defaults, so the installer generates it from the host plus the
+# enabled roles (logmon excluded), and values given here override the minutes.
+[defcon.expect_hosts]
+irc   = 15
+www   = 15
+ns    = 15
+znc   = 15
+honey = 15
+
+[defcon.service]                    # systemd resource caps
+memory_max = "64M"
+cpu_quota  = "25%"
+restart_sec = 10
+
+[defcon.heartbeat]                  # logmon status file read by the dead-man switch on crash
+interval     = "2min"
+on_boot      = "1min"
+accuracy     = "10s"
+
+# ---------------------------------------------------------------------------
+# Alert channels. Only the switches live here. Tokens, channel/user IDs and the ntfy
+# topic URL go in [secrets].alerts_file.
+# ---------------------------------------------------------------------------
+[alerts]
+discord = true                      # DEFCON 3 summaries, DEFCON 2/1 pages, ✅ to ack
+ntfy    = true                      # DEFCON 2 (p4 -> p5) and DEFCON 1 (p5)
+
+[secrets]
+# Root-only (0600) files. The installer creates them with placeholder values and never
+# prints them. Format of alerts_file (defcon secrets.toml):
+#   discord_token = "..."   discord_channel = "..."   discord_user = "..."   ntfy_url = "..."
+alerts_file      = "/etc/vanityhost/secrets/defcon.toml"
+znc_config_file  = "/etc/vanityhost/secrets/znc.conf"     # ZNC users and passwords
+honey_creds_file = "/etc/vanityhost/secrets/honeycreds.json"   # OpenCanary telnet.honeycreds
+
+# ---------------------------------------------------------------------------
+# Honeypot                                                   (opencanary.conf)
+# Public TCP forwards and firewall accepts are generated from the enabled services.
+# ---------------------------------------------------------------------------
+[honey]
+node_id = "sql01"
+install_dir = "/opt/opencanary"
+log_file    = "/var/log/opencanary.log"
+
+[honey.services.ftp]
+enabled = true
+port    = 21
+banner  = "FTP server ready"
+
+[honey.services.ssh]
+enabled = true
+port    = 22
+version = "SSH-2.0-OpenSSH_5.1p1 Debian-4"
+
+[honey.services.telnet]
+enabled = true
+port    = 23
+banner  = ""
+max_connections = 64
+timeout = 120
+
+[honey.services.http]
+enabled = true
+port    = 80
+banner  = "Apache/2.2.22 (Ubuntu)"
+skin    = "nasLogin"
+
+[honey.services.mssql]
+enabled = true
+port    = 1433
+version = "2012"
+
+[honey.services.mysql]
+enabled = true
+port    = 3306
+banner  = "5.5.43-0ubuntu0.14.04.1"
+
+[honey.services.rdp]
+enabled = true
+port    = 3389
+
+[honey.services.redis]
+enabled = true
+port    = 6379
+
+# Every other OpenCanary module (git, https, httpproxy, llmnr, portscan, smb, sip, snmp,
+# ntp, tftp, tcpbanner, vnc) is disabled in the snapshot. Add a table here to enable one;
+# unlisted keys keep OpenCanary's defaults.
+
+# ---------------------------------------------------------------------------
+# Operator viewer scripts                         (bin/attackcheck, weblog, scopelog, honeylog)
+# ---------------------------------------------------------------------------
+[viewers]
+install = true
+# /etc/sudoers.d/viewers: [host].admin_user may run the viewers as root without a password
+# (crash's terminal aliases and clusterwatch run them over SSH). The scripts are
+# root-owned and accept only numeric arguments.
+passwordless_sudo = true
+default_lines = 10                  # weblog, scopelog, honeylog, defconlog: -n default
+attackcheck_default_minutes = 10
+attackcheck_web_tail_lines   = 200000   # access-log lines scanned per run
+attackcheck_honey_tail_lines = 50000    # opencanary.log lines scanned per run
+attackcheck_bandwidth_sample = 5        # seconds
+
+# ---------------------------------------------------------------------------
+# preflight.sh thresholds (new: not from the snapshot). Omitted keys use these values.
+# ---------------------------------------------------------------------------
+[preflight]
+min_disk_free_gb  = 10              # FAIL below: Incus dir storage + daily container snapshots
+warn_disk_free_gb = 20              # logmon keeps 30 days of remote logs (up to 500M/file/day)
+min_ram_mb        = 1024
+warn_ram_mb       = 2048
+warn_clock_skew_s = 5               # clock vs. the HTTP Date header of the first
+max_clock_skew_s  = 60              # reachability URL: WARN above 5 s, FAIL above 60 s
+net_timeout_s     = 5
+reachability_urls = [
+  "https://deb.debian.org/",
+  "https://images.linuxcontainers.org/",
+  "https://acme-v02.api.letsencrypt.org/directory",
+]
+
+# ---------------------------------------------------------------------------
+# FIXED: values the installer hard-codes on purpose. They are not settings.
+#  - Role names (irc, www, ns, logmon, znc, honey): log source names in srchost.json,
+#    defcon's expect_hosts, and the rsyslog honeypot quarantine rule.
+#  - Log prefixes TELESCOPE / FWD-DROP / HONEY-OUT, program tags caddy-access /
+#    opencanary / heartbeat, facilities local5 (BIND) / local6 (imfile, heartbeat):
+#    defcon's compiled rules and logmon's honeypot quarantine rule match on these.
+#  - Security invariants: honeynet NAT off; honeypot egress only to logmon:514; bridge
+#    isolate table (same-bridge traffic allowed only to logmon:514); no `flush ruleset`;
+#    inputs keyed to the sender's source IP, never to the hostname in the message.
+# ---------------------------------------------------------------------------

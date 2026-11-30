@@ -1,0 +1,3 @@
+#!/bin/sh
+# Refuse commit messages that contain real addresses from private.toml.
+exec python3 -I "$(git rev-parse --show-toplevel)/tools/check-private.py" message "$1"

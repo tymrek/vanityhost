@@ -1,0 +1,399 @@
+#!/usr/bin/env python3
+"""vanityhost config reader. Read-only; never writes anything.
+
+usage:
+  python3 -I lib/config.py check CONFIG   # consistency checks, one row per line:
+                                          #   LEVEL<TAB>CHECK<TAB>DETAIL
+                                          #   LEVEL is PASS, WARN, FAIL or INFO
+  python3 -I lib/config.py env CONFIG     # shell assignments (VH_*), safe to eval
+
+Exit status: 0 on success (check: even if rows FAIL), 2 if the file can't be read or
+parsed, or a required key is missing.
+"""
+import base64
+import ipaddress
+import re
+import shlex
+import sys
+import tomllib
+
+ROLES = ("www", "ns", "logmon", "znc", "honey")
+PUBLIC_ROLES = ("www", "ns", "honey")
+DOC_NETS = [ipaddress.ip_network(n) for n in
+            ("192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24")]
+
+PREFLIGHT_DEFAULTS = {
+    "min_disk_free_gb": 10,
+    "warn_disk_free_gb": 20,
+    "min_ram_mb": 1024,
+    "warn_ram_mb": 2048,
+    "warn_clock_skew_s": 5,
+    "max_clock_skew_s": 60,
+    "net_timeout_s": 5,
+    "reachability_urls": [
+        "https://deb.debian.org/",
+        "https://images.linuxcontainers.org/",
+        "https://acme-v02.api.letsencrypt.org/directory",
+    ],
+}
+
+
+class Missing(Exception):
+    pass
+
+
+def load(path):
+    try:
+        with open(path, "rb") as f:
+            return tomllib.load(f)
+    except OSError as e:
+        sys.exit(f"config: cannot read {path}: {e.strerror}")
+    except tomllib.TOMLDecodeError as e:
+        sys.exit(f"config: {path} is not valid TOML: {e}")
+
+
+def req(cfg, dotted):
+    d = cfg
+    for k in dotted.split("."):
+        if not isinstance(d, dict) or k not in d:
+            raise Missing(dotted)
+        d = d[k]
+    return d
+
+
+def opt(cfg, dotted, default=None):
+    try:
+        return req(cfg, dotted)
+    except Missing:
+        return default
+
+
+def enabled_roles(cfg):
+    return [r for r in ROLES if opt(cfg, f"roles.{r}.enabled", False)]
+
+
+def minutes(spec):
+    """systemd-style '5min', '2min', '90s', '1h' -> minutes (float)."""
+    m = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*(s|sec|min|m|h)?\s*", str(spec))
+    if not m:
+        raise ValueError(spec)
+    n, unit = float(m.group(1)), (m.group(2) or "s")
+    return {"s": n / 60, "sec": n / 60, "min": n, "m": n, "h": n * 60}[unit]
+
+
+# ---------------------------------------------------------------------------
+# check
+# ---------------------------------------------------------------------------
+def check(cfg):
+    rows = []
+
+    def row(level, name, detail):
+        rows.append((level, name, detail))
+
+    def ip(dotted):
+        v = req(cfg, dotted)
+        try:
+            return ipaddress.ip_address(v)
+        except ValueError:
+            row("FAIL", "config.ip", f"{dotted} = {v!r} is not an IP address")
+            return None
+
+    def net(dotted, value=None):
+        v = value if value is not None else req(cfg, dotted)
+        try:
+            return ipaddress.ip_network(v, strict=True)
+        except ValueError as e:
+            row("FAIL", "config.cidr", f"{dotted} = {v!r}: {e}")
+            return None
+
+    def iface(dotted):
+        """'10.20.0.1/24' -> (address, network)"""
+        v = req(cfg, dotted)
+        try:
+            i = ipaddress.ip_interface(v)
+            return i.ip, i.network
+        except ValueError as e:
+            row("FAIL", "config.cidr", f"{dotted} = {v!r}: {e}")
+            return None, None
+
+    # schema
+    sv = opt(cfg, "schema_version")
+    if sv == 1:
+        row("PASS", "config.schema", "schema_version = 1")
+    else:
+        row("FAIL", "config.schema", f"schema_version = {sv!r}, expected 1")
+
+    roles = enabled_roles(cfg)
+    if "logmon" in roles:
+        row("PASS", "config.roles", "enabled: " + ", ".join(roles))
+    else:
+        row("FAIL", "config.roles", "roles.logmon must be enabled (all logging and alerting run there)")
+
+    user = req(cfg, "host.admin_user")
+    if re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", user) and user != "root":
+        row("PASS", "config.admin_user", user)
+    else:
+        row("FAIL", "config.admin_user", f"{user!r} is not a valid non-root user name")
+
+    # ---- public block
+    block = net("uplink.block")
+    if block:
+        usable = set(block.hosts())
+        public = {"uplink.gateway": ip("uplink.gateway"),
+                  "uplink.host_ip": ip("uplink.host_ip"),
+                  "wireguard.endpoint_ip": ip("wireguard.endpoint_ip")}
+        for r in PUBLIC_ROLES:
+            if r in roles:
+                public[f"roles.{r}.public_ip"] = ip(f"roles.{r}.public_ip")
+        bad = [f"{k} = {v}" for k, v in public.items() if v is not None and v not in usable]
+        if bad:
+            row("FAIL", "config.block", f"outside the usable range of {block}: " + "; ".join(bad))
+        else:
+            row("PASS", "config.block", f"{len(public)} addresses inside {block}")
+        seen = {}
+        for k, v in public.items():
+            if v is not None:
+                seen.setdefault(v, []).append(k)
+        dup = [f"{a}: {', '.join(ks)}" for a, ks in seen.items() if len(ks) > 1]
+        if dup:
+            row("FAIL", "config.block.unique", "address used twice: " + "; ".join(dup))
+        else:
+            row("PASS", "config.block.unique", "no public address reused")
+        spare = sorted(usable - {v for v in public.values() if v is not None})
+        if spare:
+            row("INFO", "config.block.spare", "unassigned: " + ", ".join(map(str, spare)))
+        if any(block.subnet_of(d) for d in DOC_NETS):
+            row("WARN", "config.placeholder", f"uplink.block {block} is a documentation range (fine for the lab only)")
+
+    # ---- bridges
+    nets = {}
+    for b in ("backnet", "honeynet"):
+        if b == "honeynet" and "honey" not in roles:
+            continue
+        n = net(f"{b}.cidr")
+        if not n:
+            continue
+        nets[b] = n
+        members = {f"{b}.host_ip": ip(f"{b}.host_ip")}
+        if b == "backnet":
+            for r in roles:
+                if r != "honey":
+                    members[f"roles.{r}.backnet_ip"] = ip(f"roles.{r}.backnet_ip")
+        else:
+            members["roles.honey.honeynet_ip"] = ip("roles.honey.honeynet_ip")
+        hosts = set(n.hosts())
+        bad = [f"{k} = {v}" for k, v in members.items() if v is not None and v not in hosts]
+        vals = [v for v in members.values() if v is not None]
+        if bad:
+            row("FAIL", f"config.{b}", f"outside {n}: " + "; ".join(bad))
+        elif len(set(vals)) != len(vals):
+            row("FAIL", f"config.{b}", "an address is used twice")
+        else:
+            row("PASS", f"config.{b}", f"{len(members)} addresses inside {n}, all distinct")
+        if not n.is_private:
+            row("WARN", f"config.{b}", f"{n} is not a private range")
+
+    # ---- WireGuard
+    wg_ip, wg_net = iface("wireguard.address")
+    if wg_net:
+        nets["wireguard"] = wg_net
+    port = req(cfg, "wireguard.listen_port")
+    if not (isinstance(port, int) and 1 <= port <= 65535):
+        row("FAIL", "config.wireguard.port", f"listen_port = {port!r}")
+    peers = opt(cfg, "wireguard.peers", [])
+    if not peers:
+        row("FAIL", "config.wireguard.peers", "no peers: nobody could log in after lockdown")
+    peer_ips, problems = [], []
+    for i, p in enumerate(peers):
+        name = p.get("name", f"#{i}")
+        key = p.get("public_key", "")
+        try:
+            ok = len(base64.b64decode(key, validate=True)) == 32
+        except ValueError:
+            ok = False
+        if "REPLACE" in key or not ok:
+            problems.append(f"{name}: public_key is not a WireGuard key")
+        try:
+            a = ipaddress.ip_interface(p.get("address", ""))
+            if a.network.prefixlen != 32:
+                problems.append(f"{name}: address should be a /32")
+            if wg_net and a.ip not in wg_net:
+                problems.append(f"{name}: {a.ip} outside {wg_net}")
+            if a.ip == wg_ip:
+                problems.append(f"{name}: {a.ip} is the host's tunnel address")
+            peer_ips.append(a.ip)
+        except ValueError:
+            problems.append(f"{name}: bad address {p.get('address')!r}")
+    if len(set(peer_ips)) != len(peer_ips):
+        problems.append("two peers share an address")
+    names = [p.get("name") for p in peers]
+    if len(set(names)) != len(names):
+        problems.append("two peers share a name")
+    if problems:
+        row("FAIL", "config.wireguard.peers", "; ".join(problems))
+    elif peers:
+        row("PASS", "config.wireguard.peers", f"{len(peers)} peers: " + ", ".join(names))
+
+    # ---- overlaps between the address plans
+    allnets = dict(nets)
+    if block:
+        allnets["uplink"] = block
+    keys = list(allnets)
+    over = [f"{a} {allnets[a]} / {b} {allnets[b]}"
+            for i, a in enumerate(keys) for b in keys[i + 1:]
+            if allnets[a].overlaps(allnets[b])]
+    if over:
+        row("FAIL", "config.overlap", "; ".join(over))
+    else:
+        row("PASS", "config.overlap", "uplink, bridges and WireGuard ranges are disjoint")
+
+    # ---- admin access
+    home = opt(cfg, "admin.home_ip", "")
+    fallback = opt(cfg, "admin.home_ssh_fallback", False)
+    if home:
+        try:
+            h = ipaddress.ip_address(home)
+            inside = [k for k, n in allnets.items() if h in n]
+            gw = opt(cfg, "uplink.gateway")
+            if gw and str(h) == gw:
+                row("INFO", "config.home_ip",
+                    f"{h} is the uplink gateway (lab: the operator sits on the gateway side)")
+            elif inside:
+                row("FAIL", "config.home_ip", f"{h} is inside {', '.join(inside)}")
+            elif any(h in d for d in DOC_NETS):
+                row("WARN", "config.placeholder", f"admin.home_ip {h} is a documentation address")
+            else:
+                row("PASS", "config.home_ip", str(h))
+        except ValueError:
+            row("FAIL", "config.home_ip", f"{home!r} is not an IP address")
+    if fallback and not home:
+        row("FAIL", "config.break_glass", "home_ssh_fallback = true but admin.home_ip is empty")
+    else:
+        row("INFO", "config.break_glass",
+            f"direct SSH from {home} to {opt(cfg, 'uplink.host_ip')}:22 enabled" if fallback
+            else "off: SSH only over WireGuard")
+
+    # ---- site / DNS
+    domain = req(cfg, "site.domain")
+    if domain.endswith("example.com") or domain.endswith(".example"):
+        row("WARN", "config.placeholder", f"site.domain = {domain}")
+    if "ns" in roles:
+        tf, nt = opt(cfg, "dns.transfer_from", []), opt(cfg, "dns.notify_to", [])
+        nsr = opt(cfg, "dns.ns_records", [])
+        bad = []
+        for a in tf + nt:
+            try:
+                ipaddress.ip_address(a)
+            except ValueError:
+                bad.append(a)
+        if not tf or not nt or not nsr:
+            row("FAIL", "config.dns", "ns enabled but transfer_from, notify_to or ns_records is empty")
+        elif bad:
+            row("FAIL", "config.dns", "not IP addresses: " + ", ".join(bad))
+        else:
+            row("PASS", "config.dns", f"{len(nsr)} NS, transfer from {', '.join(tf)}, notify {', '.join(nt)}")
+
+    # ---- ports: honeypot services must not collide
+    if "honey" in roles:
+        svc = opt(cfg, "honey.services", {})
+        ports = [(n, s.get("port")) for n, s in svc.items() if s.get("enabled")]
+        seen = {}
+        for n, p in ports:
+            seen.setdefault(p, []).append(n)
+        dup = [f"{p}: {', '.join(ns)}" for p, ns in seen.items() if len(ns) > 1]
+        badp = [n for n, p in ports if not (isinstance(p, int) and 1 <= p <= 65535)]
+        if dup or badp:
+            row("FAIL", "config.honey.ports", "; ".join(dup + [f"{n}: bad port" for n in badp]))
+        else:
+            row("PASS", "config.honey.ports", " ".join(str(p) for _, p in sorted(ports, key=lambda x: x[1])))
+
+    # ---- heartbeat vs dead-man
+    try:
+        hb = minutes(req(cfg, "logging.heartbeat.interval"))
+        expect = opt(cfg, "defcon.expect_hosts", {})
+        want = {req(cfg, "host.hostname")} | {r for r in roles if r != "logmon"}
+        missing = sorted(want - set(expect))
+        extra = sorted(set(expect) - want)
+        tight = [f"{h}={m}" for h, m in expect.items() if m <= hb * 2]
+        if tight:
+            row("FAIL", "config.heartbeat",
+                f"interval {hb:g} min is too close to expect_hosts ({', '.join(tight)}); need < half")
+        else:
+            row("PASS", "config.heartbeat", f"{hb:g} min heartbeat, silence limits {sorted(set(expect.values()))} min")
+        if missing:
+            row("INFO", "config.expect_hosts", "not listed, installer adds at 15 min: " + ", ".join(missing))
+        if extra:
+            row("WARN", "config.expect_hosts", "listed but not enabled (would page as silent): " + ", ".join(extra))
+    except ValueError as e:
+        row("FAIL", "config.heartbeat", f"bad duration {e}")
+
+    # ---- secrets paths
+    sec = opt(cfg, "secrets", {})
+    rel = [f"{k} = {v}" for k, v in sec.items() if not str(v).startswith("/")]
+    if rel:
+        row("FAIL", "config.secrets", "paths must be absolute: " + "; ".join(rel))
+
+    return rows
+
+
+# ---------------------------------------------------------------------------
+# env
+# ---------------------------------------------------------------------------
+def env(cfg):
+    out = {}
+
+    def flat(d, prefix):
+        for k, v in d.items():
+            name = f"{prefix}_{re.sub(r'[^A-Za-z0-9]', '_', k)}".upper()
+            if isinstance(v, dict):
+                flat(v, name)
+            elif isinstance(v, list):
+                if all(not isinstance(x, (dict, list)) for x in v):
+                    out[name] = " ".join(str(x) for x in v)
+            elif isinstance(v, bool):
+                out[name] = "1" if v else "0"
+            else:
+                out[name] = str(v)
+
+    flat(cfg, "VH")
+    pf = dict(PREFLIGHT_DEFAULTS)
+    pf.update(opt(cfg, "preflight", {}))
+    flat({"preflight": pf}, "VH")
+
+    roles = enabled_roles(cfg)
+    out["VH_ROLES"] = " ".join(roles)
+    pub = [opt(cfg, "uplink.host_ip"), opt(cfg, "wireguard.endpoint_ip")]
+    pub += [opt(cfg, f"roles.{r}.public_ip") for r in PUBLIC_ROLES if r in roles]
+    out["VH_PUBLIC_IPS"] = " ".join(p for p in pub if p)
+    wg = opt(cfg, "wireguard.address", "")
+    out["VH_WG_NET"] = str(ipaddress.ip_interface(wg).network) if wg else ""
+    out["VH_PEER_NAMES"] = " ".join(p.get("name", "") for p in opt(cfg, "wireguard.peers", []))
+    out["VH_PEER_ADDRS"] = " ".join(p.get("address", "").split("/")[0]
+                                    for p in opt(cfg, "wireguard.peers", []))
+    for k in sorted(out):
+        print(f"{k}={shlex.quote(out[k])}")
+
+
+def main():
+    if len(sys.argv) != 3 or sys.argv[1] not in ("check", "env"):
+        sys.exit(__doc__.strip().split("\n\n")[1])
+    cfg = load(sys.argv[2])
+    try:
+        if sys.argv[1] == "check":
+            for level, name, detail in check(cfg):
+                print(f"{level}\t{name}\t{detail.replace(chr(9), ' ')}")
+        else:
+            env(cfg)
+    except Missing as e:
+        print(f"config: required key {e} is missing", file=sys.stderr)
+        sys.exit(2)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except SystemExit as e:
+        if isinstance(e.code, str):
+            print(e.code, file=sys.stderr)
+            sys.exit(2)
+        raise

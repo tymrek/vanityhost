@@ -1,0 +1,29 @@
+# lab.override.toml: what the lab changes relative to private.toml.
+# lab/mkconfig.py merges it into lab/lab.toml (generated, git-ignored).
+#
+# 1. Address ranges. The lab's bridges live on crash, and crash already routes the
+#    production backnet (10.10.10.0/24) and tunnel (10.20.0.0/24) into the operator's tunnel
+#    ([admin].workstation_wg_interface, wg-quick@wg0 by default).
+#    Reusing those ranges would collide with that route and could send lab traffic into
+#    production. So every range moves, and each address keeps its last octet: the old
+#    range's .219 becomes the new range's .219, and so on.
+# 2. Break-glass SSH is on, from crash's address on the lab bridge (the /29 gateway, .217).
+#
+# Tests run inside the lab VM by default. Anything run from crash goes through
+# lab/route-guard.sh, which refuses production targets.
+
+[uplink]
+block = "198.51.100.216/29"         # replaces private.toml's real /29
+
+[backnet]
+cidr = "10.110.10.0/24"             # production 10.10.10.0/24
+
+[honeynet]
+cidr = "10.110.20.0/24"             # production 10.10.20.0/24
+
+[wireguard]
+address = "10.120.0.1/24"           # production 10.20.0.1/24
+
+[admin]
+home_ip = "198.51.100.217"          # crash on the lab bridge = the lab /29 gateway
+home_ssh_fallback = true

@@ -1,0 +1,7 @@
+# real-value configs: never commit
+private.toml
+config.toml
+*.local.toml
+lab/lab.toml
+docs/private/
+__pycache__/

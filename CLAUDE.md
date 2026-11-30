@@ -1,0 +1,79 @@
+# vanityhost
+
+An installer that turns one config file into a hardened, observable host for small
+("vanity") websites on old hardware: the example.com cluster, made reproducible.
+Owner: see `AUTHORS`. Use standard technical terms; don't simplify.
+Real names, addresses and paths for the production cluster: git-ignored `private.toml` and
+`docs/private/production.md`.
+
+## Reference: the as-built system this generalises
+
+- `~/cluster_docs/` — the source of truth for how things are actually built:
+  - `configs/<date>/configs/` — live config snapshot pulled from irc (nftables, rsyslog,
+    Caddy, BIND, OpenCanary, defcon, units, viewer scripts) + `STATE.txt`
+    (Incus containers, forwards, snapshots, live ruleset).
+  - `fixes/2026-11-29-*` — every hardening change, with install scripts. Each is a lesson:
+    log-spoofing (source-IP naming + honeypot quarantine), lateral (bridge-family
+    isolation), deadman, host-silence (heartbeats), log-management (caps, DNS flood),
+    viewers, clusterwatch.
+  - `CHEATSHEET.md` and the reference PDF (file name in `docs/private/`) — operations reference incl. gotchas.
+- Components already written (Rust): defcon (`~/Rust/defcon`), clusterwatch
+  (`~/Rust/clusterwatch`); Python: `logmon-digest`, `logmon-deadman`.
+
+## Decisions so far
+
+- Host OS: **Debian stable (13) only for v1**, x86_64 and arm64. Containers are Debian
+  regardless. Preflight checks are written distro-agnostic so Ubuntu LTS is a later add.
+- Shape: Incus system containers (dir storage) on one host; nftables `inet` + `bridge`
+  tables; WireGuard-only admin; per-service containers (www Caddy, ns BIND hidden primary,
+  logmon rsyslog+defcon, optional honey OpenCanary on an isolated no-NAT bridge, optional ZNC).
+- Installer: shell scripts first (idempotent, `set -euo pipefail`, shellcheck-clean), a
+  Rust CLI may come later.
+- v0.1 goal: a lab VM comes out matching the example.com snapshot from one config file.
+
+## Plan (in order)
+
+1. `config.example.toml` — every hard-coded value in the snapshot becomes a setting
+   (domain, IP block/gateway/NIC, per-role IPs, home IP, WG peers, DNS secondaries,
+   alert channels, roles on/off).
+2. `preflight.sh` — read-only, pass/fail table, changes nothing (kernel features, ports,
+   IPs, reachability, admin SSH key present before lockdown, disk, RAM, clock).
+3. Lab: Incus VM on crash (`incus launch images:debian/13 lab --vm`) with a fake /29 on a
+   private bridge (198.51.100.216/29); snapshot `clean` before every phase test.
+4. `phases/01-harden … 09-selftest`, one at a time, templated from the snapshot.
+   Firewall and WireGuard phases early: mistakes there lock people out.
+5. `tests/` — the 2026-11-29 red-team checks as an automated final phase.
+
+## Repo layout
+
+```
+config.example.toml  preflight.sh  phases/  templates/  components/  tests/  docs/  lab/  lib/
+```
+
+## Safety rules (hard)
+
+- **Never touch production without explicit approval in the same message**: no `ssh irc`,
+  no commands against the production /29 (real addresses: git-ignored `private.toml` and
+  `docs/private/production.md`), logmon, or the live containers. Reading `~/cluster_docs`
+  is fine.
+- **No real infrastructure values in tracked files.** Use the 198.51.100.216/29
+  placeholders (same last octets), and keep real values in `private.toml` or
+  `docs/private/`. The pre-commit, commit-msg and pre-push hooks (`.githooks/`) enforce
+  this.
+- Never print or commit secrets: WireGuard private keys, Discord token/webhook, ntfy topic,
+  ZNC passwords. Templates use placeholders.
+- `sudo` on crash, the operator's WireGuard tunnel on crash (`[admin].workstation_wg_interface`,
+  default `wg0`; real name in `docs/private/production.md`) and system files on crash: ask first.
+- The lab VM is disposable: test there, restore its snapshot freely.
+
+## Gotchas learned the hard way
+
+- zsh on the operator's machines: quote remote globs; long sequences go in bash scripts.
+- Running binaries: upload as `.new` and `mv` over (else "text file busy").
+- Incus bridges NAT by default (breaks source-IP trust); same-bridge traffic skips the
+  `inet` forward chain and Incus bridge ACLs — use a `bridge` family table.
+- Incus dir-storage snapshots freeze and copy whole containers: keep logs capped.
+- `wg syncconf <(wg-quick strip …)` drops a PostUp-loaded key and kills the tunnel.
+- An authoritative-only DNS host open to the world gets used for reflection: firewall it to
+  its secondaries, and don't log every query.
+- Prebuilt Rust binaries from newer distros may need a newer glibc than the target has.
