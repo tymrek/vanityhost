@@ -43,6 +43,9 @@ struct Tab {
     anchor: Option<u64>,
     unread: usize,
     alert: bool,
+    /// The problem lines the user has already looked at. The tab goes red again only
+    /// when that set changes (a new problem, or a count going up).
+    seen_problems: String,
     status: String,
     rx: mpsc::Receiver<Msg>,
     filter: String,
@@ -71,6 +74,13 @@ struct App {
     /// PRIMARY selection, so the handle must outlive the copy.
     primary: Option<arboard::Clipboard>,
     copy_note: String,
+    /// Mouse sweep across lines: the line the button went down on, and whether the sweep
+    /// has left that line (then it selects whole lines instead of text).
+    drag_from: Option<u64>,
+    drag_multi: bool,
+    /// X convention: whatever is selected is the PRIMARY selection, no Ctrl+C needed.
+    /// A text selection inside one line is fetched by injecting a Copy event next frame.
+    auto_primary_next: bool,
 }
 
 fn home() -> String {
@@ -339,10 +349,11 @@ fn find_ips(line: &str) -> Vec<String> {
     out
 }
 
-/// attackcheck lines like "HONEY-OUT: 3   (should be 0)" with a non-zero count.
-fn needs_attention(lines: &[String]) -> bool {
-    lines.iter().any(|l| should_be_zero(l) == Some(false))
+/// The non-zero "(should be 0)" lines, ANSI stripped: identifies the current problem set.
+fn problem_signature(lines: &[String]) -> String {
+    lines.iter().filter(|l| should_be_zero(l) == Some(false)).map(|l| strip_ansi(l)).collect::<Vec<_>>().join("\n")
 }
+
 
 impl App {
     fn new(cc: &eframe::CreationContext) -> Self {
@@ -371,18 +382,20 @@ impl App {
                     Kind::Stream => spawn_stream(remote, tx, children.clone(), ctx.clone()),
                     Kind::Every(s) => spawn_every(remote, s, tx, ctx.clone()),
                 }
-                Tab { title, lines: VecDeque::new(), next_seq: 0, picked: BTreeSet::new(), anchor: None, unread: 0, alert: false, status: "starting".into(), rx, filter: String::new(), follow: true, kind }
+                Tab { title, lines: VecDeque::new(), next_seq: 0, picked: BTreeSet::new(), anchor: None, unread: 0, alert: false, seen_problems: String::new(), status: "starting".into(), rx, filter: String::new(), follow: true, kind }
             })
             .collect();
         spawn_health(health.clone(), ctx);
         let sel = std::env::args().skip_while(|a| a != "--tab").nth(1).and_then(|n| n.parse::<usize>().ok()).unwrap_or(0).min(5);
-        App { tabs, sel, health, children, dark: true, wg_msg, primary: arboard::Clipboard::new().ok(), copy_note: String::new() }
+        App { tabs, sel, health, children, dark: true, wg_msg, primary: arboard::Clipboard::new().ok(), copy_note: String::new(), drag_from: None, drag_multi: false, auto_primary_next: false }
     }
 
     /// Copy to CLIPBOARD (Ctrl+V) through egui and to PRIMARY (middle-click) through arboard.
     /// Whatever egui put on CLIPBOARD this frame (our buttons or a text selection's
     /// Ctrl+C) is mirrored to PRIMARY, so middle-click paste gets it too.
-    fn mirror_to_primary(&mut self, ctx: &egui::Context) {
+    /// `auto`: this frame's copy came from a mouse selection, not from the user asking to
+    /// copy. It goes to PRIMARY only and is taken back off CLIPBOARD, as X apps do.
+    fn mirror_to_primary(&mut self, ctx: &egui::Context, auto: bool) {
         let copied = ctx.output(|o| {
             o.commands.iter().rev().find_map(|c| match c {
                 egui::OutputCommand::CopyText(t) => Some(t.clone()),
@@ -390,16 +403,32 @@ impl App {
             })
         });
         let Some(text) = copied else { return };
+        if auto {
+            ctx.output_mut(|o| o.commands.retain(|c| !matches!(c, egui::OutputCommand::CopyText(_))));
+        }
+        let ok = self.set_primary(&text);
+        self.note(&text, if auto { "selected (middle-click pastes)" } else { "copied" }, ok);
+    }
+
+    fn set_primary(&mut self, text: &str) -> bool {
         #[cfg(target_os = "linux")]
-        let primary_ok = {
+        {
             use arboard::{LinuxClipboardKind, SetExtLinux};
-            self.primary.as_mut().map(|c| c.set().clipboard(LinuxClipboardKind::Primary).text(text.clone()).is_ok()).unwrap_or(false)
-        };
+            self.primary.as_mut().map(|c| c.set().clipboard(LinuxClipboardKind::Primary).text(text.to_string()).is_ok()).unwrap_or(false)
+        }
         #[cfg(not(target_os = "linux"))]
-        let primary_ok = false;
-        let shown: String = text.chars().take(60).collect();
+        {
+            let _ = text;
+            false
+        }
+    }
+
+    fn note(&mut self, text: &str, what: &str, primary_ok: bool) {
+        let n = text.lines().count();
+        let shown: String = text.chars().take(60).collect::<String>().replace('\n', " ⏎ ");
         let more = if text.chars().count() > 60 { "…" } else { "" };
-        self.copy_note = format!("copied: {}{more}{}", shown.replace('\n', " ⏎ "), if primary_ok { "" } else { " (PRIMARY unavailable)" });
+        let lines = if n > 1 { format!(" ({n} lines)") } else { String::new() };
+        self.copy_note = format!("{what}{lines}: {shown}{more}{}", if primary_ok { "" } else { " (PRIMARY unavailable)" });
     }
 
     fn drain(&mut self) {
@@ -419,7 +448,15 @@ impl App {
                         }
                     }
                     Msg::Replace(v) => {
-                        t.alert = needs_attention(&v);
+                        let sig = problem_signature(&v);
+                        if sig.is_empty() {
+                            t.seen_problems.clear();
+                        }
+                        // Viewing the tab right now counts as seeing it.
+                        if i == self.sel {
+                            t.seen_problems = sig.clone();
+                        }
+                        t.alert = !sig.is_empty() && sig != t.seen_problems;
                         // Keep the selection across a refresh only if nothing is selected;
                         // otherwise hold the old content so a copy in progress isn't lost.
                         if t.picked.is_empty() {
@@ -437,6 +474,11 @@ impl App {
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain();
+        // Fetch last frame's in-line text selection for PRIMARY (see auto_primary_next).
+        let auto = std::mem::take(&mut self.auto_primary_next);
+        if auto {
+            ctx.input_mut(|i| i.events.push(egui::Event::Copy));
+        }
         ctx.request_repaint_after(Duration::from_millis(500));
         let base = if self.dark { Color32::from_gray(215) } else { Color32::from_gray(30) };
 
@@ -518,11 +560,22 @@ impl eframe::App for App {
         });
 
         let mut to_copy: Option<String> = None;
+        let mut pick_changed = false;
+        let (pressed, down, released, ppos) =
+            ctx.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down(), i.pointer.primary_released(), i.pointer.interact_pos()));
+        let drag_from = &mut self.drag_from;
+        let drag_multi = &mut self.drag_multi;
         let mut new_filter: Option<String> = None;
         let text_sel = egui::text_selection::LabelSelectionState::load(ctx).has_selection();
         egui::CentralPanel::default().show(ctx, |ui| {
             let t = &mut self.tabs[self.sel];
             t.unread = 0;
+            if t.alert {
+                // Looking at the tab acknowledges what it shows now.
+                let v: Vec<String> = t.lines.iter().map(|(_, l)| l.clone()).collect();
+                t.seen_problems = problem_signature(&v);
+                t.alert = false;
+            }
             let f = t.filter.to_lowercase();
             let idx: Vec<usize> = if f.is_empty() {
                 (0..t.lines.len()).collect()
@@ -580,6 +633,7 @@ impl eframe::App for App {
                 });
                 if all {
                     t.picked = idx.iter().map(|&i| t.lines[i].0).collect();
+                    pick_changed = true;
                 }
                 if esc {
                     t.picked.clear();
@@ -589,7 +643,7 @@ impl eframe::App for App {
                     st.store(ui.ctx());
                 }
                 // A text selection inside a line wins: egui copies it itself.
-                if copy && !text_sel && !t.picked.is_empty() {
+                if copy && !auto && !text_sel && !t.picked.is_empty() {
                     to_copy = Some(picked_text(t));
                 }
             }
@@ -603,6 +657,7 @@ impl eframe::App for App {
                 .auto_shrink([false, false])
                 .stick_to_bottom(follow)
                 .show_rows(ui, row_h, idx.len(), |ui, range| {
+                    let mut under: Option<u64> = None;
                     for row in range {
                         let i = idx[row];
                         let (seq, ref line) = t.lines[i];
@@ -613,6 +668,17 @@ impl eframe::App for App {
                         if on {
                             let r = egui::Rect::from_min_max(egui::pos2(ui.max_rect().left(), resp.rect.top()), egui::pos2(ui.max_rect().right(), resp.rect.bottom()));
                             ui.painter().set(bg, egui::Shape::rect_filled(r, 0.0, hl));
+                        }
+                        // Which line is the pointer on (by height only, so a sweep past the
+                        // end of a short line still counts)?
+                        if let Some(p) = ppos {
+                            if p.y >= resp.rect.top() && p.y < resp.rect.bottom() {
+                                under = Some(seq);
+                                if pressed && ui.max_rect().contains(p) {
+                                    *drag_from = Some(seq);
+                                    *drag_multi = false;
+                                }
+                            }
                         }
                         if resp.clicked() {
                             let m = ui.input(|i| i.modifiers);
@@ -628,6 +694,7 @@ impl eframe::App for App {
                                             t.picked.insert(q);
                                         }
                                     }
+                                    pick_changed = true;
                                 } else {
                                     t.picked.insert(seq);
                                     t.anchor = Some(seq);
@@ -637,6 +704,7 @@ impl eframe::App for App {
                                     t.picked.insert(seq);
                                 }
                                 t.anchor = Some(seq);
+                                pick_changed = true;
                             } else {
                                 t.picked.clear();
                                 t.picked.insert(seq);
@@ -668,6 +736,23 @@ impl eframe::App for App {
                             }
                         });
                     }
+                    // Sweep: once the button is held and the pointer has left the starting
+                    // line, select whole lines from there to here (text selection can't span
+                    // separately laid-out lines reliably).
+                    if down {
+                        if let (Some(a), Some(b)) = (*drag_from, under) {
+                            if a != b || *drag_multi {
+                                *drag_multi = true;
+                                let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+                                let sel: BTreeSet<u64> = idx.iter().map(|&j| t.lines[j].0).filter(|q| *q >= lo && *q <= hi).collect();
+                                if sel != t.picked {
+                                    t.picked = sel;
+                                    t.anchor = Some(a);
+                                    pick_changed = true;
+                                }
+                            }
+                        }
+                    }
                 });
             if let Some(f) = new_filter {
                 t.filter = f;
@@ -678,7 +763,41 @@ impl eframe::App for App {
         if let Some(text) = to_copy {
             ctx.copy_text(text);
         }
-        self.mirror_to_primary(ctx);
+        self.mirror_to_primary(ctx, auto);
+
+        // Line sweep in progress: drop egui's partial text highlight so only whole lines show.
+        if self.drag_multi {
+            let mut st = egui::text_selection::LabelSelectionState::load(ctx);
+            if st.has_selection() {
+                st.clear_selection();
+                st.store(ctx);
+            }
+        }
+        // Whatever was just selected becomes PRIMARY (middle-click), as in any X app.
+        if pick_changed && !self.drag_multi {
+            let t = &self.tabs[self.sel];
+            let text = t.lines.iter().filter(|(q, _)| t.picked.contains(q)).map(|(_, l)| strip_ansi(l)).collect::<Vec<_>>().join("\n");
+            if !text.is_empty() {
+                let ok = self.set_primary(&text);
+                self.note(&text, "selected (middle-click pastes)", ok);
+            }
+        }
+        if released {
+            if self.drag_multi {
+                let t = &self.tabs[self.sel];
+                let text = t.lines.iter().filter(|(q, _)| t.picked.contains(q)).map(|(_, l)| strip_ansi(l)).collect::<Vec<_>>().join("\n");
+                if !text.is_empty() {
+                    let ok = self.set_primary(&text);
+                    self.note(&text, "selected (middle-click pastes)", ok);
+                }
+            } else if text_sel || egui::text_selection::LabelSelectionState::load(ctx).has_selection() {
+                // Text selected inside one line: have egui hand it over next frame.
+                self.auto_primary_next = true;
+                ctx.request_repaint();
+            }
+            self.drag_from = None;
+            self.drag_multi = false;
+        }
     }
 }
 
