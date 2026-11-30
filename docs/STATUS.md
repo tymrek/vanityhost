@@ -168,16 +168,39 @@ clusterwatch 0.1.5, `clustersnap`. Take a new snapshot before the M1a golden dif
 
 ## Next
 
-M1a done. Next: M1b phases
-(lab VM, blocked on M0), and the pilot customer milestone P1 (docs/ROADMAP.md) after M1.
+M1a done. Next: the VirtualBox lab VM, then M1b phases, and the pilot customer milestone P1 (docs/ROADMAP.md) after M1.
 
 The full plan (milestones M0–M3, release track, operator decisions R1–R9) is in
-`docs/ROADMAP.md`. Note M0: the lab needs Incus, which needs the workstation on 24.04.
+`docs/ROADMAP.md`. The lab no longer depends on M0 (the 24.04 upgrade): it is a VirtualBox
+VM on crash, which stays on 23.10 for now.
 
-1. Plan step 3: lab VM on crash (`images:debian/13`), with the fake /29 bridge carrying
-   .217 on crash, driven by `lab/lab.toml`. Snapshot `clean`. Run preflight as root
-   inside it: the first real target. Lab WireGuard needs its own interface on crash,
-   never the production tunnel (changing WireGuard on crash needs approval first).
+1. Plan step 3: lab VM, now VirtualBox (`lab/vbox-lab.sh`). **Built 2026-11-30**: `range-up`
+   and `nat-up` applied by the operator; `vboxnet0` carries .217/29 (DHCP off); VM
+   `vanityhost-lab` installed unattended in about 15 min and verified (Debian 13 trixie,
+   kernel 6.12, 4 vCPU, 8 GB, enp0s3 .218/29 gw .217, internet via crash's NAT, key SSH,
+   sudo with password). `restore` tested. VBoxManage echoes the admin password during
+   `unattended install`: the script now filters that line, the password was rotated, and
+   `clean` was retaken afterwards. Not tested on purpose: that lab traffic toward
+   production ranges is dropped (a probe would target production; the nft drop rules and
+   ufw's forward policy cover it).
+   - VirtualBox 7.0.14 on crash; host-only network for 198.51.100.216/29 with crash at
+     .217 and VirtualBox DHCP off; VM `vanityhost-lab` (Debian 13.8 netinst, unattended,
+     4 vCPU, 8 GB, 40 GB, only NIC host-only, static .218/29 gw .217, admin user with the
+     operator's SSH key, password in git-ignored `lab/vbox/build/credentials`);
+     snapshot `clean`; `restore` rolls back to it.
+   - Root changes on crash, each shown by `plan` before it runs, each with an undo:
+     `range-up` (VirtualBox only allows host-only ranges outside 192.168.56.0/21 once
+     they're in `/etc/vbox/networks.conf`) and `nat-up` (per-interface forwarding on the
+     host-only interface and the uplink only, `/etc/nftables-vanityhost-lab.nft` with a
+     masquerade for the lab block and drops for everything else incl. production ranges,
+     and a `ufw route allow` because ufw's forward policy is DROP). `range-down` and
+     `nat-down` undo them. Runtime only: re-run `nat-up` after a reboot of crash.
+   - The production WireGuard interface isn't touched or referenced; the route guard
+     must accept .218 before each step.
+   - `lab.override.toml` sets `uplink.interface = "enp0s3"` (the VM's NIC).
+   - Then run preflight as root inside it: the first real target. Lab WireGuard needs its
+     own interface on crash, never the production tunnel (changing WireGuard on crash
+     needs approval first).
 2. Plan step 4 onward: phases, firewall and WireGuard first. Every script stays
    shellcheck-clean (`shellcheck` on bash, `-s sh` for sh parts) before it's committed.
 

@@ -14,7 +14,9 @@ The workstation is on Ubuntu 23.10 (EOL). Upgrade to 24.04 LTS. Reasons, in orde
 
 1. **Security.** It holds the WireGuard tunnel to production, the logmon spool key and
    passwordless access to the viewer scripts, and it gets no security updates.
-2. **Incus**, which the lab needs: packaged in 24.04 (`apt install incus`), absent from 23.10.
+2. ~~Incus for the lab~~: no longer a reason. The lab is a VirtualBox VM on crash
+   (`lab/vbox-lab.sh`, decided 2026-11-30), which works on 23.10. Incus is still the
+   container runtime *inside* the lab VM and on target hosts, not on the workstation.
 3. **NVIDIA ≥ 570** so Ollama on the Pascal GPU moves from Vulkan to CUDA.
 
 Before: back up `~/.ssh`, `/etc/wireguard`, `~/cluster_docs`, `~/Rust`, and the
@@ -22,9 +24,10 @@ git-ignored files in this repo (`private.toml`, `docs/private/`, `lab/lab.toml`)
 does not have them.
 After, re-verify: workstation tunnel enabled at boot, dead-man and digest timers,
 gpu-gamemode, clusterwatch (rebuild from source), its polkit rule, `ollama ps` on GPU.
-Then `incus admin init --minimal` and add the admin user to `incus-admin`.
+(The lab no longer needs Incus on the workstation.)
 
-**Not blocked by M0:** everything in M1 up to "render and diff" (pure Python/templates).
+**Not blocked by M0:** all of M1. The upgrade remains due for security and NVIDIA, but the
+lab (VirtualBox on 23.10) no longer depends on it.
 
 ---
 

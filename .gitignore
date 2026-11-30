@@ -6,3 +6,4 @@ lab/lab.toml
 docs/private/
 __pycache__/
 build/
+lab/vbox/build/

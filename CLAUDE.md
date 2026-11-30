@@ -43,8 +43,8 @@ Real names, addresses and paths for the production cluster: git-ignored `private
    alert channels, roles on/off).
 2. `preflight.sh` — read-only, pass/fail table, changes nothing (kernel features, ports,
    IPs, reachability, admin SSH key present before lockdown, disk, RAM, clock).
-3. Lab: Incus VM on crash (`incus launch images:debian/13 lab --vm`) with a fake /29 on a
-   private bridge (198.51.100.216/29); snapshot `clean` before every phase test.
+3. Lab: VirtualBox VM on crash (`lab/vbox-lab.sh`) with a fake /29 on a host-only
+   network (198.51.100.216/29); snapshot `clean` before every phase test.
 4. `phases/01-harden … 09-selftest`, one at a time, templated from the snapshot.
    Firewall and WireGuard phases early: mistakes there lock people out.
 5. `tests/` — the 2026-11-29 red-team checks as an automated final phase.
