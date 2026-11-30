@@ -1,6 +1,6 @@
 [package]
 name = "defcon"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 rust-version = "1.82"
 description = "Deterministic log monitor with DEFCON-level alerting (Discord + ntfy)"

@@ -104,6 +104,7 @@ impl Rules {
                         push(3, "znc-auth-fail", &ip, format!("ZNC login failure: {}", sanitize(l.msg)));
                     }
                 }
+                "dnscheck" => Self::dnscheck(l.msg, &mut push),
                 "caddy-access" => self.caddy(l.msg, now, &mut push),
                 "opencanary" => self.canary(l.msg, now, &mut push),
                 _ => {}
@@ -186,6 +187,23 @@ impl Rules {
             push(4, "dns-axfr-denied", &ip, format!("zone transfer refused for {ip}"));
         } else if msg.contains("transfer of") && msg.contains("started") {
             push(5, "dns-axfr-ok", &ip, format!("zone transfer to {ip}"));
+        }
+    }
+
+    /// Findings from dnscheck.timer on the host (logger -t dnscheck, local6).
+    fn dnscheck(msg: &str, push: &mut impl FnMut(u8, &'static str, &str, String)) {
+        let field = |k: &str| msg.split_whitespace().find_map(|w| w.strip_prefix(k).and_then(|v| v.strip_prefix('='))).unwrap_or("");
+        let (zone, server) = (field("zone"), field("server"));
+        if msg.starts_with("STALE ") {
+            push(3, "dns-secondary-stale", server, format!(
+                "{server} still serves {zone} serial {} but the primary has {} (for {} min): it missed the NOTIFY/transfer, the public DNS is out of date",
+                field("serial"), field("primary"), field("behind_min")));
+        } else if msg.starts_with("PRIMARY-DOWN") {
+            push(2, "dns-primary-down", zone, format!("hidden primary not answering for {zone}: named in ns is down; secondaries keep serving the old zone until SOA expire"));
+        } else if msg.starts_with("XFER-FAIL ") {
+            push(3, "dns-xfer-fail", "", format!("zone transfer/NOTIFY failure: {}", sanitize(&msg[10..])));
+        } else if msg.starts_with("UNREACHABLE") {
+            push(4, "dns-secondary-unreachable", server, format!("{server} did not answer an SOA query for {zone}"));
         }
     }
 
@@ -313,6 +331,20 @@ mod tests {
             r.process("2026-11-29T13:30:00+00:00 ns named: client @0x7f 34.53.155.213#31250 (duo.nl): query failed (REFUSED) for duo.nl/IN/ANY at query.c:5745", 1000, &mut out2);
         }
         assert_eq!(out2.iter().filter(|e| e.rule == "dns-refused-burst").count(), 1);
+    }
+    #[test]
+    fn dnscheck() {
+        let e = run(&[
+            "2026-11-30T05:00:00+00:00 irc dnscheck: STALE zone=example.com server=ns2.he.net serial=2026112901 primary=2026113001 behind_min=90",
+            "2026-11-30T05:00:00+00:00 irc dnscheck: UNREACHABLE zone=example.com server=ns3.he.net",
+            "2026-11-30T05:00:00+00:00 irc dnscheck: PRIMARY-DOWN zone=example.com primary=10.10.10.221",
+            "2026-11-30T05:00:00+00:00 irc dnscheck: ok zones=example.com",
+        ]);
+        assert_eq!(e.len(), 3);
+        assert_eq!((e[0].rule, e[0].level, e[0].key.as_str()), ("dns-secondary-stale", 3, "ns2.he.net"));
+        assert!(e[0].text.contains("2026113001") && e[0].text.contains("90 min"));
+        assert_eq!((e[1].rule, e[1].level), ("dns-secondary-unreachable", 4));
+        assert_eq!((e[2].rule, e[2].level), ("dns-primary-down", 2));
     }
     #[test]
     fn honey_out() {
