@@ -354,12 +354,13 @@ impl App {
         if !wg_up() {
             wg_msg = start_wg();
         }
-        let defs: [(&'static str, &str, Kind); 5] = [
+        let defs: [(&'static str, &str, Kind); 6] = [
             ("Web · www", "weblog", Kind::Stream),
             ("Telescope · irc", "scopelog", Kind::Stream),
             ("Honeypot · honey", "honeylog", Kind::Stream),
             ("defcon · logmon", "defconlog", Kind::Stream),
             ("Attack check", "attackcheck 10", Kind::Every(60)),
+            ("DNS · ns", "dnscheck", Kind::Every(300)),
         ];
         let tabs = defs
             .into_iter()
@@ -374,7 +375,7 @@ impl App {
             })
             .collect();
         spawn_health(health.clone(), ctx);
-        let sel = std::env::args().skip_while(|a| a != "--tab").nth(1).and_then(|n| n.parse::<usize>().ok()).unwrap_or(0).min(4);
+        let sel = std::env::args().skip_while(|a| a != "--tab").nth(1).and_then(|n| n.parse::<usize>().ok()).unwrap_or(0).min(5);
         App { tabs, sel, health, children, dark: true, wg_msg, primary: arboard::Clipboard::new().ok(), copy_note: String::new() }
     }
 
