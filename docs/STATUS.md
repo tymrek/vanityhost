@@ -132,6 +132,9 @@ Last updated: 2026-11-30. Plan and rules: `CLAUDE.md`. Reference system: `~/clus
 
 ## Next
 
+The full plan (milestones M0–M3, release track, operator decisions R1–R6) is in
+`docs/ROADMAP.md`. Note M0: the lab needs Incus, which needs the workstation on 24.04.
+
 1. Plan step 3: lab VM on crash (`images:debian/13`), with the fake /29 bridge carrying
    .217 on crash, driven by `lab/lab.toml`. Snapshot `clean`. Run preflight as root
    inside it: the first real target. Lab WireGuard needs its own interface on crash,

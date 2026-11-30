@@ -1,0 +1,213 @@
+# vanityhost — roadmap
+
+Drafted 2026-11-29. Rules and conventions: `CLAUDE.md`. Done so far and decisions:
+`docs/STATUS.md`. Placeholders only in this file (198.51.100.216/29, example.com).
+
+Each milestone ends with an acceptance test; a milestone is done when its test passes in
+the lab VM from a `clean` snapshot, with one config file and no manual steps.
+
+---
+
+## M0 — Workstation platform (operator task, not repo work)
+
+The workstation is on Ubuntu 23.10 (EOL). Upgrade to 24.04 LTS. Reasons, in order of weight:
+
+1. **Security.** It holds the WireGuard tunnel to production, the logmon spool key and
+   passwordless access to the viewer scripts, and it gets no security updates.
+2. **Incus**, which the lab needs: packaged in 24.04 (`apt install incus`), absent from 23.10.
+3. **NVIDIA ≥ 570** so Ollama on the Pascal GPU moves from Vulkan to CUDA.
+
+Before: back up `~/.ssh`, `/etc/wireguard`, `~/cluster_docs`, `~/Rust`, and the
+git-ignored files in this repo (`private.toml`, `docs/private/`, `lab/lab.toml`); GitHub
+does not have them.
+After, re-verify: workstation tunnel enabled at boot, dead-man and digest timers,
+gpu-gamemode, clusterwatch (rebuild from source), its polkit rule, `ollama ps` on GPU.
+Then `incus admin init --minimal` and add the admin user to `incus-admin`.
+
+**Not blocked by M0:** everything in M1 up to "render and diff" (pure Python/templates).
+
+---
+
+## M1 — finish v0.1: the reference host, reproduced
+
+### 1a. Templates + renderer (no lab needed)
+
+- `templates/` holds every file from the snapshot with values replaced by Jinja-style
+  placeholders (or `string.Template` to avoid a dependency — decide; stdlib preferred).
+- `lib/render.py config.toml OUTDIR` writes the whole file tree the phases will install.
+- **Golden test:** `render private.toml` and diff against
+  `~/cluster_docs/configs/2026-11-29/configs/`. Expected diff = only the "Derived" and
+  "Runtime state" items listed in STATUS.md. Every other difference is a bug in a
+  template or a missing setting. This proves the config model before anything runs.
+  The rendered output contains real values, so it goes to a git-ignored directory.
+
+### 1b. Phases (lab VM)
+
+Idempotent, `set -euo pipefail`, shellcheck-clean, each safe to re-run.
+
+| Phase | Does | Lockout guard |
+|---|---|---|
+| 01-base | packages, sshd hardening, sysctl, unattended-upgrades, admin user/key | refuses if no authorized key for `admin_user` |
+| 02-firewall | nftables `inet edge`, `ip edge_nat`, `bridge isolate` | apply with auto-revert: load, then restore previous ruleset after 120 s unless `--confirm` is run from a new session |
+| 03-wireguard | wg0, PostUp key load, peers | same auto-revert pattern; never `syncconf` with `wg-quick strip` |
+| 04-incus | storage pool, backnet, honeynet (`ipv4.nat=false`), profiles, snapshot schedule | — |
+| 05-logmon | container, rsyslog receiver, `srchost.json`, quarantine ruleset, logrotate, perms | — |
+| 06-roles | www, ns, znc, honey containers; forwards; per-container forwarding, caps, heartbeat | — |
+| 07-defcon | build or fetch binary, explicit `defcon.toml`, unit with resource caps | — |
+| 08-viewers | weblog/scopelog/honeylog/attackcheck/defconlog, sudoers drop-in | — |
+| 09-selftest | runs `tests/` | — |
+
+`install.sh -c config.toml [--from NN] [--only NN]` runs them in order and records
+completed phases in `/var/lib/vanityhost/state`.
+
+### 1c. Tests (`tests/`, run by 09-selftest and from the lab host via route-guard)
+
+The 2026-11-29 red-team set, automated:
+
+- T1–T4 (exposure scan, WireGuard-only services, honeypot egress, defcon paging path with
+  a dry-run notifier).
+- F1 log spoofing: a syslog line claiming another host from the honey container lands in
+  `honey/untrusted.log`.
+- F2 lateral: www → znc on the backnet is dropped and logged `FWD-DROP`.
+- F3 host silence: stop one heartbeat timer, expect a level-2 `host-silence` event.
+- F4 dead-man: stale heartbeat file → dead-man reports DOWN (dry-run).
+- DNS reflection: ANY queries from a non-secondary source are dropped at the firewall.
+- Log caps: journald and logrotate limits present in every container.
+
+**M1 acceptance:** fresh lab VM + `lab/lab.toml` → `install.sh` → all tests pass; second
+run of `install.sh` changes nothing (idempotency check: no file mtimes change, no unit
+restarts).
+
+---
+
+## M2 — v0.2: shared IPs, more sites, database, upload
+
+### 2a. Forwards keyed by (ip, proto, port), not by role IP
+
+Today every public role owns an address. Change the model so a role declares listeners
+and any address can carry several roles:
+
+```toml
+[roles.ftp]
+listen = [{ ip = "198.51.100.219", tcp = [21], tcp_range = "50000-50049" }]
+```
+
+`lib/config.py` rejects two roles on the same (ip, proto, port). This is the prerequisite
+for everything else in M2: the reference /29 has no free address left (.217 gateway,
+.218–.222 assigned, .223 broadcast).
+
+### 2b. Single-IP mode
+
+`[uplink] mode = "block" | "single"`. In single mode every listener uses `host_ip`.
+Most old-hardware installs (one static IP, or a home line) need this.
+
+- www 80/443, ns 53 (still restricted to the secondaries), WireGuard 51820/udp, sshd as now.
+- honey: cannot own an address. Either disabled, or limited to ports no real role uses —
+  preflight refuses a port collision. Its `TELESCOPE`/`HONEY-OUT` logic is unchanged.
+- Out of scope for v0.2: hosts behind NAT/CGNAT (needs port forwarding docs or a relay).
+
+### 2c. Multiple sites
+
+`[site]` becomes `[[sites]]`: domain, canonical, web_root, headers, own access-log label.
+- Caddy: one site block per entry. ns: one zone per entry (or `dns = false` when the
+  domain's DNS is elsewhere).
+- Logs: the access-log tag carries the site label so `weblog --site NAME` can filter and
+  defcon can count per site.
+- Ownership: each site's web_root is an Incus custom volume, so it can be shared with
+  ftp (2e) and snapshotted separately.
+
+### 2d. `db` role — PostgreSQL
+
+Role name `db`, not `sql`: `sql` is the honeypot's lure DNS name.
+
+- Debian 13 PostgreSQL 17 in its own container, `listen_addresses` = backnet IP only,
+  no forward, no public address.
+- `pg_hba.conf`: `scram-sha-256` only, one line per (client role, database); no `trust`.
+- Firewall: the bridge `isolate` table currently drops all same-bridge traffic except
+  → logmon:514. Add explicit `client_ip → db_ip:5432` accepts generated from the roles
+  that declare `uses_db = true`. Everything else stays dropped and logged.
+- Logs: `log_destination = syslog`, `log_connections`, `log_disconnections`,
+  failed-auth to logmon. defcon rule `db-auth-fail` (burst threshold) and
+  `db-unexpected-client` (a connection from an address not in the generated list).
+- Backups: nightly `pg_dump -Fc` per database into a custom volume, N kept. Volume is
+  excluded from container snapshots.
+- MariaDB as an alternative engine (`engine = "mariadb"`) arrives with M3, when the
+  first CMS needs it.
+
+### 2e. `ftp` role — unFTP
+
+- unFTP (Rust), FTPS **required** (explicit TLS on 21, `--ftps-required=all`), no plain FTP.
+- Listener on a shared address (2a): 21/tcp + a fixed passive range. A conntrack FTP
+  helper cannot read an encrypted control channel, so the passive range is forwarded
+  explicitly; keep it small (default 50 ports).
+- Storage: the site's custom volume, mounted read-write in ftp and **read-only in www**.
+  Uploads can't change www's own files outside the web root.
+- Users: unFTP JSON auth file with PBKDF2 hashes, one user per site, chrooted to that
+  site's volume. Passwords via `*_file` secrets like everything else.
+- Certificate: Caddy in www obtains `ftp.<domain>` (HTTP-01 works because ftp shares
+  www's address). A host-side systemd path unit copies the renewed cert and key into
+  the ftp container and reloads unFTP.
+- Logs: unFTP's JSON log via journald → forward. defcon rule `ftp-brute`
+  (failed logins per source IP per 10 min).
+- In single-IP mode honey's FTP emulation must be off (port 21 collision).
+
+**M2 acceptance:** lab in `block` mode and in `single` mode, each with two sites, db and
+ftp enabled; tests add: FTPS upload appears on the site; plain-FTP login refused;
+db reachable from an allowed client and dropped+logged from www; ftp brute and db
+auth-fail fire their defcon rules.
+
+---
+
+## M3 — v0.3: CMS containers
+
+Order: WordPress, then Drupal, then Joomla. All GPLv2+; vanityhost never redistributes
+them. The phase downloads the upstream release at install time and verifies it against
+the checksum the project publishes; mismatch aborts.
+
+- Role names are generic (`cms`, with `app = "wordpress" | "drupal" | "joomla"`); project
+  names appear only in docs and as the `app` value (trademark policies).
+- One container per CMS site: PHP-FPM + a local Caddy (or FrankenPHP). www reverse-proxies
+  to it over the backnet; the CMS container has no public listener.
+- Database on `db` (MariaDB engine for WordPress and Joomla; PostgreSQL works for Drupal).
+- Admin paths (`/wp-admin`, `/wp-login.php`, `/user/login`, `/administrator`) are
+  answered only for requests from the WireGuard range; public requests get 404. WireGuard
+  clients reach the site through www's backnet address (split-horizon or a hosts entry —
+  decide).
+- Core auto-updates on; file permissions: code read-only to PHP except uploads directory;
+  `xmlrpc.php` blocked.
+- defcon rules: `cms-login-brute`, `cms-admin-probe` (admin-path hits from public sources),
+  `cms-xmlrpc`.
+
+**M3 acceptance:** WordPress site installs unattended, public admin paths 404, admin
+works over WireGuard, login brute fires.
+
+---
+
+## Release track (parallel, before the repo goes public)
+
+- **Name.** `vanityhost` is the working name; pick the public one before first release.
+- **License.** Decision needed. Suggestion: Apache-2.0 OR MIT for the Rust components
+  (Rust ecosystem convention) and the same for the installer; nothing here links GPL code.
+- **Components into the repo:** defcon and clusterwatch move to `components/` (or stay
+  separate repos as submodules — decide). Their configs lose production values the same
+  way.
+- **CI (GitHub Actions):** shellcheck, `python -m py_compile`, unit tests, golden-render
+  test against a synthetic fixture config. check-private fails closed without
+  `private.toml`, so CI runs it with a fixture `private.toml` of fake values.
+- **Docs:** quickstart, the threat model (what the invariants defend against), the
+  operations cheatsheet generalised from `cluster_docs`.
+- **Final scrub:** run check-private over the entire history, then review the
+  identifying text it can't catch, once more by hand.
+
+---
+
+## Decisions needed from the operator
+
+| # | Question | Suggested default |
+|---|---|---|
+| R1 | Template engine: stdlib `string.Template` or Jinja2 | stdlib (no dependency on the host) |
+| R2 | defcon/clusterwatch: move into this repo or submodules | move into `components/` |
+| R3 | License | Apache-2.0 OR MIT |
+| R4 | CMS admin access path for WireGuard clients: split-horizon DNS in ns, or hosts entries | split-horizon view in BIND for 10.20.0.0/24 |
+| R5 | Default passive FTP range size | 50 ports |
+| R6 | Do customer sites get their own Incus project (separate quotas/limits) | not in v0.2; revisit with M3 |
