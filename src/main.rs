@@ -6,7 +6,7 @@
 //! the tunnel is started automatically if it is down when the app launches.
 
 use eframe::egui::{self, text::LayoutJob, Color32, FontId, RichText, TextFormat};
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::io::{BufRead, BufReader, Read};
 use std::process::{Child, Command, Stdio};
 use std::sync::{mpsc, Arc, Mutex};
@@ -34,7 +34,13 @@ enum Kind {
 
 struct Tab {
     title: &'static str,
-    lines: VecDeque<String>,
+    /// (sequence number, raw line). Sequence numbers survive the ring buffer
+    /// dropping old lines, so a selection stays on the lines it was made on.
+    lines: VecDeque<(u64, String)>,
+    next_seq: u64,
+    /// Selected lines (by sequence number) and the anchor for shift-click ranges.
+    picked: BTreeSet<u64>,
+    anchor: Option<u64>,
     unread: usize,
     alert: bool,
     status: String,
@@ -61,6 +67,10 @@ struct App {
     children: Arc<Mutex<Vec<Child>>>,
     dark: bool,
     wg_msg: String,
+    /// Kept alive for the whole run: on X11 the process itself serves the
+    /// PRIMARY selection, so the handle must outlive the copy.
+    primary: Option<arboard::Clipboard>,
+    copy_note: String,
 }
 
 fn home() -> String {
@@ -336,12 +346,26 @@ impl App {
                     Kind::Stream => spawn_stream(remote, tx, children.clone(), ctx.clone()),
                     Kind::Every(s) => spawn_every(remote, s, tx, ctx.clone()),
                 }
-                Tab { title, lines: VecDeque::new(), unread: 0, alert: false, status: "starting".into(), rx, filter: String::new(), follow: true, kind }
+                Tab { title, lines: VecDeque::new(), next_seq: 0, picked: BTreeSet::new(), anchor: None, unread: 0, alert: false, status: "starting".into(), rx, filter: String::new(), follow: true, kind }
             })
             .collect();
         spawn_health(health.clone(), ctx);
         let sel = std::env::args().skip_while(|a| a != "--tab").nth(1).and_then(|n| n.parse::<usize>().ok()).unwrap_or(0).min(4);
-        App { tabs, sel, health, children, dark: true, wg_msg }
+        App { tabs, sel, health, children, dark: true, wg_msg, primary: arboard::Clipboard::new().ok(), copy_note: String::new() }
+    }
+
+    /// Copy to CLIPBOARD (Ctrl+V) through egui and to PRIMARY (middle-click) through arboard.
+    fn copy(&mut self, ctx: &egui::Context, text: String, what: &str) {
+        let n = text.lines().count();
+        #[cfg(target_os = "linux")]
+        let primary_ok = {
+            use arboard::{LinuxClipboardKind, SetExtLinux};
+            self.primary.as_mut().map(|c| c.set().clipboard(LinuxClipboardKind::Primary).text(text.clone()).is_ok()).unwrap_or(false)
+        };
+        #[cfg(not(target_os = "linux"))]
+        let primary_ok = false;
+        ctx.copy_text(text);
+        self.copy_note = format!("copied {n} {what} line{}{}", if n == 1 { "" } else { "s" }, if primary_ok { "" } else { " (PRIMARY unavailable)" });
     }
 
     fn drain(&mut self) {
@@ -349,9 +373,12 @@ impl App {
             while let Ok(m) = t.rx.try_recv() {
                 match m {
                     Msg::Line(l) => {
-                        t.lines.push_back(l);
+                        t.lines.push_back((t.next_seq, l));
+                        t.next_seq += 1;
                         if t.lines.len() > MAX_LINES {
-                            t.lines.pop_front();
+                            if let Some((old, _)) = t.lines.pop_front() {
+                                t.picked.remove(&old);
+                            }
                         }
                         if i != self.sel {
                             t.unread += 1;
@@ -359,7 +386,12 @@ impl App {
                     }
                     Msg::Replace(v) => {
                         t.alert = needs_attention(&v);
-                        t.lines = v.into();
+                        // Keep the selection across a refresh only if nothing is selected;
+                        // otherwise hold the old content so a copy in progress isn't lost.
+                        if t.picked.is_empty() {
+                            t.lines = v.into_iter().enumerate().map(|(i, l)| (i as u64, l)).collect();
+                            t.next_seq = t.lines.len() as u64;
+                        }
                     }
                     Msg::Status(s) => t.status = s,
                 }
@@ -438,6 +470,10 @@ impl eframe::App for App {
                     ui.separator();
                     ui.label(&self.wg_msg);
                 }
+                if !self.copy_note.is_empty() {
+                    ui.separator();
+                    ui.label(RichText::new(&self.copy_note).color(Color32::from_rgb(120, 220, 120)));
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button(if self.dark { "Light mode" } else { "Dark mode" }).clicked() {
                         self.dark = !self.dark;
@@ -447,9 +483,23 @@ impl eframe::App for App {
             });
         });
 
+        let mut to_copy: Option<(String, &'static str)> = None;
         egui::CentralPanel::default().show(ctx, |ui| {
             let t = &mut self.tabs[self.sel];
             t.unread = 0;
+            let f = t.filter.to_lowercase();
+            let idx: Vec<usize> = if f.is_empty() {
+                (0..t.lines.len()).collect()
+            } else {
+                (0..t.lines.len()).filter(|&i| strip_ansi(&t.lines[i].1).to_lowercase().contains(&f)).collect()
+            };
+            let picked_text = |t: &Tab| -> String {
+                t.lines.iter().filter(|(q, _)| t.picked.contains(q)).map(|(_, l)| strip_ansi(l)).collect::<Vec<_>>().join("\n")
+            };
+            let visible_text = |t: &Tab, idx: &[usize]| -> String {
+                idx.iter().map(|&i| strip_ansi(&t.lines[i].1)).collect::<Vec<_>>().join("\n")
+            };
+
             ui.horizontal(|ui| {
                 ui.label("filter:");
                 ui.add(egui::TextEdit::singleline(&mut t.filter).desired_width(260.0).hint_text("text to match"));
@@ -457,29 +507,121 @@ impl eframe::App for App {
                     ui.checkbox(&mut t.follow, "follow");
                     if ui.button("clear").clicked() {
                         t.lines.clear();
+                        t.picked.clear();
+                        t.anchor = None;
                     }
+                }
+                ui.separator();
+                if ui.add_enabled(!t.picked.is_empty(), egui::Button::new(format!("copy selected ({})", t.picked.len()))).clicked() {
+                    to_copy = Some((picked_text(t), "selected"));
+                }
+                if ui.button("copy visible").clicked() {
+                    to_copy = Some((visible_text(t, &idx), "visible"));
+                }
+                if !t.picked.is_empty() && ui.button("deselect").clicked() {
+                    t.picked.clear();
+                    t.anchor = None;
                 }
                 ui.separator();
                 ui.label(RichText::new(&t.status).italics());
                 ui.label(format!("· {} lines", t.lines.len()));
+                if !t.picked.is_empty() {
+                    ui.label(RichText::new("· paused while lines are selected (Esc clears)").color(Color32::from_rgb(240, 200, 80)));
+                }
             });
             ui.separator();
-            let f = t.filter.to_lowercase();
-            let idx: Vec<usize> = if f.is_empty() {
-                (0..t.lines.len()).collect()
-            } else {
-                (0..t.lines.len()).filter(|&i| strip_ansi(&t.lines[i]).to_lowercase().contains(&f)).collect()
-            };
+
+            // Keyboard: Ctrl+C copies the selection (egui turns Ctrl+C into Event::Copy),
+            // unless a text field has focus; Esc clears; Ctrl+A selects everything visible.
+            let typing = ui.ctx().memory(|m| m.focused().is_some());
+            if !typing {
+                let (copy, esc, all) = ui.input(|i| {
+                    (
+                        i.events.iter().any(|e| matches!(e, egui::Event::Copy)),
+                        i.key_pressed(egui::Key::Escape),
+                        i.modifiers.command && i.key_pressed(egui::Key::A),
+                    )
+                });
+                if all {
+                    t.picked = idx.iter().map(|&i| t.lines[i].0).collect();
+                }
+                if esc {
+                    t.picked.clear();
+                    t.anchor = None;
+                }
+                if copy && !t.picked.is_empty() {
+                    to_copy = Some((picked_text(t), "selected"));
+                }
+            }
+
             let row_h = ui.text_style_height(&egui::TextStyle::Monospace).max(16.0);
+            let hl = if self.dark { Color32::from_rgb(40, 70, 120) } else { Color32::from_rgb(180, 205, 245) };
+            // A selection freezes the view so the lines don't scroll out from under the mouse.
+            let follow = t.follow && t.kind == Kind::Stream && t.picked.is_empty();
             egui::ScrollArea::both()
                 .auto_shrink([false, false])
-                .stick_to_bottom(t.follow && t.kind == Kind::Stream)
+                .stick_to_bottom(follow)
                 .show_rows(ui, row_h, idx.len(), |ui, range| {
-                    for i in range {
-                        ui.label(layout(&t.lines[idx[i]], base));
+                    for row in range {
+                        let i = idx[row];
+                        let (seq, ref line) = t.lines[i];
+                        let on = t.picked.contains(&seq);
+                        // Reserve a slot behind the text so the highlight is drawn under it.
+                        let bg = ui.painter().add(egui::Shape::Noop);
+                        let resp = ui.add(egui::Label::new(layout(line, base)).selectable(false).sense(egui::Sense::click()));
+                        if on {
+                            let r = egui::Rect::from_min_max(egui::pos2(ui.max_rect().left(), resp.rect.top()), egui::pos2(ui.max_rect().right(), resp.rect.bottom()));
+                            ui.painter().set(bg, egui::Shape::rect_filled(r, 0.0, hl));
+                        }
+                        if resp.clicked() {
+                            let m = ui.input(|i| i.modifiers);
+                            if m.shift {
+                                if let Some(a) = t.anchor {
+                                    let (lo, hi) = if a <= seq { (a, seq) } else { (seq, a) };
+                                    if !m.command {
+                                        t.picked.clear();
+                                    }
+                                    for &j in &idx {
+                                        let q = t.lines[j].0;
+                                        if q >= lo && q <= hi {
+                                            t.picked.insert(q);
+                                        }
+                                    }
+                                } else {
+                                    t.picked.insert(seq);
+                                    t.anchor = Some(seq);
+                                }
+                            } else if m.command {
+                                if !t.picked.remove(&seq) {
+                                    t.picked.insert(seq);
+                                }
+                                t.anchor = Some(seq);
+                            } else {
+                                t.picked.clear();
+                                t.picked.insert(seq);
+                                t.anchor = Some(seq);
+                            }
+                        }
+                        resp.context_menu(|ui| {
+                            if ui.button("Copy this line").clicked() {
+                                to_copy = Some((strip_ansi(line), "selected"));
+                                ui.close_menu();
+                            }
+                            if !t.picked.is_empty() && ui.button(format!("Copy selected ({})", t.picked.len())).clicked() {
+                                to_copy = Some((picked_text(t), "selected"));
+                                ui.close_menu();
+                            }
+                            if ui.button("Copy all visible").clicked() {
+                                to_copy = Some((visible_text(t, &idx), "visible"));
+                                ui.close_menu();
+                            }
+                        });
                     }
                 });
         });
+        if let Some((text, what)) = to_copy {
+            self.copy(ctx, text, what);
+        }
     }
 }
 
