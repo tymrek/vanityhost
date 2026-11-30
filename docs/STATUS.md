@@ -180,9 +180,17 @@ VM on crash, which stays on 23.10 for now.
    kernel 6.12, 4 vCPU, 8 GB, enp0s3 .218/29 gw .217, internet via crash's NAT, key SSH,
    sudo with password). `restore` tested. VBoxManage echoes the admin password during
    `unattended install`: the script now filters that line, the password was rotated, and
-   `clean` was retaken afterwards. Not tested on purpose: that lab traffic toward
-   production ranges is dropped (a probe would target production; the nft drop rules and
-   ufw's forward policy cover it).
+   `clean` was retaken afterwards.
+   - Probes from the VM (operator-approved, 2026-11-30): production www public address
+     tcp/443 and production backnet .219 tcp/443 both time out (dropped at crash);
+     control deb.debian.org tcp/443 connects.
+   - First preflight run as root inside the VM with `lab/lab.toml` (after `restore`):
+     PASS 42 · WARN 2 · FAIL 0 · SKIP 1, exit 0. WARNs: documentation-range block
+     (expected in the lab) and NTP not yet synchronised right after the restore.
+     Reachability skipped because the base install has no curl (phase 01 installs it).
+   - Preflight bug found: under `sudo` over SSH the `session` check says "console",
+     because sudo drops SSH_CONNECTION. It has to detect the SSH session another way
+     (SUDO_USER's sshd parent / `loginctl`) before the lockdown guard relies on it.
    - VirtualBox 7.0.14 on crash; host-only network for 198.51.100.216/29 with crash at
      .217 and VirtualBox DHCP off; VM `vanityhost-lab` (Debian 13.8 netinst, unattended,
      4 vCPU, 8 GB, 40 GB, only NIC host-only, static .218/29 gw .217, admin user with the
