@@ -22,6 +22,7 @@ hostname    = "irc"                 # short name; also the log source name for t
 admin_user  = "admin"               # sshd AllowUsers; owner of the viewer scripts
 admin_dotfiles = ["/home/admin/.zshrc"]   # ctinit copies these into each container's /root
 admin_shell = "zsh"                 # ctinit installs this in containers ("" = skip)
+unattended_upgrades = true         # 01-base: /etc/apt/apt.conf.d/20auto-upgrades (security updates daily)
 
 [host.sshd]                         # 10-hardening.conf
 password_authentication      = false

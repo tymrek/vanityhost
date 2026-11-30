@@ -39,6 +39,14 @@ ACCEPTED = [
 ]
 
 
+# Accepted rendered-only files: the snapshot doesn't have them (new in the installer, or
+# collect-remote.sh never copied them). Reported as accepted, not as a failure.
+# Paths are <target>/<install path>.
+RENDER_ONLY = {
+    "host/etc/apt/apt.conf.d/20auto-upgrades": "new in 01-base: unattended-upgrades (ROADMAP 1b)",
+}
+
+
 def snapshot_serial(snapdir):
     for zf in sorted(glob.glob(os.path.join(snapdir, "ns", "db.*"))):
         m = re.search(r"^\s*(\d{10})\s*;\s*serial", open(zf, encoding="utf-8").read(), re.M)
@@ -120,6 +128,8 @@ def main(argv):
             else:
                 differ.append((rel, os.path.relpath(rp, out), hs, al, bl, a, b))
     extra = sorted(os.path.relpath(p, out) for ps in rendered.values() for p in ps if p not in used)
+    new = [p for p in extra if p in RENDER_ONLY]
+    extra = [p for p in extra if p not in RENDER_ONLY]
 
     for rel, whys in accepted:
         print(f"OK     {rel}: accepted only ({'; '.join(whys)})")
@@ -140,10 +150,12 @@ def main(argv):
             print()
     for rel, why in missing:
         print(f"MISS   {rel}: {why}")
+    for p in new:
+        print(f"OK     {p}: accepted, rendered only ({RENDER_ONLY[p]})")
     for p in extra:
         print(f"EXTRA  {p} (rendered, not in the snapshot)")
-    print(f"\ngolden-diff: {len(same)} identical, {len(accepted)} accepted, {len(differ)} differ, "
-          f"{len(missing)} not rendered, "
+    print(f"\ngolden-diff: {len(same)} identical, {len(accepted) + len(new)} accepted "
+          f"({len(new)} rendered only), {len(differ)} differ, {len(missing)} not rendered, "
           f"{len(extra)} rendered but not in the snapshot")
     return 1 if differ or missing or extra else 0
 

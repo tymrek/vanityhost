@@ -170,7 +170,7 @@ clusterwatch 0.1.5, `clustersnap`. Take a new snapshot before the M1a golden dif
 
 M1a done. Next: the VirtualBox lab VM, then M1b phases, and the pilot customer milestone P1 (docs/ROADMAP.md) after M1.
 
-The full plan (milestones M0–M3, release track, operator decisions R1–R9) is in
+The full plan (milestones M0–M3, release track, operator decisions R1–R10) is in
 `docs/ROADMAP.md`. The lab no longer depends on M0 (the 24.04 upgrade): it is a VirtualBox
 VM on crash, which stays on 23.10 for now.
 
@@ -215,7 +215,37 @@ VM on crash, which stays on 23.10 for now.
    - Then run preflight as root inside it: the first real target. Lab WireGuard needs its
      own interface on crash, never the production tunnel (changing WireGuard on crash
      needs approval first).
-2. Plan step 4 onward: phases, firewall and WireGuard first. Every script stays
+2. **Phase 01-base: done in the lab (2026-11-30).**
+   - `phases/lib.sh` (shared): `-c CONFIG`, root, config as `VH_*`, renders all templates
+     once; `install_file` compares contents/mode/owner and writes atomically only on a
+     difference; `pkg_install` installs only what's missing (`apt-get update` at most once);
+     `unit_enable_now`; `phase_done` records `/var/lib/vanityhost/state` (rewritten only
+     when it differs) and prints "N changed, M unchanged".
+   - `phases/01-base.sh`: guards (admin key present; an SSH session must be admin_user
+     because of AllowUsers), hostname from `[host].hostname` (hostnamectl) plus the
+     /etc/hosts line `<host_ip> <hostname>.<domain> <hostname>`, host packages, admin in `sudo`, sshd hardening (`sshd -t`,
+     rollback, reload only on change, effective values verified with `sshd -T`), sysctl,
+     unattended-upgrades (new template `20auto-upgrades`, setting
+     `[host].unattended_upgrades`), systemd-timesyncd enabled and NTPSynchronized awaited
+     (`NTP_WAIT_S`, default 180 s).
+   - Lab: first run on `clean` passed in 48 s (8 changed; synced after 15 s). From crash:
+     key login works, sshd offers only publickey, root refused. Snapshot `01-base`.
+   - `lab/idempotency-check.sh 01-base`: second run 0 changed, no file under /etc,
+     /var/lib/vanityhost or /usr/local newer than the marker, ssh/timesyncd/rsyslog
+     InvocationIDs and start times unchanged, no ssh reload. Negative control (a hand
+     edit to 10-hardening.conf) was caught and repaired.
+   - golden-diff lists rendered-only files (`RENDER_ONLY`: `20auto-upgrades`) as accepted.
+   - Re-tested with the hostname step: first run from `clean` 9 changed, hostname `irc`,
+     /etc/hosts line replaced; snapshot `01-base` retaken; second run idempotent.
+3. Plan step 4 onward: phases, firewall and WireGuard next.
+4. After P1: **P2, customer console** (added to `docs/ROADMAP.md` 2026-11-30). A restricted
+   viewer user (`restrict,command="vh-view"`; the dispatcher allows only
+   `weblog -w -n N`, `attackcheck N`, `dnscheck`, `status`, with validated arguments;
+   sudoers limited to those scripts), WireGuard viewer peers firewalled to host SSH only,
+   clusterwatch `operator`/`customer` profiles with the customer profile set by the
+   server, heartbeat over SSH instead of rsync on every platform, a Windows build
+   (cross-compiled on crash or on a GitHub Actions runner) whose WireGuard button only
+   opens the WireGuard app, distribution via GitHub Releases. Code signing: R10. Every script stays
    shellcheck-clean (`shellcheck` on bash, `-s sh` for sh parts) before it's committed.
 
 ## Open questions
@@ -233,3 +263,4 @@ roadmap's suggested default; none is decided yet.
 | R7 | Pilot site: static + form handler, or WordPress | decide with the customer | P1 |
 | R8 | Off-box backup tool/target for customer installs | restic to object storage | P1 |
 | R9 | Pilot server: address block or single IP | check before ordering | P1 (single IP pulls M2b in) |
+| R10 | Code signing for the Windows clusterwatch build | unsigned + `SHA256SUMS` for the pilot; decide before wider distribution | P2 distribution |

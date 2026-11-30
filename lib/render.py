@@ -181,6 +181,7 @@ def build(cfg, serial):
         sshd_root=yn(r("host.sshd.permit_root_login")),
         sshd_x11=yn(r("host.sshd.x11_forwarding")),
         sysctl_lines=[f"{k}={v}" for k, v in g("host.sysctl", {}).items()],
+        uu_enabled="1" if g("host.unattended_upgrades", True) else "0",
     )
 
     # ---- interfaces
@@ -476,6 +477,7 @@ def manifest(cfg, ctx, roles):
     if ctx["sysctl_lines"]:
         add(h, "/etc/sysctl.d/90-quic.conf", "host/etc/sysctl.d/90-quic.conf")
     add(h, "/etc/network/interfaces", "host/etc/network/interfaces")
+    add(h, "/etc/apt/apt.conf.d/20auto-upgrades", "host/etc/apt/apt.conf.d/20auto-upgrades")
     add(h, f"/etc/wireguard/{ctx['wg_if']}.conf", "host/etc/wireguard/wg.conf", "0600")
     add(h, "/etc/nftables.conf", "host/etc/nftables.conf", "0755")
     add(h, "/etc/nftables-isolate.nft", "host/etc/nftables-isolate.nft")

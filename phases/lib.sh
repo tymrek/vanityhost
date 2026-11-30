@@ -1,0 +1,133 @@
+# shellcheck shell=bash
+# phases/lib.sh: shared by every phase. Sourced, never run.
+#
+# A phase sets PHASE=NN-name, sources this file, and calls `phase_init "$@"`, which:
+#   - parses [-c CONFIG] [ACTION] (CONFIG default ./config.toml; ACTION default "apply",
+#     phases that take others say so), requires root, loads the config as VH_*
+#   - renders every template once into $RENDER (lib/render.py; removed on exit)
+#   - sets up the change log: every helper reports "changed" or "unchanged"
+# and ends with `phase_done`, which records the phase in $STATE_FILE and prints a summary.
+#
+# Idempotency contract: a second run with the same config changes nothing: no file is
+# rewritten (contents, mode and owner are compared first), no package is installed, no
+# unit is reloaded or restarted. Actions run only when something they depend on changed.
+
+set -euo pipefail
+export LC_ALL=C
+
+PHASES_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+ROOT=$(dirname -- "$PHASES_DIR")
+STATE_DIR=/var/lib/vanityhost
+STATE_FILE=$STATE_DIR/state
+N_CHANGED=0
+N_UNCHANGED=0
+APT_UPDATED=0
+
+say() { printf '%s  %s\n' "$PHASE" "$*"; }
+changed() { N_CHANGED=$((N_CHANGED + 1)); printf '%s  changed    %s\n' "$PHASE" "$*"; }
+unchanged() { N_UNCHANGED=$((N_UNCHANGED + 1)); printf '%s  unchanged  %s\n' "$PHASE" "$*"; }
+fail() { printf '%s  FAIL       %s\n' "$PHASE" "$*" >&2; exit 1; }
+
+phase_init() {
+  CONFIG=./config.toml
+  ACTION=apply
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -c) [[ $# -ge 2 ]] || { echo "usage: $0 [-c CONFIG] [ACTION]" >&2; exit 2; }; CONFIG=$2; shift 2 ;;
+      -h|--help) sed -n '2,/^$/s/^# \{0,1\}//p' "$0"; exit 2 ;;
+      -*) echo "$PHASE: unknown option $1" >&2; exit 2 ;;
+      *) ACTION=$1; shift ;;
+    esac
+  done
+  [[ $(id -u) -eq 0 ]] || { echo "$PHASE: run as root" >&2; exit 2; }
+  [[ -r $CONFIG ]] || { echo "$PHASE: $CONFIG not readable" >&2; exit 2; }
+  local env
+  env=$(python3 -I "$ROOT/lib/config.py" env "$CONFIG") || exit 2
+  eval "$env"
+  WORK=$(mktemp -d)
+  trap 'rm -rf "$WORK"' EXIT
+  RENDER=$WORK/render
+  python3 -I "$ROOT/lib/render.py" "$CONFIG" "$RENDER" >/dev/null || fail "lib/render.py failed"
+  say "config $CONFIG, host $VH_HOST_HOSTNAME${ACTION:+, action $ACTION}"
+}
+
+# _install SRC PATH MODE OWNER GROUP: put SRC's bytes at PATH unless already identical.
+# Status 0 if PATH changed, 1 if it was identical (contents, mode, owner).
+_install() {
+  local src=$1 path=$2 mode=$3 owner=$4 group=$5 tmp
+  if [[ -f $path ]] && cmp -s "$src" "$path" &&
+     [[ $(stat -c '%a %U %G' "$path") == "${mode#0} $owner $group" ]]; then
+    unchanged "$path"
+    return 1
+  fi
+  install -d -m 0755 "$(dirname "$path")"
+  tmp=$(mktemp "$(dirname "$path")/.vh.XXXXXX")
+  cat "$src" > "$tmp"
+  chown "$owner:$group" "$tmp"
+  chmod "$mode" "$tmp"
+  mv -f "$tmp" "$path"
+  changed "$path"
+  return 0
+}
+
+# install_file TARGET PATH MODE [OWNER [GROUP]]: install $RENDER/TARGET/PATH at PATH.
+install_file() {
+  local src=$RENDER/$1$2
+  [[ -f $src ]] || fail "not rendered: $1$2"
+  _install "$src" "$2" "$3" "${4:-root}" "${5:-root}"
+}
+
+# install_content PATH MODE [OWNER [GROUP]] < CONTENT: same, for generated content.
+install_content() {
+  local src
+  src=$(mktemp -p "$WORK")
+  cat > "$src"
+  _install "$src" "$1" "$2" "${3:-root}" "${4:-root}"
+}
+
+# pkg_install PKG...: install the missing ones (apt-get update at most once per run).
+pkg_install() {
+  local p missing=()
+  for p in "$@"; do
+    dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'install ok installed' || missing+=("$p")
+  done
+  if [[ ${#missing[@]} -eq 0 ]]; then
+    unchanged "packages: $*"
+    return 1
+  fi
+  if [[ $APT_UPDATED -eq 0 ]]; then
+    DEBIAN_FRONTEND=noninteractive apt-get update -qq
+    APT_UPDATED=1
+  fi
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+    -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "${missing[@]}" >/dev/null
+  changed "packages installed: ${missing[*]}"
+  return 0
+}
+
+# unit_enable_now UNIT: enable and start it unless it already is both.
+unit_enable_now() {
+  local u=$1 en ac
+  en=$(systemctl is-enabled "$u" 2>/dev/null || true)
+  ac=$(systemctl is-active "$u" 2>/dev/null || true)
+  if [[ $en == enabled && $ac == active ]]; then
+    unchanged "$u enabled and active"
+    return 1
+  fi
+  systemctl enable --now "$u" >/dev/null 2>&1 || fail "systemctl enable --now $u"
+  changed "$u enabled and started (was: $en/$ac)"
+  return 0
+}
+
+# phase_done: record the phase (rewritten only when the line differs) and summarise.
+phase_done() {
+  local line="$PHASE ok" cur=""
+  install -d -m 0755 "$STATE_DIR"
+  [[ -f $STATE_FILE ]] && cur=$(grep -E "^$PHASE " "$STATE_FILE" || true)
+  if [[ $cur != "$line" ]]; then
+    { grep -vE "^$PHASE " "$STATE_FILE" 2>/dev/null || true; echo "$line"; } | sort > "$STATE_FILE.tmp"
+    mv -f "$STATE_FILE.tmp" "$STATE_FILE"
+    changed "$STATE_FILE: $line"
+  fi
+  say "done: $N_CHANGED changed, $N_UNCHANGED unchanged"
+}

@@ -115,6 +115,33 @@ serves from the new server after DNS cutover; the old host is still there for ro
 
 ---
 
+## P2 — customer console, after P1
+
+The pilot customer sees their own cluster (traffic, attacks, DNS health, status) from
+their own PC, read-only, with nothing that could change the host or reach beyond it.
+Builds on P1; the viewer scripts from 08-viewers exist already.
+
+| Item | What | Why |
+|---|---|---|
+| Viewer user | A restricted account on the customer host (`[console].viewer_user`, e.g. `vhview`). Its `authorized_keys` lines all read `restrict,command="/usr/local/bin/vh-view" <key>`: no shell, no pty, no forwarding of any kind, no agent | The key can only ever run the dispatcher |
+| `vh-view` dispatcher | Reads `SSH_ORIGINAL_COMMAND` and allows exactly: `weblog -w -n N`, `attackcheck N`, `dnscheck`, `status`. Arguments are validated (integers in fixed ranges, e.g. N 0–1000, minutes 1–1440; nothing else, no extra words). It runs the script via `sudo -n` with an argv it built itself, never through a shell. Anything else is refused, and logged with `logger -t vh-view` so defcon can count it | The allowlist lives in one small, testable script |
+| `status` | New read-only summary as JSON: DEFCON level, per-host heartbeat age, disk, certificate expiry, site up/down, and the client `profile` (see clusterwatch) | One call gives the console everything it needs for its home tab |
+| sudoers | `/etc/sudoers.d/vh-view`: the viewer user may run only `weblog`, `attackcheck`, `dnscheck` and the status script, as root, with `NOPASSWD`. Nothing else, no `ALL` | The viewer scripts read root-only logs; the scripts still reject anything but numbers |
+| WireGuard viewer peers | `[[wireguard.peers]]` gain `role = "admin"` (default) or `"viewer"`. 02-firewall admits viewer peers to host:22/tcp only: no ZNC, no logmon SSH, no ping, nothing forwarded to containers. sshd: `AllowUsers` admits the viewer user only from viewer-peer addresses | A leaked viewer config gets a read-only menu, not a network |
+| clusterwatch profiles | `operator` (every tab, several clusters, as today) and `customer` (Web, Attacks, DNS, Status for one cluster). The customer profile is set by the server: the client takes it from `status` and doesn't let local config widen it. The server enforces the allowlist regardless | No client build or config file decides what a customer may see |
+| Heartbeat over SSH | clusterwatch and the dead-man read the heartbeat over SSH (`status`, or `cat` on the operator side) instead of rsync, on every platform | Windows has an OpenSSH client but no rsync; one code path everywhere |
+| Windows build | clusterwatch for `x86_64-pc-windows-*`, cross-compiled on crash (mingw-w64 or cargo-xwin) or built on a GitHub Actions Windows runner. A WireGuard button that only opens the installed WireGuard app (download link if it's missing): no tunnel management, no keys, no admin rights | The customer uses Windows; tunnel handling stays in the official app |
+| Distribution | GitHub Releases: zip with the `.exe`, `SHA256SUMS`, and a short install note (WireGuard app, import the viewer tunnel, add the SSH key). Code signing is open (R10) | One public place, verifiable downloads |
+
+Depends on R2 (where clusterwatch lives) and on 02-firewall / 08-viewers from M1.
+
+**P2 acceptance:** on a Windows PC, the customer installs clusterwatch from a GitHub
+release, imports their viewer tunnel and sees the customer profile for their cluster.
+From that peer, every command outside the allowlist is refused and logged; host:22 is the
+only thing that answers, which the lab tests prove; the operator profile is unchanged.
+
+---
+
 ## M2 — v0.2: shared IPs, more sites, database, upload
 
 ### 2a. Forwards keyed by (ip, proto, port), not by role IP
@@ -249,3 +276,4 @@ works over WireGuard, login brute fires.
 | R7 | Pilot site: static + form handler, or WordPress | open, decide with the customer |
 | R8 | Off-box backup tool and target for customer installs | open (restic to object storage is a common choice) |
 | R9 | Pilot server: address block or single IP | open, check before ordering |
+| R10 | Code signing for the Windows clusterwatch build (unsigned + `SHA256SUMS`, an OV certificate, or a signing service) | open; unsigned with checksums for the pilot, decide before wider distribution |

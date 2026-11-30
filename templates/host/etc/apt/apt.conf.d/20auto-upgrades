@@ -1,0 +1,2 @@
+APT::Periodic::Update-Package-Lists "@@{uu_enabled}";
+APT::Periodic::Unattended-Upgrade "@@{uu_enabled}";
