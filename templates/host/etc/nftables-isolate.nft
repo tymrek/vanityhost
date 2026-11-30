@@ -1,0 +1,20 @@
+#!/usr/sbin/nft -f
+# Container-to-container (same bridge) isolation for @@{backnet_bridge}.
+# Bridged traffic never reaches the inet "edge" forward chain, so it is filtered here.
+# Allowed between containers: syslog to logmon (tcp 514) and its replies. Everything else
+# is logged as FWD-DROP (defcon rule internal-blocked, DEFCON 3) and dropped.
+# Traffic to the host, the internet and WireGuard does not use this hook and is unaffected.
+table bridge isolate
+delete table bridge isolate
+table bridge isolate {
+  chain forward {
+    type filter hook forward priority filter; policy accept;
+    meta ibrname != "@@{backnet_bridge}" accept
+    ether type arp accept
+    ether type ip6 ip6 nexthdr icmpv6 icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } accept
+    ct state established,related accept
+    ether type ip ip daddr @@{logmon_ip} tcp dport @@{log_port} accept
+    limit rate @@{isolate_rate}/second log prefix "FWD-DROP: " level info
+    drop
+  }
+}

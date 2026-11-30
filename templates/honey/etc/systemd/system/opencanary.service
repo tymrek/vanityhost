@@ -1,0 +1,13 @@
+[Unit]
+Description=OpenCanary honeypot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Environment=PATH=@@{honey_dir}/bin:/usr/sbin:/usr/bin:/sbin:/bin
+WorkingDirectory=@@{honey_dir}
+ExecStart=@@{honey_dir}/bin/twistd -noy @@{honey_dir}/bin/opencanary.tac --pidfile= --uid=nobody --gid=nogroup
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+"""Golden test: render a config and diff it against an as-built snapshot.
+
+usage: python3 -I tools/golden-diff.py [--serial YYYYMMDDNN] [-q] CONFIG SNAPDIR [OUTDIR]
+  --serial N   zone serial to render (default: read from the snapshot's ns/db.* SOA)
+  CONFIG   normally private.toml (the production values)
+  SNAPDIR  ~/cluster_docs/configs/<date>/configs (clustersnap / collect-remote.sh layout)
+  OUTDIR   render target, replaced on every run (default: build/golden; git-ignored)
+  -q       summary only, no diff text
+
+The snapshot stores files by basename under <target>[/bin|/logging|/viewers]/, where
+target is host or a container name. Each snapshot file is compared with the rendered file
+of the same target and basename. STATE.txt and MISSING.txt are not config files.
+
+Differences listed in ACCEPTED below are reported as accepted, not as failures. Each
+entry matches one changed hunk exactly (the snapshot's lines and the rendered lines).
+Entries must not contain real values: this file is tracked.
+
+Both the rendered files and the diff contain real values: never paste them into tracked files.
+Exit: 0 identical or accepted only · 1 other differences · 2 usage or render error.
+"""
+import difflib
+import glob
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SKIP = {"STATE.txt", "MISSING.txt"}
+
+# Accepted differences: (snapshot file, snapshot lines, rendered lines, reason).
+ACCEPTED = [
+    ("host/nftables.conf",
+     ["  # Hurricane Electric's transfer server (from the BIND logs)"],
+     ["  # DNS secondaries: [dns] transfer_from + notify_to (Hurricane Electric by default)"],
+     "comment reworded: the set holds the NOTIFY target too (decision 3)"),
+]
+
+
+def snapshot_serial(snapdir):
+    for zf in sorted(glob.glob(os.path.join(snapdir, "ns", "db.*"))):
+        m = re.search(r"^\s*(\d{10})\s*;\s*serial", open(zf, encoding="utf-8").read(), re.M)
+        if m:
+            return m.group(1)
+    return None
+
+
+def hunks(rel, a, b):
+    """Changed hunks of a vs b as (accepted_reason_or_None, i1, i2, j1, j2)."""
+    al, bl = a.splitlines(), b.splitlines()
+    out = []
+    for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, al, bl, autojunk=False).get_opcodes():
+        if op == "equal":
+            continue
+        why = next((w for f, old, new, w in ACCEPTED
+                    if f == rel and al[i1:i2] == old and bl[j1:j2] == new), None)
+        out.append((why, i1, i2, j1, j2))
+    return out, al, bl
+
+
+def main(argv):
+    args, quiet, serial = argv[1:], False, []
+    while args and args[0].startswith("-"):
+        if args[0] == "-q":
+            quiet, args = True, args[1:]
+        elif args[0] == "--serial" and len(args) > 1:
+            serial, args = ["--serial", args[1]], args[2:]
+        else:
+            sys.exit(__doc__)
+    if len(args) not in (2, 3):
+        sys.exit(__doc__)
+    cfg, snapdir = args[0], args[1]
+    out = args[2] if len(args) == 3 else os.path.join(ROOT, "build", "golden")
+    if not serial:
+        sn = snapshot_serial(snapdir)
+        if sn:
+            serial = ["--serial", sn]
+            print(f"golden-diff: zone serial {sn} (from the snapshot)")
+    if os.path.exists(out):
+        shutil.rmtree(out)
+    r = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "lib", "render.py"), *serial, cfg, out])
+    if r.returncode:
+        sys.exit(2)
+
+    rendered = {}  # (target, basename) -> [paths]
+    for target in os.listdir(out):
+        tdir = os.path.join(out, target)
+        if not os.path.isdir(tdir):
+            continue
+        for d, _, fs in os.walk(tdir):
+            for f in fs:
+                rendered.setdefault((target, f), []).append(os.path.join(d, f))
+
+    same, accepted, differ, missing, used = [], [], [], [], set()
+    for d, _, fs in sorted(os.walk(snapdir)):
+        for f in sorted(fs):
+            if f in SKIP:
+                continue
+            sp = os.path.join(d, f)
+            rel = os.path.relpath(sp, snapdir)
+            target = rel.split(os.sep)[0]
+            cands = rendered.get((target, f), [])
+            if len(cands) != 1:
+                missing.append((rel, f"{len(cands)} rendered candidates"))
+                continue
+            rp = cands[0]
+            used.add(rp)
+            a = open(sp, encoding="utf-8", errors="replace").read()
+            b = open(rp, encoding="utf-8", errors="replace").read()
+            if a == b:
+                same.append(rel)
+                continue
+            hs, al, bl = hunks(rel, a, b)
+            if a.endswith("\n") != b.endswith("\n"):
+                hs.append((None, len(al), len(al), len(bl), len(bl)))
+            if all(w for w, *_ in hs):
+                accepted.append((rel, [w for w, *_ in hs]))
+            else:
+                differ.append((rel, os.path.relpath(rp, out), hs, al, bl, a, b))
+    extra = sorted(os.path.relpath(p, out) for ps in rendered.values() for p in ps if p not in used)
+
+    for rel, whys in accepted:
+        print(f"OK     {rel}: accepted only ({'; '.join(whys)})")
+    for rel, rp, hs, al, bl, a, b in differ:
+        print(f"DIFF   {rel}  <->  {rp}")
+        for why, i1, i2, j1, j2 in hs:
+            if why:
+                print(f"  accepted (snapshot line {i1 + 1}): {why}")
+            elif not quiet:
+                print(f"@@ snapshot {i1 + 1}-{i2}, rendered {j1 + 1}-{j2}")
+                for line in al[i1:i2]:
+                    print(f"-{line}")
+                for line in bl[j1:j2]:
+                    print(f"+{line}")
+        if not quiet and a.endswith("\n") != b.endswith("\n"):
+            print(f"  (final newline: snapshot {a.endswith(chr(10))}, rendered {b.endswith(chr(10))})")
+        if not quiet:
+            print()
+    for rel, why in missing:
+        print(f"MISS   {rel}: {why}")
+    for p in extra:
+        print(f"EXTRA  {p} (rendered, not in the snapshot)")
+    print(f"\ngolden-diff: {len(same)} identical, {len(accepted)} accepted, {len(differ)} differ, "
+          f"{len(missing)} not rendered, "
+          f"{len(extra)} rendered but not in the snapshot")
+    return 1 if differ or missing or extra else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

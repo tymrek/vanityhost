@@ -1,0 +1,12 @@
+acl secondaries @@{transfer_acl};
+
+options {
+    directory "/var/cache/bind";
+    listen-on    { @@{ns_ip}; };
+    listen-on-v6 { @@{listen_v6}; };
+    @@{named_options}
+};
+
+logging {
+    @@{named_logging}
+};

@@ -1,0 +1,11 @@
+# /etc/systemd/system/defcon-heartbeat.timer (logmon)
+[Unit]
+Description=defcon heartbeat every @@{dhb_minutes} minutes
+
+[Timer]
+OnBootSec=@@{dhb_on_boot}
+OnUnitActiveSec=@@{dhb_interval}
+AccuracySec=@@{dhb_accuracy}
+
+[Install]
+WantedBy=timers.target

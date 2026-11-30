@@ -1,0 +1,7 @@
+#!/bin/sh
+# ctinit <container>: install @@{admin_shell}, copy @@{admin_user}'s @@{dotfile_names}, make @@{admin_shell} root's shell
+c="$1"; [ -z "$c" ] && { echo "usage: ctinit <container>"; exit 1; }
+incus exec "$c" -- sh -c 'apt-get update -qq && apt-get install -y -qq @@{admin_shell}'
+@@{dotfile_pushes}
+incus exec "$c" -- chsh -s /usr/bin/@@{admin_shell} root
+echo "$c: @@{admin_shell} ready. Use: incus shell $c"

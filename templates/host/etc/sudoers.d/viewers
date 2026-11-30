@@ -1,0 +1,4 @@
+# /etc/sudoers.d/viewers (@@{hostname}) — let @@{admin_user} run the read-only log viewers as root without a
+# password, so crash (terminal aliases and clusterwatch) can run them over ssh.
+# The scripts are root-owned and accept only numbers (dnscheck: no arguments or --syslog).
+@@{admin_user} ALL=(root) NOPASSWD: @@{viewer_paths}

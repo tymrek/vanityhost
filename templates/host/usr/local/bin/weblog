@@ -1,0 +1,28 @@
+#!/bin/bash
+# weblog: live, one line per web request (time, IP, status, method, path, user agent)
+# usage: weblog  (last @@{default_lines}, then live)  |  weblog -n 50  |  weblog -n 0 (live only)
+#        weblog -w ...   wide: full path and user agent, no truncation (clusterwatch uses this)
+[ "$(id -u)" -ne 0 ] && exec sudo "$0" "$@"
+N=@@{default_lines}; W=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -n) N="${2:-}"; shift 2 ;;
+    -w) W=1; shift ;;
+    *)  N=x; break ;;
+  esac
+done
+[[ "$N" =~ ^[0-9]+$ ]] || { echo "usage: $(basename "$0") [-w] [-n COUNT]" >&2; exit 2; }
+tail -n "$N" -F @@{www_access_log} 2>/dev/null |
+  jq -r --unbuffered '
+    [ (.ts|floor|strflocaltime("%H:%M:%S")),
+      .request.remote_ip,
+      (.status|tostring),
+      .request.method,
+      .request.uri,
+      (.request.headers["User-Agent"][0] // "-") ] | @tsv' |
+  gawk -F'\t' -v wide="$W" '{
+      c = ($3 ~ /^5/) ? "\033[31m" : ($3 ~ /^4/) ? "\033[33m" : "\033[32m";
+      uri = $5; ua = $6
+      if (!wide) { uri = substr(uri, 1, @@{weblog_uri_width}); ua = substr(ua, 1, @@{weblog_ua_width}) }
+      printf "%s  %-15s %s%s\033[0m  %-4s %-@@{weblog_uri_width}s %s\n", $1, $2, c, $3, $4, uri, ua;
+      fflush() }'

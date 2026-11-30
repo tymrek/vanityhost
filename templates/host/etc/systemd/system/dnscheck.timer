@@ -1,0 +1,10 @@
+[Unit]
+Description=dnscheck every @@{dns_minutes} min (findings go to defcon via syslog local6)
+
+[Timer]
+OnBootSec=@@{dns_on_boot}
+OnUnitActiveSec=@@{dns_interval}
+AccuracySec=@@{dns_accuracy}
+
+[Install]
+WantedBy=timers.target

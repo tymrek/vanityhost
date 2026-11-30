@@ -1,0 +1,11 @@
+# /etc/systemd/system/heartbeat.timer
+[Unit]
+Description=Log heartbeat every @@{hb_minutes} minutes
+
+[Timer]
+OnBootSec=@@{hb_on_boot}
+OnUnitActiveSec=@@{hb_interval}
+AccuracySec=@@{hb_accuracy}
+
+[Install]
+WantedBy=timers.target

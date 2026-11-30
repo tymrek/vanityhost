@@ -1,0 +1,13 @@
+@@{rotate_files}
+{
+	rotate @@{rotate}
+	@@{frequency}
+	maxsize @@{maxsize}
+	missingok
+	notifempty
+	@@{compress}
+	sharedscripts
+	postrotate
+		/usr/lib/rsyslog/rsyslog-rotate
+	endscript
+}

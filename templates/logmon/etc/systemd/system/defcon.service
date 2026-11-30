@@ -1,0 +1,24 @@
+[Unit]
+Description=defcon log monitor (DEFCON alerting to Discord + ntfy)
+After=network-online.target rsyslog.service
+Wants=network-online.target
+
+[Service]
+User=defcon
+Group=defcon
+SupplementaryGroups=adm
+ExecStart=/usr/local/bin/defcon
+Restart=always
+RestartSec=@@{defcon_restart_sec}
+StateDirectory=@@{defcon_state_name}
+ReadWritePaths=@@{defcon_out_dir}
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+MemoryMax=@@{defcon_memory_max}
+CPUQuota=@@{defcon_cpu_quota}
+
+[Install]
+WantedBy=multi-user.target

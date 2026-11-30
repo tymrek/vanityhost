@@ -1,0 +1,610 @@
+#!/usr/bin/env python3
+"""Render every file the install phases will put on the host and in the containers.
+
+usage: python3 -I lib/render.py [--serial YYYYMMDDNN] CONFIG OUTDIR
+
+Writes OUTDIR/<target>/<absolute install path> for target = host or a role name, and
+OUTDIR/MANIFEST.tsv (target, path, mode, template). OUTDIR must be empty or absent.
+The output contains the config's real values: keep it out of git (build/ is ignored).
+
+Templates (templates/) use Python's stdlib string.Template with the delimiter `@@`, so the
+`$` of shell, rsyslog, nft and zone files needs no escaping:
+  @@{name}   inline value
+  a line holding only @@{name} (plus indentation) is a block: the value's lines are
+             indented to match, and an empty value removes the line
+  @@@@       a literal @@
+Every decision (which files, which rules, which lines) is made here. Templates hold
+text only.
+
+Secrets are never read: OpenCanary's telnet.honeycreds is a placeholder, filled in at
+install time from [secrets].honey_creds_file.
+
+Exit: 0 ok · 1 render or validation error · 2 usage or unreadable config.
+"""
+import datetime
+import ipaddress
+import json
+import os
+import re
+import string
+import sys
+import tomllib
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import config as C  # noqa: E402  (lib/config.py)
+
+TEMPLATES = os.path.join(os.path.dirname(HERE), "templates")
+HONEYCREDS_PLACEHOLDER = '[ { "username": "REPLACED_AT_INSTALL", "password": "REPLACED_AT_INSTALL" } ]'
+
+
+class T(string.Template):
+    delimiter = "@@"
+    # braces required: @@{name}; @@@@ is a literal @@
+    pattern = r"""
+        @@(?:
+          (?P<escaped>@@) |
+          \{(?P<braced>[a-z_][a-z0-9_]*)\} |
+          (?P<named>(?!)) |
+          (?P<invalid>)
+        )"""
+
+
+BLOCK = re.compile(r"^([ \t]*)@@\{([a-z_][a-z0-9_]*)\}[ \t]*$")
+
+
+class RenderError(Exception):
+    pass
+
+
+def fill(text, ctx, name="template"):
+    """Expand block lines, then substitute inline placeholders."""
+    out = []
+    for line in text.split("\n"):
+        m = BLOCK.match(line)
+        if m:
+            indent, key = m.groups()
+            if key not in ctx:
+                raise RenderError(f"{name}: no value for block @@{{{key}}}")
+            v = ctx[key]
+            if isinstance(v, (list, tuple)):
+                v = "\n".join(v)
+            v = str(v)
+            if v == "":
+                continue
+            out += [(indent + l) if l else "" for l in v.split("\n")]
+        else:
+            out.append(line)
+    try:
+        return T("\n".join(out)).substitute({k: str(v) for k, v in ctx.items()
+                                             if not isinstance(v, (list, tuple))})
+    except KeyError as e:
+        raise RenderError(f"{name}: no value for @@{{{e.args[0]}}}") from None
+    except ValueError as e:
+        raise RenderError(f"{name}: {e}") from None
+
+
+def tpl(rel):
+    with open(os.path.join(TEMPLATES, rel), encoding="utf-8") as f:
+        return f.read()
+
+
+# ---------------------------------------------------------------------------
+# small formatters
+# ---------------------------------------------------------------------------
+def nft_set(items):
+    items = [str(i) for i in items]
+    return items[0] if len(items) == 1 else "{ " + ", ".join(items) + " }"
+
+
+def bind_list(items):
+    return "{ " + "".join(f"{i}; " for i in items) + "}"
+
+
+def toml_list(items):
+    return "[" + ", ".join(json.dumps(i) if isinstance(i, str) else str(i) for i in items) + "]"
+
+
+def toml_wrapped(items, indent="  ", width=88):
+    """Multi-line TOML array of strings, wrapped like the hand-written config."""
+    lines, cur = [], indent
+    for s in (json.dumps(i) for i in items):
+        piece = s + ", "
+        if len(cur) + len(piece.rstrip()) > width and cur.strip():
+            lines.append(cur.rstrip())
+            cur = indent
+        cur += piece
+    if cur.strip():
+        lines.append(cur.rstrip())
+    return "[\n" + "\n".join(lines) + "\n]"
+
+
+def last_octet(ip):
+    return str(ip).rsplit(".", 1)[-1]
+
+
+def minutes_int(spec):
+    m = C.minutes(spec)
+    if m != int(m):
+        raise RenderError(f"duration {spec!r} is not a whole number of minutes")
+    return int(m)
+
+
+def words_list(names):
+    names = list(names)
+    return names[0] if len(names) == 1 else ", ".join(names)
+
+
+def rname(email):
+    """SOA RNAME: local part dots escaped, @ -> ., trailing dot."""
+    local, _, dom = email.partition("@")
+    if not dom:
+        raise RenderError(f"dns.soa_contact {email!r} is not an email address")
+    return local.replace(".", "\\.") + "." + dom.rstrip(".") + "."
+
+
+# ---------------------------------------------------------------------------
+# context
+# ---------------------------------------------------------------------------
+def build(cfg, serial):
+    g = lambda k, d=None: C.opt(cfg, k, d)  # noqa: E731
+    r = lambda k: C.req(cfg, k)             # noqa: E731
+    roles = C.enabled_roles(cfg)
+    on = lambda role: role in roles         # noqa: E731
+    hostname = r("host.hostname")
+    domain = r("site.domain")
+    wg_if = r("wireguard.interface")
+    pubif = r("uplink.interface")
+    backnet_bridge = r("backnet.bridge")
+    honey_bridge = r("honeynet.bridge")
+    block = ipaddress.ip_network(r("uplink.block"))
+    pool = r("incus.storage_pool")
+    rootfs = lambda c: f"/var/lib/incus/storage-pools/{pool}/containers/{c}/rootfs"  # noqa: E731
+    logmon_ip = r("roles.logmon.backnet_ip")
+    log_port = r("logging.port")
+    remote_dir = r("logging.remote_dir").rstrip("/")
+    viewers = g("viewers.install", True)
+    vw = lambda k: r(f"viewers.{k}")        # noqa: E731
+
+    ctx = {
+        "hostname": hostname, "domain": domain, "admin_user": r("host.admin_user"),
+        "wg_if": wg_if, "uplink_if": pubif, "pool": pool,
+        "logmon_ip": logmon_ip, "log_port": log_port, "remote_dir": remote_dir,
+        "max_message_size": r("logging.max_message_size"),
+    }
+
+    # ---- sshd, sysctl
+    yn = lambda b: "yes" if b else "no"     # noqa: E731
+    ctx.update(
+        sshd_password=yn(r("host.sshd.password_authentication")),
+        sshd_kbd=yn(r("host.sshd.kbd_interactive_authentication")),
+        sshd_root=yn(r("host.sshd.permit_root_login")),
+        sshd_x11=yn(r("host.sshd.x11_forwarding")),
+        sysctl_lines=[f"{k}={v}" for k, v in g("host.sysctl", {}).items()],
+    )
+
+    # ---- interfaces
+    host_ip = r("uplink.host_ip")
+    secondaries = sorted({ipaddress.ip_address(a) for a in
+                          [g(f"roles.{x}.public_ip") for x in C.PUBLIC_ROLES if on(x)]
+                          + [r("wireguard.endpoint_ip")]} - {ipaddress.ip_address(host_ip)})
+    ctx.update(
+        host_ip=host_ip, gateway=r("uplink.gateway"), prefixlen=block.prefixlen,
+        resolvers=" ".join(r("uplink.resolvers")),
+        dns_search=g("uplink.dns_search") or domain,
+        secondary_ifaces=[l for a in secondaries for l in
+                          (f"iface {pubif} inet static", f"    address {a}/{block.prefixlen}")],
+    )
+
+    # ---- wireguard
+    peers = []
+    for p in r("wireguard.peers"):
+        peers += ["", "[Peer]", f"# {p['name']}", f"PublicKey  = {p['public_key']}",
+                  f"AllowedIPs = {p['address']}"]
+    ctx.update(wg_address=r("wireguard.address"), wg_port=r("wireguard.listen_port"),
+               wg_key_file=r("wireguard.private_key_file"), wg_peers=peers)
+
+    # ---- nftables
+    fw = lambda k: r(f"firewall.{k}")       # noqa: E731
+    wgf = lambda k: g(f"wireguard.forward.{k}", True)  # noqa: E731
+    pub_defs = []
+    if on("ns"):
+        pub_defs.append(("IP_NS", r("roles.ns.public_ip"), "ns: hidden primary"))
+    if on("www"):
+        pub_defs.append(("IP_WWW", r("roles.www.public_ip"), "www: Caddy"))
+    pub_defs.append(("IP_WG", r("wireguard.endpoint_ip"), "WireGuard endpoint"))
+    back_defs = [(n.upper(), r(f"roles.{n}.backnet_ip")) for n in ("www", "ns", "znc", "logmon") if on(n)]
+    if on("honey"):
+        back_defs.append(("HONEY", r("roles.honey.honeynet_ip")))
+    secondaries_dns = list(dict.fromkeys(r("dns.transfer_from") + r("dns.notify_to"))) if on("ns") else []
+    honey_ports = sorted(s["port"] for s in g("honey.services", {}).values() if s.get("enabled")) if on("honey") else []
+
+    inp_honey, fwd_honey, dnat, fwd_wg, nat = [], [], [], [], []
+    if on("honey"):
+        inp_honey = [f'iifname "{honey_bridge}" udp dport {{ 53, 67 }} accept',
+                     f'iifname "{honey_bridge}" tcp dport 53 accept']
+        fwd_honey = [f'iifname "{honey_bridge}" ip daddr $LOGMON tcp dport {log_port} accept',
+                     f'iifname "{honey_bridge}" limit rate {fw("honey_out_log_per_sec")}/second '
+                     f'log prefix "HONEY-OUT: " level info',
+                     f'iifname "{honey_bridge}" drop']
+    if on("www"):
+        if r("roles.www.tcp_ports"):
+            dnat.append(f"ct status dnat ip daddr $WWW tcp dport {nft_set(r('roles.www.tcp_ports'))} accept")
+        if g("roles.www.udp_ports"):
+            dnat.append(f"ct status dnat ip daddr $WWW udp dport {nft_set(r('roles.www.udp_ports'))} accept")
+    if honey_ports:
+        dnat.append(f"ct status dnat ip daddr $HONEY tcp dport {nft_set(honey_ports)} accept")
+    if on("ns"):
+        dnat.append("ct status dnat ip daddr $NS ip saddr @dns_secondaries "
+                    "meta l4proto { tcp, udp } th dport 53 accept")
+        nat.append(f"ip saddr $NS oifname $PUBIF snat to $IP_NS       "
+                   f"# NOTIFYs leave from .{last_octet(r('roles.ns.public_ip'))}, as HE expects")
+    if on("znc") and wgf("znc"):
+        fwd_wg.append(f'iifname "{wg_if}" ip daddr $ZNC tcp dport {r("roles.znc.port")} accept      '
+                      f'# IRC client -> ZNC')
+    if wgf("logmon_ssh"):
+        fwd_wg.append(f'iifname "{wg_if}" ip daddr $LOGMON tcp dport 22 accept     # crash pulls the log spool')
+    if wgf("ping"):
+        fwd_wg.append(f'iifname "{wg_if}" icmp type echo-request accept')
+    ping = g("roles.www.ping_limit_per_sec", 0) if on("www") else 0
+    ctx.update(
+        public_defines=[f"define {n:<6} = {a:<18} # {c}" for n, a, c in pub_defs],
+        backnet_defines=[f"define {n:<6} = {a}" for n, a in back_defs],
+        backnet_bridge=backnet_bridge, backnet_cidr=r("backnet.cidr"),
+        backnet_host_octet=last_octet(r("backnet.host_ip")),
+        dns_secondaries_set=([
+            "# DNS secondaries: [dns] transfer_from + notify_to (Hurricane Electric by default)",
+            f"set dns_secondaries {{ type ipv4_addr; flags interval; elements = "
+            f"{{ {', '.join(secondaries_dns)} }} }}"] if secondaries_dns else []),
+        input_honeynet=inp_honey,
+        input_wg_ssh=(f'iifname "{wg_if}" tcp dport 22 accept                    # SSH over WireGuard'
+                      if wgf("ssh_to_host") else ""),
+        input_break_glass=(f"iifname $PUBIF ip saddr {r('admin.home_ip')} ip daddr {host_ip} tcp dport 22 accept"
+                           if g("admin.home_ssh_fallback", False) else ""),
+        input_ping=(f"ip daddr $IP_WWW icmp type echo-request limit rate {ping}/second accept" if ping else ""),
+        telescope_rate=fw("telescope_log_per_sec"), fwd_drop_rate=fw("fwd_drop_log_per_sec"),
+        isolate_rate=fw("isolate_log_per_sec"),
+        forward_honeynet=fwd_honey, forward_dnat=dnat, forward_wg=fwd_wg, nat_rules=nat,
+    )
+
+    # ---- logging: forward, caps, heartbeat
+    fac = [f'$syslogfacility-text == "{f}"' for f in r("logging.forward.facilities")]
+    prog = [f'$programname == "{p}"' for p in g("logging.forward.programs", [])]
+    terms = fac + prog
+    if not terms:
+        raise RenderError("logging.forward: no facilities or programs to forward")
+    pairs = [terms[i:i + 2] for i in range(0, len(terms), 2)]
+    w = max((len(p[0]) for p in pairs if len(p) == 2), default=0)
+    cond = []
+    for i, p in enumerate(pairs):
+        lead = "if ( " if i == 0 else "  or "
+        cond.append(lead + (p[0].ljust(w) + " or " + p[1] if len(p) == 2 else p[0]))
+    cond[-1] += " ) then {"
+    loc = lambda k: r(f"logging.local.{k}")  # noqa: E731
+    hb_hosts = [hostname] + [x for x in roles if x != "logmon"]
+    expect = dict(g("defcon.expect_hosts", {}))
+    for h in hb_hosts:
+        expect.setdefault(h, 15)
+    silences = sorted(set(expect.values()))
+    ctx.update(
+        forward_condition=cond, queue_max_disk=r("logging.forward.queue_max_disk"),
+        journal_max_use=loc("journal_max_use"), rotate_files=loc("rotate_files"),
+        rotate=loc("rotate"), frequency=loc("frequency"), maxsize=loc("maxsize"),
+        compress=["compress", "delaycompress"] if loc("compress") else [],
+        logrotate_timer=loc("logrotate_timer"),
+        hb_where=f"{hostname} and in {', '.join(hb_hosts[1:])}" if len(hb_hosts) > 1 else hostname,
+        hb_silence=f"{silences[0]} min" if len(silences) == 1 else "the per-host limit",
+        hb_interval=r("logging.heartbeat.interval"), hb_on_boot=r("logging.heartbeat.on_boot"),
+        hb_accuracy=r("logging.heartbeat.accuracy"), hb_message=r("logging.heartbeat.message"),
+        hb_minutes=minutes_int(r("logging.heartbeat.interval")),
+    )
+
+    # ---- logmon
+    srch = [(r("backnet.host_ip"), hostname)]
+    srch += sorted(((r(f"roles.{x}.backnet_ip"), x) for x in roles if x != "honey"),
+                   key=lambda t: ipaddress.ip_address(t[0]))
+    if on("honey"):
+        srch.append((r("roles.honey.honeynet_ip"), "honey"))
+    srch_lines = [f'    {{ "index": "{a}", "value": "{n}" }}' + ("," if i < len(srch) - 1 else "")
+                  for i, (a, n) in enumerate(srch)]
+    rr = lambda k: r(f"logging.receive_rotate.{k}")  # noqa: E731
+    ctx.update(
+        srchost_entries=srch_lines,
+        remote_frequency=rr("frequency"), remote_maxsize=rr("maxsize"), remote_rotate=rr("rotate"),
+        remote_compress=["compress", "delaycompress"] if rr("compress") else [],
+    )
+
+    # ---- defcon
+    d = lambda k: r(f"defcon.{k}")          # noqa: E731
+    state_dir = d("state_dir").rstrip("/")
+    if not state_dir.startswith("/var/lib/") or "/" in state_dir[len("/var/lib/"):]:
+        raise RenderError(f"defcon.state_dir {state_dir!r} must be /var/lib/<name> (systemd StateDirectory=)")
+    trusted = ([g("admin.home_ip")] if g("admin.home_ip") else []) + [
+        str(ipaddress.ip_interface(r("wireguard.address")).network), r("backnet.cidr"), "127.0.0.0/8"
+    ] + list(g("defcon.extra_trusted", []))
+    secrets = r("secrets.alerts_file")
+    # defcon.service runs with ProtectHome=yes and ProtectSystem=strict: the secrets file
+    # must be an absolute path it can still read.
+    if not secrets.startswith("/") or any(secrets.startswith(p) for p in ("/home/", "/root/", "/run/user/")):
+        raise RenderError(f"secrets.alerts_file {secrets!r}: defcon.service (ProtectHome=yes) can't read it there")
+    th = d("thresholds")
+    thw = max(len(k) for k in th)
+    exp_hosts = [x for x in hb_hosts]  # host first, then roles in role order
+    ctx.update(
+        defcon_out_dir=d("out_dir").rstrip("/"), defcon_state_dir=state_dir,
+        defcon_state_name=state_dir[len("/var/lib/"):],
+        defcon_trusted=toml_list(trusted), defcon_secrets=secrets,
+        **{f"defcon_{k}": d(k) for k in ("silence_minutes", "batch_minutes", "suppress_hours",
+                                         "d2_repeat_minutes", "d2_escalate_minutes",
+                                         "d1_repeat_minutes", "ack_poll_seconds", "keep_days")},
+        defcon_honey_out_ignore_ports=toml_list(d("honey_out_ignore_ports")),
+        defcon_attack_paths="attack_paths = " + toml_wrapped(d("attack_paths")),
+        defcon_crawlers="crawlers = " + toml_wrapped(d("crawlers")),
+        defcon_thresholds=[f"{k:<{thw}} = {v}" for k, v in th.items()],
+        defcon_expect_hosts=[f"{h:<5} = {expect[h]}" for h in exp_hosts],
+        defcon_memory_max=r("defcon.service.memory_max"), defcon_cpu_quota=r("defcon.service.cpu_quota"),
+        defcon_restart_sec=r("defcon.service.restart_sec"),
+        dhb_interval=r("defcon.heartbeat.interval"), dhb_on_boot=r("defcon.heartbeat.on_boot"),
+        dhb_accuracy=r("defcon.heartbeat.accuracy"),
+        dhb_minutes=minutes_int(r("defcon.heartbeat.interval")),
+    )
+
+    # ---- ns
+    if on("ns"):
+        ns = lambda k: r(f"dns.{k}")        # noqa: E731
+        pad = lambda v: str(v).ljust(10)    # noqa: E731
+        apex = ([f"IN A    {r('roles.www.public_ip')}"] if on("www") else [])
+        apex += [f"IN MX   {m['pref']:<2} {m['host']}" for m in g("dns.mail.mx", [])]
+        if g("dns.mail.spf"):
+            apex.append(f'IN TXT  "{ns("mail.spf")}"')
+        apex += [f'IN CAA  0 issue "{c}"' for c in g("dns.caa.issue", [])]
+        names = []
+        if g("dns.mail.dmarc"):
+            names.append(("_dmarc", f'IN TXT  "{ns("mail.dmarc")}"'))
+        canon = g("site.canonical", "")
+        if on("www") and canon:
+            names.append((canon, f"IN A    {r('roles.www.public_ip')}"))
+        if g("dns.host_name"):
+            names.append((ns("host_name"), f"IN A    {host_ip}"))
+        if on("honey") and g("roles.honey.dns_name"):
+            names.append((r("roles.honey.dns_name"), f"IN A    {r('roles.honey.public_ip')}"))
+        names.append((ns("primary_ns_name"), f"IN A    {r('roles.ns.public_ip')}"))
+        logging = [f"channel to_syslog {{ syslog {ns('syslog_facility')}; severity info; }};"]
+        if not ns("log_queries"):
+            logging.append("category queries  { null; };")
+        logging += ["category security { to_syslog; };", "category xfer-out { to_syslog; };",
+                    "category lame-servers { null; };"]
+        opts = [f"recursion {yn(ns('recursion'))};", "allow-query { any; };",
+                "allow-transfer { secondaries; };",
+                f"also-notify    {bind_list(ns('notify_to'))};", "notify explicit;"]
+        if ns("hide_version"):
+            opts += ['version "none";', "hostname none;"]
+        if ns("rate_limit_rps"):
+            opts.append(f"rate-limit {{ responses-per-second {ns('rate_limit_rps')}; }};")
+        ctx.update(
+            zone_file=f"/var/lib/bind/db.{domain}", ttl=ns("ttl"), soa_mname=ns("soa_mname"),
+            soa_rname=rname(ns("soa_contact")), serial=pad(serial), soa_refresh=pad(ns("soa_refresh")),
+            soa_retry=pad(ns("soa_retry")), soa_expire=pad(ns("soa_expire")),
+            soa_negative=f"{ns('soa_negative_ttl')} )".ljust(10),
+            ns_records=[f"IN NS   {x}" for x in ns("ns_records")], apex_records=apex,
+            name_records=[f"{n:<7} {rec}" for n, rec in names] + list(g("dns.extra", [])),
+            transfer_acl=bind_list(ns("transfer_from")), ns_ip=r("roles.ns.backnet_ip"),
+            listen_v6="any" if ns("listen_ipv6") else "none", named_options=opts, named_logging=logging,
+        )
+
+    # ---- www
+    if on("www"):
+        s = lambda k: r(f"site.{k}")        # noqa: E731
+        canon = g("site.canonical", "")
+        site_name = f"{canon}.{domain}" if canon else domain
+        apex_block = ([f"{domain} {{", f"\tredir https://{site_name}{{uri}} permanent", "}", ""]
+                      if canon and g("site.apex_redirect", True) else [])
+        headers = [f"{k} {json.dumps(v)}" for k, v in g("site.headers", {}).items()]
+        if g("site.strip_server_header", False):
+            headers.append("-Server")
+        csp = g("site.svg.content_security_policy", "")
+        ctx.update(
+            acme_email=s("acme_email"), apex_block=apex_block, site_name=site_name,
+            web_root=s("web_root"), encode=" ".join(s("encode")), site_headers=headers,
+            svg_rules=["@svg path *.svg", f"header @svg Content-Security-Policy {json.dumps(csp)}"] if csp else [],
+            access_log=s("access_log.path"), caddy_access_log=s("access_log.path"),
+            roll_size=s("access_log.roll_size"),
+            roll_keep=s("access_log.roll_keep"),
+        )
+
+    # ---- znc
+    if on("znc"):
+        ctx["znc_datadir"] = r("roles.znc.datadir")
+
+    # ---- honey
+    if on("honey"):
+        ctx.update(honey_node_id=r("honey.node_id"), honey_dir=r("honey.install_dir"),
+                   honey_log=r("honey.log_file"), opencanary_log=r("honey.log_file"),
+                   honey_public_octet=last_octet(r("roles.honey.public_ip")),
+                   honeycreds=HONEYCREDS_PLACEHOLDER)
+        svc = {str(s["port"]): n for n, s in g("honey.services", {}).items() if s.get("enabled")}
+        ctx["honey_port_names"] = "{" + ",".join(f'"{p}":"{svc[p]}"' for p in sorted(svc, key=int)) + "}"
+
+    # ---- viewers
+    if viewers:
+        ctx.update(
+            default_lines=vw("default_lines"), ac_minutes=vw("attackcheck_default_minutes"),
+            ac_web_tail=vw("attackcheck_web_tail_lines"), ac_honey_tail=vw("attackcheck_honey_tail_lines"),
+            ac_sample=vw("attackcheck_bandwidth_sample"), weblog_uri_width=vw("weblog_uri_width"),
+            weblog_ua_width=vw("weblog_ua_width"),
+            www_access_log=rootfs("www") + r("site.access_log.path") if on("www") else "",
+            honey_log_path=rootfs("honey") + r("honey.log_file") if on("honey") else "",
+        )
+        if on("ns") and g("viewers.dnscheck.enabled", True):
+            ctx.update(ns_ip=r("roles.ns.backnet_ip"), dns_stale_min=vw("dnscheck.stale_minutes"),
+                       dns_interval=vw("dnscheck.timer_interval"), dns_on_boot=vw("dnscheck.timer_on_boot"),
+                       dns_accuracy=g("viewers.dnscheck.timer_accuracy", "1min"),
+                       dns_minutes=minutes_int(vw("dnscheck.timer_interval")))
+
+    # ---- ctinit
+    shell = g("host.admin_shell", "")
+    if shell:
+        dots = g("host.admin_dotfiles", [])
+        ctx.update(admin_shell=shell,
+                   dotfile_names=" ".join(os.path.basename(f) for f in dots) or "no dotfiles",
+                   dotfile_pushes=[f'incus file push {f} "$c/root/{os.path.basename(f)}"' for f in dots])
+    return ctx, roles
+
+
+# ---------------------------------------------------------------------------
+# manifest: (target, install path, template, mode)
+# ---------------------------------------------------------------------------
+def manifest(cfg, ctx, roles):
+    g = lambda k, d=None: C.opt(cfg, k, d)  # noqa: E731
+    on = lambda role: role in roles         # noqa: E731
+    m = []
+    add = lambda t, path, src, mode="0644": m.append((t, path, src, mode))  # noqa: E731
+
+    def common(t, forward=True, heartbeat=True):
+        if forward:
+            add(t, "/etc/rsyslog.d/50-forward.conf", "common/etc/rsyslog.d/50-forward.conf")
+        if heartbeat:
+            add(t, "/etc/systemd/system/heartbeat.service", "common/etc/systemd/system/heartbeat.service")
+            add(t, "/etc/systemd/system/heartbeat.timer", "common/etc/systemd/system/heartbeat.timer")
+        add(t, "/etc/systemd/journald.conf.d/size.conf", "common/etc/systemd/journald.conf.d/size.conf")
+        add(t, "/etc/logrotate.d/rsyslog", "common/etc/logrotate.d/rsyslog")
+        add(t, "/etc/systemd/system/logrotate.timer.d/hourly.conf",
+            "common/etc/systemd/system/logrotate.timer.d/hourly.conf")
+
+    h = "host"
+    add(h, "/etc/ssh/sshd_config.d/10-hardening.conf", "host/etc/ssh/sshd_config.d/10-hardening.conf")
+    if ctx["sysctl_lines"]:
+        add(h, "/etc/sysctl.d/90-quic.conf", "host/etc/sysctl.d/90-quic.conf")
+    add(h, "/etc/network/interfaces", "host/etc/network/interfaces")
+    add(h, f"/etc/wireguard/{ctx['wg_if']}.conf", "host/etc/wireguard/wg.conf", "0600")
+    add(h, "/etc/nftables.conf", "host/etc/nftables.conf", "0755")
+    add(h, "/etc/nftables-isolate.nft", "host/etc/nftables-isolate.nft")
+    if g("host.admin_shell", ""):
+        add(h, "/usr/local/bin/ctinit", "host/usr/local/bin/ctinit", "0755")
+    if g("viewers.install", True):
+        names = []
+        if on("www"):
+            names.append("weblog")
+        names.append("scopelog")
+        if on("honey"):
+            names.append("honeylog")
+        names += ["attackcheck", "defconlog"]
+        if on("ns") and g("viewers.dnscheck.enabled", True):
+            names.append("dnscheck")
+            add(h, "/etc/systemd/system/dnscheck.service", "host/etc/systemd/system/dnscheck.service")
+            add(h, "/etc/systemd/system/dnscheck.timer", "host/etc/systemd/system/dnscheck.timer")
+        for n in names:
+            add(h, f"/usr/local/bin/{n}", f"host/usr/local/bin/{n}", "0755")
+        if g("viewers.passwordless_sudo", False):
+            ctx["viewer_paths"] = ", ".join(f"/usr/local/bin/{n}" for n in names)
+            add(h, "/etc/sudoers.d/viewers", "host/etc/sudoers.d/viewers", "0440")
+        ctx["ac_web"] = fill(tpl("_parts/attackcheck-web.sh"), ctx, "attackcheck-web").rstrip("\n") if on("www") else ""
+        ctx["ac_honey"] = fill(tpl("_parts/attackcheck-honey.sh"), ctx, "attackcheck-honey").rstrip("\n") if on("honey") else ""
+    common(h)
+
+    if on("www"):
+        add("www", "/etc/caddy/Caddyfile", "www/etc/caddy/Caddyfile")
+        add("www", "/etc/rsyslog.d/40-caddy.conf", "www/etc/rsyslog.d/40-caddy.conf")
+        common("www")
+    if on("ns"):
+        add("ns", ctx["zone_file"], "ns/var/lib/bind/db.zone")
+        add("ns", "/etc/bind/named.conf.local", "ns/etc/bind/named.conf.local")
+        add("ns", "/etc/bind/named.conf.options", "ns/etc/bind/named.conf.options")
+        common("ns")
+    if on("znc"):
+        add("znc", "/etc/systemd/system/znc.service", "znc/etc/systemd/system/znc.service")
+        common("znc")
+    if on("honey"):
+        add("honey", "/etc/opencanaryd/opencanary.conf", "honey/etc/opencanaryd/opencanary.conf")
+        add("honey", "/etc/systemd/system/opencanary.service", "honey/etc/systemd/system/opencanary.service")
+        add("honey", "/etc/rsyslog.d/40-opencanary.conf", "honey/etc/rsyslog.d/40-opencanary.conf")
+        common("honey")
+    lm = "logmon"
+    add(lm, "/etc/rsyslog.d/10-receive.conf", "logmon/etc/rsyslog.d/10-receive.conf")
+    add(lm, "/etc/rsyslog.d/srchost.json", "logmon/etc/rsyslog.d/srchost.json")
+    add(lm, "/etc/logrotate.d/remote", "logmon/etc/logrotate.d/remote")
+    add(lm, "/etc/defcon/defcon.toml", "logmon/etc/defcon/defcon.toml")
+    add(lm, "/etc/systemd/system/defcon.service", "logmon/etc/systemd/system/defcon.service")
+    add(lm, "/usr/local/bin/defcon-heartbeat", "logmon/usr/local/bin/defcon-heartbeat", "0755")
+    add(lm, "/etc/systemd/system/defcon-heartbeat.service", "logmon/etc/systemd/system/defcon-heartbeat.service")
+    add(lm, "/etc/systemd/system/defcon-heartbeat.timer", "logmon/etc/systemd/system/defcon-heartbeat.timer")
+    common(lm, forward=False, heartbeat=False)  # logmon receives; crash's dead-man watches it
+    return m
+
+
+# ---------------------------------------------------------------------------
+# post-render rewrites and checks
+# ---------------------------------------------------------------------------
+def opencanary_services(text, cfg):
+    """Set "<svc>.<key>" values from [honey.services.<svc>]; refuse keys the file lacks."""
+    for svc, keys in C.opt(cfg, "honey.services", {}).items():
+        for k, v in keys.items():
+            pat = re.compile(rf'^(\s*"{re.escape(svc)}\.{re.escape(k)}"\s*:\s*)(.*?)(,?)$', re.M)
+            if not pat.search(text):
+                raise RenderError(f"honey.services.{svc}.{k}: no such key in opencanary.conf")
+            text = pat.sub(lambda m: m.group(1) + json.dumps(v) + m.group(3), text, count=1)
+    return text
+
+
+def validate(path, text):
+    if path.endswith(".json") or path.endswith("/opencanary.conf"):
+        json.loads(text)
+    elif path.endswith(".toml"):
+        tomllib.loads(text)
+
+
+def main(argv):
+    args = argv[1:]
+    serial = None
+    if len(args) >= 2 and args[0] == "--serial":
+        serial, args = args[1], args[2:]
+        if not re.fullmatch(r"\d{10}", serial):
+            sys.exit("render: --serial wants YYYYMMDDNN")
+    if len(args) != 2:
+        sys.exit(__doc__)
+    cfg_path, out = args
+    serial = serial or datetime.date.today().strftime("%Y%m%d") + "01"
+    cfg = C.load(cfg_path)
+    if os.path.exists(out) and os.listdir(out):
+        sys.exit(f"render: {out} is not empty")
+    try:
+        ctx, roles = build(cfg, serial)
+        items = manifest(cfg, ctx, roles)
+        rendered = []
+        for target, path, src, mode in items:
+            text = fill(tpl(src), ctx, src)
+            if src.endswith("/opencanary.conf"):
+                text = opencanary_services(text, cfg)
+            validate(path, text)
+            leftover = re.search(r"@@\{?[a-z_]*\}?", text)
+            if leftover:
+                raise RenderError(f"{src}: unexpanded {leftover.group(0)}")
+            rendered.append((target, path, src, mode, text))
+    except C.Missing as e:
+        print(f"render: required key {e} is missing", file=sys.stderr)
+        return 2
+    except (RenderError, ValueError) as e:
+        print(f"render: {e}", file=sys.stderr)
+        return 1
+    os.makedirs(out, mode=0o700, exist_ok=True)
+    os.chmod(out, 0o700)
+    with open(os.path.join(out, "MANIFEST.tsv"), "w", encoding="utf-8") as mf:
+        for target, path, src, mode, text in rendered:
+            dest = os.path.join(out, target, path.lstrip("/"))
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            with open(dest, "w", encoding="utf-8") as f:
+                f.write(text)
+            os.chmod(dest, int(mode, 8) & 0o700 | 0o400)  # owner-only locally; MANIFEST has the real mode
+            mf.write(f"{target}\t{path}\t{mode}\t{src}\n")
+    print(f"render: {len(rendered)} files for {', '.join(['host'] + roles)} -> {out}")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv))
+    except SystemExit as e:
+        if isinstance(e.code, str):
+            print(e.code, file=sys.stderr)
+            sys.exit(2)
+        raise

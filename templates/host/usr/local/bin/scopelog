@@ -1,0 +1,30 @@
+#!/bin/bash
+# scopelog: live telescope view, one line per probe
+# usage: scopelog  (last @@{default_lines}, then live)  |  scopelog -n 50  |  scopelog -n 0 (live only)
+[ "$(id -u)" -ne 0 ] && exec sudo "$0" "$@"
+N=@@{default_lines}; [ "$1" = "-n" ] && N="$2"
+[[ "$N" =~ ^[0-9]+$ ]] || { echo "usage: $(basename "$0") [-n COUNT]" >&2; exit 2; }
+journalctl -k -f -n "$N" -g 'TELESCOPE|FWD-DROP|HONEY-OUT' -o short-iso --no-pager 2>/dev/null |
+  gawk '
+  BEGIN {
+    svc[21]="ftp"; svc[22]="ssh"; svc[23]="telnet"; svc[25]="smtp"; svc[53]="dns"; svc[80]="http";
+    svc[110]="pop3"; svc[123]="ntp"; svc[135]="msrpc"; svc[139]="netbios"; svc[143]="imap";
+    svc[161]="snmp"; svc[443]="https"; svc[445]="smb"; svc[1433]="mssql"; svc[1723]="pptp";
+    svc[3306]="mysql"; svc[3389]="rdp"; svc[5060]="sip"; svc[5432]="postgres"; svc[5900]="vnc";
+    svc[6379]="redis"; svc[8080]="http-alt"; svc[8443]="https-alt"; svc[9200]="elastic";
+    svc[11211]="memcached"; svc[27017]="mongodb"; svc[51820]="wireguard";
+  }
+  {
+    t = substr($1, 12, 8)
+    tag = ($0 ~ /HONEY-OUT/) ? "HONEY-OUT" : ($0 ~ /FWD-DROP/) ? "FWD-DROP " : "scope    "
+    src=""; dst=""; proto=""; dpt="";
+    if (match($0, /SRC=[0-9.]+/))   src   = substr($0, RSTART+4, RLENGTH-4)
+    if (match($0, /DST=[0-9.]+/))   dst   = substr($0, RSTART+4, RLENGTH-4)
+    if (match($0, /PROTO=[A-Z]+/))  proto = substr($0, RSTART+6, RLENGTH-6)
+    if (match($0, /DPT=[0-9]+/))    dpt   = substr($0, RSTART+4, RLENGTH-4)
+    n = split(dst, o, "."); last = "." o[n]
+    name = (dpt in svc) ? svc[dpt] : ""
+    c = (tag ~ /HONEY-OUT/) ? "\033[41;97m" : (tag ~ /FWD/) ? "\033[35m" : "\033[36m"
+    printf "%s  %s%s\033[0m  %-15s -> %-4s  %-4s %-5s %s\n", t, c, tag, src, last, proto, dpt, name
+    fflush()
+  }'

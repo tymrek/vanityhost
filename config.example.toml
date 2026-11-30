@@ -289,6 +289,19 @@ d1_repeat_minutes   = 5
 ack_poll_seconds    = 30
 keep_days           = 30
 honey_out_ignore_ports = [53, 123]
+# Probe and crawler lists (defcon >= 0.1). Production relies on defcon's built-in lists;
+# written explicitly here (decision 1). Lowercase substrings.
+attack_paths = [            # request URI substrings that mark a probe
+  "wp-login", "wp-admin", "xmlrpc.php", "/.env", "/.git", "phpmyadmin", "/cgi-bin",
+  "../", "%2e%2e", "/etc/passwd", "/vendor/phpunit", "/boaform", "/actuator",
+  "/.aws", "/config.json", "/server-status", "/shell", "eval-stdin", "/hnap1",
+  "/owa/", "/autodiscover", "/.ds_store", "/solr/", "/console", "/manager/html",
+  "jndi:", "${", "<script", "union select", "/.svn", "/backup", ".sql",
+]
+crawlers = [                # User-Agent substrings of well-behaved crawlers
+  "googlebot", "bingbot", "duckduckbot", "applebot", "yandexbot", "baiduspider",
+  "facebookexternalhit", "linkedinbot", "twitterbot", "discordbot", "slurp",
+]
 
 [defcon.thresholds]
 scanner_per_ip_10m      = 200
@@ -333,9 +346,11 @@ ntfy    = true                      # DEFCON 2 (p4 -> p5) and DEFCON 1 (p5)
 
 [secrets]
 # Root-only (0600) files. The installer creates them with placeholder values and never
-# prints them. Format of alerts_file (defcon secrets.toml):
+# prints them. alerts_file is the path inside the logmon container (defcon.toml's
+# `secrets`; production: /etc/defcon/secrets.toml). It must not be under /home, /root or
+# /run/user: defcon.service runs with ProtectHome=yes. Format of alerts_file (defcon secrets.toml):
 #   discord_token = "..."   discord_channel = "..."   discord_user = "..."   ntfy_url = "..."
-alerts_file      = "/etc/vanityhost/secrets/defcon.toml"
+alerts_file      = "/etc/vanityhost/secrets/defcon.toml"   # inside logmon: defcon.toml `secrets`
 znc_config_file  = "/etc/vanityhost/secrets/znc.conf"     # ZNC users and passwords
 honey_creds_file = "/etc/vanityhost/secrets/honeycreds.json"   # OpenCanary telnet.honeycreds
 
@@ -422,6 +437,7 @@ enabled        = true
 stale_minutes  = 60                 # a secondary still behind this long after a new serial = finding
 timer_interval = "15min"            # OnUnitActiveSec
 timer_on_boot  = "5min"
+timer_accuracy = "1min"             # AccuracySec
 
 # ---------------------------------------------------------------------------
 # preflight.sh thresholds (new: not from the snapshot). Omitted keys use these values.

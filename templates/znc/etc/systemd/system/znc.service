@@ -1,0 +1,16 @@
+[Unit]
+Description=ZNC IRC bouncer
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=znc
+ExecStart=/usr/bin/znc --foreground --datadir=@@{znc_datadir}
+Restart=on-failure
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=@@{znc_datadir}
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

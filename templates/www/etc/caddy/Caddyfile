@@ -1,0 +1,21 @@
+{
+	email @@{acme_email}
+}
+
+@@{apex_block}
+@@{site_name} {
+	root * @@{web_root}
+	file_server
+	encode @@{encode}
+	header {
+		@@{site_headers}
+	}
+	@@{svg_rules}
+	log {
+		output file @@{access_log} {
+			roll_size @@{roll_size}
+			roll_keep @@{roll_keep}
+		}
+		format json
+	}
+}

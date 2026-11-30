@@ -1,0 +1,10 @@
+# /etc/systemd/system/defcon-heartbeat.service (logmon)
+[Unit]
+Description=Write defcon heartbeat for the dead-man's switch on crash
+
+[Service]
+Type=oneshot
+User=defcon
+Group=defcon
+SupplementaryGroups=adm
+ExecStart=/usr/local/bin/defcon-heartbeat

@@ -1,0 +1,7 @@
+#!/bin/bash
+# defconlog: defcon's own log on logmon (level changes, acks, host silence), live
+# usage: defconlog  (last @@{default_lines}, then live)  |  defconlog -n 50  |  defconlog -n 0 (live only)
+[ "$(id -u)" -ne 0 ] && exec sudo "$0" "$@"
+N=@@{default_lines}; [ "$1" = "-n" ] && N="$2"
+[[ "$N" =~ ^[0-9]+$ ]] || { echo "usage: $(basename "$0") [-n COUNT]" >&2; exit 2; }
+exec incus exec --mode=non-interactive logmon -- journalctl -u defcon -f -n "$N" -o short-iso --no-pager

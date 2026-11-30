@@ -1,0 +1,11 @@
+$ORIGIN @@{domain}.
+$TTL @@{ttl}
+@       IN SOA  @@{soa_mname} @@{soa_rname} (
+                @@{serial} ; serial
+                @@{soa_refresh} ; refresh
+                @@{soa_retry} ; retry
+                @@{soa_expire} ; expire
+                @@{soa_negative} ; negative-cache TTL
+        @@{ns_records}
+        @@{apex_records}
+@@{name_records}

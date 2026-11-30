@@ -98,6 +98,33 @@ Last updated: 2026-11-30. Plan and rules: `CLAUDE.md`. Reference system: `~/clus
   `v0.1` both point at it. The old history stays on the local branch
   `pre-squash-backup`, which must never be pushed; the pre-push hook would block it.
 
+- **M1a: templates + renderer** (committed after review of the golden diff).
+  - `templates/<target>/<install path>`: 41 templates, derived from the 2026-11-30 snapshot.
+    `common/` holds the logging files shared by the host and every container;
+    `_parts/` holds optional sections (attackcheck web/honeypot).
+  - `lib/render.py [--serial N] CONFIG OUTDIR`: stdlib `string.Template` with delimiter
+    `@@` (`@@{name}`; a line holding only `@@{name}` is a block that may expand to several
+    lines or vanish). All conditional logic lives here. Writes `OUTDIR/<target>/<path>` +
+    `MANIFEST.tsv` (target, path, mode, template); validates JSON/TOML output; never reads
+    secrets (`telnet.honeycreds` is a placeholder filled at install).
+  - `tools/golden-diff.py CONFIG SNAPDIR`: renders into `build/golden` (git-ignored) and
+    diffs against the snapshot by target + basename. It reads the zone serial from the
+    snapshot's SOA and passes `--serial`, and reports hunks listed in its `ACCEPTED` table
+    as accepted (so far: the reworded `dns_secondaries` comment in nftables.conf).
+    Result on `private.toml`: 67 of 70 files identical; the remaining 3 are expected:
+    `telnet.honeycreds` (secret placeholder), the removed `# define HOME … TEMPORARY`
+    comment in nftables.conf (decision 2), and defcon.toml's header and explicit keys
+    (decisions 1, 8).
+  - `[viewers.dnscheck].timer_accuracy` (default `1min`) is a setting now.
+  - defcon.toml's `secrets` path comes from `[secrets].alerts_file`, the path inside
+    logmon (`private.toml`: `/etc/defcon/secrets.toml`). defcon.service doesn't name the
+    file: defcon reads its default `/etc/defcon/defcon.toml`, which points to it. render.py
+    refuses paths under /home, /root or /run/user, which `ProtectHome=yes` would hide.
+  - New settings `[defcon] attack_paths` and `crawlers`: defcon 0.4 reads them and
+    production uses the built-in lists (decision 1: write every key explicitly).
+  - Rendered scripts pass `bash -n` and shellcheck; example, lab and a honey/znc-off
+    variant all render.
+
 ## Decisions (answers to the 2026-11-29 questions)
 
 | # | Topic | Decision |
@@ -141,9 +168,8 @@ clusterwatch 0.1.5, `clustersnap`. Take a new snapshot before the M1a golden dif
 
 ## Next
 
-M1a is unblocked (R1 decided): `templates/` + `lib/render.py` with stdlib
-`string.Template`, golden diff against `~/cluster_docs/configs/2026-11-30/configs/`.
-Then the pilot customer milestone P1 (docs/ROADMAP.md) after M1.
+M1a done. Next: M1b phases
+(lab VM, blocked on M0), and the pilot customer milestone P1 (docs/ROADMAP.md) after M1.
 
 The full plan (milestones M0–M3, release track, operator decisions R1–R9) is in
 `docs/ROADMAP.md`. Note M0: the lab needs Incus, which needs the workstation on 24.04.
@@ -162,7 +188,7 @@ roadmap's suggested default; none is decided yet.
 
 | # | Question | Suggested default | Blocks |
 |---|----------|-------------------|--------|
-| R2 | defcon/clusterwatch: move into this repo or submodules | move into `components/` | M1 phase 07-defcon, release track |
+| R2 | defcon/clusterwatch: move into this repo or submodules | move into `components/` | M1 phase 07-defcon, release track. Note: defcon 0.4's built-in `trusted` default holds the real home IP; scrub it before it enters this repo |
 | R3 | License | Apache-2.0 OR MIT | release track (before going public) |
 | R4 | CMS admin access path for WireGuard clients: split-horizon DNS in ns, or hosts entries | split-horizon view in BIND for 10.20.0.0/24 | M3 |
 | R5 | Default passive FTP range size | 50 ports | M2e ftp role |

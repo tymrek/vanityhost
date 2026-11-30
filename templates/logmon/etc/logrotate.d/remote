@@ -1,0 +1,12 @@
+@@{remote_dir}/*/*.log {
+    @@{remote_frequency}
+    maxsize @@{remote_maxsize}
+    rotate @@{remote_rotate}
+    @@{remote_compress}
+    missingok
+    notifempty
+    sharedscripts
+    postrotate
+        /usr/lib/rsyslog/rsyslog-rotate
+    endscript
+}

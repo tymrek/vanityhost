@@ -1,0 +1,9 @@
+# /etc/systemd/system/heartbeat.service — installed on @@{hb_where}.
+# Sends one syslog line through the normal forwarding path so defcon can tell
+# a quiet host from a dead one (rule host-silence, DEFCON 2 after @@{hb_silence}).
+[Unit]
+Description=Log heartbeat for defcon's per-host silence check
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/logger -p local6.info -t heartbeat @@{hb_message}

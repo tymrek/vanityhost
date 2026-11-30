@@ -1,0 +1,8 @@
+[Unit]
+Description=dnscheck: compare zone serials on the HE secondaries with the hidden primary
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/dnscheck --syslog
+Nice=10

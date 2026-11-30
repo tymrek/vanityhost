@@ -1,0 +1,18 @@
+# This file describes the network interfaces available on your system
+# and how to activate them. For more information, see interfaces(5).
+
+source /etc/network/interfaces.d/*
+
+# The loopback network interface
+auto lo
+iface lo inet loopback
+
+# The primary network interface
+allow-hotplug @@{uplink_if}
+iface @@{uplink_if} inet static
+	address @@{host_ip}/@@{prefixlen}
+	gateway @@{gateway}
+	# dns-* options are implemented by the resolvconf package, if installed
+	dns-nameservers @@{resolvers}
+	dns-search @@{dns_search}
+@@{secondary_ifaces}

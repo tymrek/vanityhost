@@ -1,0 +1,13 @@
+#!/bin/sh
+# /usr/local/bin/defcon-heartbeat (logmon) — status file for the dead-man's switch on crash.
+# disk_pct is the host filesystem: Incus dir storage puts every container on @@{hostname}'s root fs.
+out=@@{defcon_out_dir}/heartbeat
+now=$(date +%s)
+state=$(systemctl is-active defcon 2>/dev/null)
+level=$(cat @@{defcon_state_dir}/level 2>/dev/null || echo '?')
+newest=$(find @@{remote_dir} -type f -name '*.log' -printf '%T@\n' 2>/dev/null | sort -n | tail -n 1 | cut -d. -f1)
+age=$(( now - ${newest:-0} ))
+disk=$(df --output=pcent / 2>/dev/null | tail -n 1 | tr -dc '0-9')
+remote=$(du -sm @@{remote_dir} 2>/dev/null | cut -f1)
+printf 'ts=%s\ndefcon=%s\nlevel=%s\nnewest_log_age=%s\ndisk_pct=%s\nremote_logs_mb=%s\n' \
+  "$now" "${state:-unknown}" "$level" "$age" "${disk:-0}" "${remote:-0}" > "$out.tmp" && mv "$out.tmp" "$out"

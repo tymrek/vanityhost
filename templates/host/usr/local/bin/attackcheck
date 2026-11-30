@@ -1,0 +1,32 @@
+#!/bin/bash
+# attackcheck: "am I under attack?" summary for the last N minutes (default 10)
+# usage: attackcheck  |  attackcheck 60
+[ "$(id -u)" -ne 0 ] && exec sudo "$0" "$@"
+M=${1:-@@{ac_minutes}}
+[[ "$M" =~ ^[0-9]+$ && "$M" -gt 0 ]] || { echo "usage: attackcheck [MINUTES]" >&2; exit 2; }
+IF=@@{uplink_if}
+SINCE=$(date -d "$M min ago" +%s)
+T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+echo "=== @@{domain} - last $M minutes - $(date '+%Y-%m-%d %H:%M %Z')"
+@@{ac_web}
+echo; echo "--- Telescope (probes to closed ports / unused IPs) ---"
+journalctl -k --since "$M min ago" -g TELESCOPE -o cat > "$T/tel" 2>/dev/null
+echo "probes logged: $(wc -l < "$T/tel")"
+echo "top sources:";      grep -o 'SRC=[0-9.]*' "$T/tel" | cut -d= -f2 | sort | uniq -c | sort -rn | head -5
+echo "top target ports:"; grep -o 'DPT=[0-9]*'  "$T/tel" | cut -d= -f2 | sort | uniq -c | sort -rn | head -5
+@@{ac_honey}
+echo; echo "--- Blocked forwards / honeypot outbound ---"
+echo "FWD-DROP:  $(journalctl -k --since "$M min ago" -g FWD-DROP  -o cat 2>/dev/null | wc -l)"
+echo "HONEY-OUT: $(journalctl -k --since "$M min ago" -g HONEY-OUT -o cat 2>/dev/null | wc -l)   (should be 0)"
+echo "DNS to ns blocked (non-HE port 53): $(journalctl -k --since "$M min ago" -g 'FWD-DROP.*DPT=53 ' -o cat 2>/dev/null | wc -l)   (logged at most 10/s)"
+echo; echo "--- SSH ---"
+s=$(journalctl -u ssh --since "$M min ago" -o cat 2>/dev/null | grep -cE 'Failed|Invalid')
+echo "failed/invalid logins: $s   (should be 0)"
+echo; echo "--- Disk ---"
+echo "@@{hostname} /: $(df --output=pcent / | tail -n 1 | tr -d ' ') used    logmon archive: $(incus exec --mode=non-interactive logmon -- du -sh /var/log/remote 2>/dev/null | cut -f1)"
+echo; echo "--- Bandwidth on $IF (@@{ac_sample}-second sample) ---"
+r1=$(cat /sys/class/net/$IF/statistics/rx_bytes); t1=$(cat /sys/class/net/$IF/statistics/tx_bytes)
+sleep @@{ac_sample}
+r2=$(cat /sys/class/net/$IF/statistics/rx_bytes); t2=$(cat /sys/class/net/$IF/statistics/tx_bytes)
+echo "in:  $(( (r2-r1)*8/@@{ac_sample}/1000 )) kbit/s"
+echo "out: $(( (t2-t1)*8/@@{ac_sample}/1000 )) kbit/s"

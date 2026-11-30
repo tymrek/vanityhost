@@ -1,0 +1,4 @@
+zone "@@{domain}" {
+    type primary;
+    file "@@{zone_file}";
+};

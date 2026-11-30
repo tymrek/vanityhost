@@ -1,0 +1,109 @@
+#!/bin/bash
+# dnscheck: is the world serving the current zone? Read-only.
+#   - serial on the hidden primary (ns) vs every published NS (the HE secondaries)
+#   - NOTIFYs and zone transfers in the last 24 h, transfer failures, named warnings
+#   - port-53 packets the firewall dropped in the last hour
+# usage: dnscheck              human report (clusterwatch "DNS" tab, ssh -t @@{hostname} dnscheck)
+#        dnscheck --syslog     one line per finding to syslog (local6, tag dnscheck) for defcon;
+#                              run by dnscheck.timer every @@{dns_minutes} min
+[ "$(id -u)" -ne 0 ] && exec sudo "$0" "$@"
+MODE=report
+case "${1:-}" in
+  "") ;;
+  --syslog) MODE=syslog ;;
+  *) echo "usage: dnscheck [--syslog]" >&2; exit 2 ;;
+esac
+command -v dig >/dev/null || { echo "dnscheck: dig missing (apt install bind9-dnsutils)" >&2; exit 2; }
+
+PRIMARY=@@{ns_ip}     # ns on the backnet (named listens only here)
+STALE_MIN=@@{dns_stale_min}             # a secondary behind for longer than this is a finding
+NOW=$(date +%s)
+R=$'\033[31m'; G=$'\033[32m'; Y=$'\033[33m'; Z=$'\033[0m'
+
+say()  { [ "$MODE" = report ] && printf '%s\n' "$*"; return 0; }
+emit() { # emit PRIORITY MESSAGE  (syslog mode only)
+  [ "$MODE" = syslog ] && logger -p "local6.$1" -t dnscheck -- "$2"; return 0; }
+ago()  { local s=$(( NOW - $1 )); if   (( s < 120 )); then echo "${s} s ago"
+         elif (( s < 7200 )); then echo "$(( s/60 )) min ago"
+         elif (( s < 172800 )); then echo "$(( s/3600 )) h $(( s%3600/60 )) min ago"
+         else echo "$(( s/86400 )) days ago"; fi; }
+serial_at() { dig +norec +short +time=3 +tries=2 @"$1" "$2" SOA 2>/dev/null | awk 'NF>=7 {print $3; exit}'; }
+nsj() { incus exec --mode=non-interactive ns -- journalctl -t named --no-pager "$@" 2>/dev/null; }
+
+ZONES=$(incus exec --mode=non-interactive ns -- cat /etc/bind/named.conf.local 2>/dev/null |
+        grep -oE 'zone[[:space:]]+"[^"]+"' | cut -d'"' -f2)
+[ -z "$ZONES" ] && { say "${R}cannot read zones from ns (container down?)${Z}"; emit err "PRIMARY-DOWN zone=? reason=cannot-read-named.conf.local"; exit 1; }
+
+say "=== DNS - $(echo $ZONES) - $(date '+%Y-%m-%d %H:%M %Z')"
+J24=$(nsj --since "24 hours ago" -o short-unix)
+
+behind_total=0
+for zone in $ZONES; do
+  say; say "--- Zone $zone: serials ---"
+  local_serial=$(serial_at "$PRIMARY" "$zone")
+  if [ -z "$local_serial" ]; then
+    say "primary (ns $PRIMARY): ${R}NO ANSWER${Z}  - named down? (secondaries keep serving until SOA expire)"
+    emit err "PRIMARY-DOWN zone=$zone primary=$PRIMARY"
+    behind_total=$((behind_total + 1))
+    continue
+  fi
+  # When did the primary start serving this serial? Journal first, zone file mtime as fallback.
+  since=$(nsj -o short-unix -g "zone $zone/IN: loaded serial $local_serial" | tail -n 1 | cut -d. -f1)
+  if ! [[ "$since" =~ ^[0-9]+$ ]]; then
+    zf=$(incus exec --mode=non-interactive ns -- named-checkconf -p 2>/dev/null |
+         awk -v z="\"$zone\"" '$1=="zone" && $2==z {f=1} f && $1=="file" {gsub(/[";]/,"",$2); print $2; exit}')
+    since=$(incus exec --mode=non-interactive ns -- stat -c %Y "${zf:-/nonexistent}" 2>/dev/null)
+  fi
+  [[ "$since" =~ ^[0-9]+$ ]] || since=$NOW
+  say "primary (ns):  $local_serial   serving since $(ago "$since")"
+  age_min=$(( (NOW - since) / 60 ))
+
+  for srv in $(dig +norec +short +time=3 +tries=2 @"$PRIMARY" "$zone" NS 2>/dev/null | sed 's/\.$//' | sort); do
+    s=$(serial_at "$srv" "$zone")
+    if [ -z "$s" ]; then
+      say "$(printf '%-14s' "$srv:") ${Y}no answer${Z}"
+      emit warning "UNREACHABLE zone=$zone server=$srv"
+    elif [ "$s" = "$local_serial" ]; then
+      say "$(printf '%-14s' "$srv:") $s   ${G}in sync${Z}"
+    elif (( age_min >= STALE_MIN )); then
+      say "$(printf '%-14s' "$srv:") $s   ${R}BEHIND for ${age_min} min${Z}"
+      emit warning "STALE zone=$zone server=$srv serial=$s primary=$local_serial behind_min=$age_min"
+      behind_total=$((behind_total + 1))
+    else
+      say "$(printf '%-14s' "$srv:") $s   ${Y}catching up (new serial ${age_min} min old)${Z}"
+    fi
+  done
+done
+say "secondaries behind for over $STALE_MIN min: $behind_total   (should be 0)"
+
+# ---- NOTIFY / transfers / warnings from named's own journal in ns
+# "failed: ... retrying over TCP" is the UDP attempt; only the final outcome counts.
+xfer_fail=$(grep -E 'transfer of .*(failed|aborted)|failed while receiving|notify .*failed' <<<"$J24" | grep -v 'retrying over TCP' | grep -c . )
+if [ "$MODE" = report ]; then
+  say; say "--- NOTIFY and transfers (24 h) ---"
+  n=$(grep -E 'sending notifies' <<<"$J24" | tail -n 1)
+  if [ -n "$n" ]; then say "last NOTIFY sent: $(ago "${n%%.*}")  ($(grep -oE 'serial [0-9]+' <<<"$n"))"
+  else say "last NOTIFY sent: none in 24 h (normal when the zone wasn't edited)"; fi
+  x=$(grep -E "transfer of '.*': (AXFR|IXFR) (started|ended)" <<<"$J24")
+  say "transfers to secondaries: $(grep -c started <<<"$x" | sed 's/^$/0/')"
+  last=$(grep started <<<"$x" | tail -n 1)
+  [ -n "$last" ] && say "last transfer: $(ago "${last%%.*}") to $(grep -oE '[0-9]+(\.[0-9]+){3}' <<<"$last" | head -n1) ($(grep -oE '(AXFR|IXFR)' <<<"$last" | head -n1))"
+  say "transfer/notify failures: $xfer_fail   (should be 0)"
+  denied=$(grep -cE 'transfer .*denied|denied.*(AXFR|IXFR)' <<<"$J24")
+  say "refused transfer attempts (not HE): $denied   (the firewall should make this 0)"
+  say; say "--- named warnings/errors (24 h) ---"
+  w=$(grep -iE 'error|fail|refused|denied|warning|expire|not loaded|bad ' <<<"$J24" | grep -vE 'sending notifies')
+  if [ -z "$w" ]; then say "none"
+  else say "$(grep -c . <<<"$w") lines, latest 5:"
+       tail -n 5 <<<"$w" | while read -r ts rest; do say "  $(date -d "@${ts%%.*}" '+%m-%d %H:%M') ${rest#*: }"; done; fi
+  say; say "--- Firewall: port 53 from anyone but the secondaries (1 h) ---"
+  d=$(journalctl -k --since "1 hour ago" -g 'FWD-DROP.*DPT=53 ' -o cat 2>/dev/null)
+  say "dropped packets logged: $(grep -c . <<<"$d")   (log limited to 10/s)"
+  [ -n "$d" ] && { say "top sources:"; grep -oE 'SRC=[0-9.]+' <<<"$d" | cut -d= -f2 | sort | uniq -c | sort -rn | head -3; }
+else
+  # syslog mode: transfer/notify failures seen in the last 15 min (one timer interval)
+  f15=$(nsj --since "15 min ago" -o cat | grep -E 'transfer of .*(failed|aborted)|failed while receiving|notify .*failed' | grep -v 'retrying over TCP' | head -n 3)
+  [ -n "$f15" ] && while read -r l; do emit warning "XFER-FAIL $l"; done <<<"$f15"
+  (( behind_total == 0 )) && emit info "ok zones=$(echo $ZONES | tr ' ' ,)"
+fi
+exit 0
