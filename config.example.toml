@@ -394,19 +394,34 @@ port    = 6379
 # unlisted keys keep OpenCanary's defaults.
 
 # ---------------------------------------------------------------------------
-# Operator viewer scripts                         (bin/attackcheck, weblog, scopelog, honeylog)
+# Operator viewer scripts         (bin/attackcheck, weblog, scopelog, honeylog; viewers/defconlog,
+#                                  dnscheck, dnscheck.service/.timer — fixes/2026-11-30-dnscheck)
 # ---------------------------------------------------------------------------
 [viewers]
 install = true
 # /etc/sudoers.d/viewers: [host].admin_user may run the viewers as root without a password
 # (crash's terminal aliases and clusterwatch run them over SSH). The scripts are
-# root-owned and accept only numeric arguments.
+# root-owned and accept only numeric arguments (weblog also -w: full path and user agent,
+# used by clusterwatch; dnscheck: none, or --syslog from its timer).
 passwordless_sudo = true
 default_lines = 10                  # weblog, scopelog, honeylog, defconlog: -n default
 attackcheck_default_minutes = 10
 attackcheck_web_tail_lines   = 200000   # access-log lines scanned per run
 attackcheck_honey_tail_lines = 50000    # opencanary.log lines scanned per run
 attackcheck_bandwidth_sample = 5        # seconds
+weblog_uri_width = 40                   # plain weblog trims to an 80-column terminal;
+weblog_ua_width  = 70                   # weblog -w never trims
+
+# dnscheck: primary serial vs every published NS, NOTIFY/transfer failures, named warnings,
+# port-53 drops. The timer runs `dnscheck --syslog`; findings go to syslog local6 with tag
+# `dnscheck`, which defcon (>= 0.4) turns into dns-secondary-stale (3), dns-xfer-fail (3),
+# dns-primary-down (2) and dns-secondary-unreachable (4). Zones are read from ns's
+# named.conf.local. Installed only when roles.ns.enabled.
+[viewers.dnscheck]
+enabled        = true
+stale_minutes  = 60                 # a secondary still behind this long after a new serial = finding
+timer_interval = "15min"            # OnUnitActiveSec
+timer_on_boot  = "5min"
 
 # ---------------------------------------------------------------------------
 # preflight.sh thresholds (new: not from the snapshot). Omitted keys use these values.
@@ -430,7 +445,9 @@ reachability_urls = [
 #  - Role names (irc, www, ns, logmon, znc, honey): log source names in srchost.json,
 #    defcon's expect_hosts, and the rsyslog honeypot quarantine rule.
 #  - Log prefixes TELESCOPE / FWD-DROP / HONEY-OUT, program tags caddy-access /
-#    opencanary / heartbeat, facilities local5 (BIND) / local6 (imfile, heartbeat):
+#    opencanary / heartbeat / dnscheck (and dnscheck's STALE / XFER-FAIL / PRIMARY-DOWN /
+#    UNREACHABLE message prefixes), facilities local5 (BIND) / local6 (imfile, heartbeat,
+#    dnscheck):
 #    defcon's compiled rules and logmon's honeypot quarantine rule match on these.
 #  - Security invariants: honeynet NAT off; honeypot egress only to logmon:514; bridge
 #    isolate table (same-bridge traffic allowed only to logmon:514); no `flush ruleset`;

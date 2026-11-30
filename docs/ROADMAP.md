@@ -35,8 +35,9 @@ Then `incus admin init --minimal` and add the admin user to `incus-admin`.
 - `templates/` holds every file from the snapshot with values replaced by Jinja-style
   placeholders (or `string.Template` to avoid a dependency — decide; stdlib preferred).
 - `lib/render.py config.toml OUTDIR` writes the whole file tree the phases will install.
-- **Golden test:** `render private.toml` and diff against
-  `~/cluster_docs/configs/2026-11-29/configs/`. Expected diff = only the "Derived" and
+- **Golden test:** `render private.toml` and diff against the newest snapshot,
+  `~/cluster_docs/configs/<latest>/configs/` (2026-11-30 or later: it has dnscheck and
+  its timer; take one with `clustersnap`). Expected diff = only the "Derived" and
   "Runtime state" items listed in STATUS.md. Every other difference is a bug in a
   template or a missing setting. This proves the config model before anything runs.
   The rendered output contains real values, so it goes to a git-ignored directory.
@@ -54,7 +55,7 @@ Idempotent, `set -euo pipefail`, shellcheck-clean, each safe to re-run.
 | 05-logmon | container, rsyslog receiver, `srchost.json`, quarantine ruleset, logrotate, perms | — |
 | 06-roles | www, ns, znc, honey containers; forwards; per-container forwarding, caps, heartbeat | — |
 | 07-defcon | build or fetch binary, explicit `defcon.toml`, unit with resource caps | — |
-| 08-viewers | weblog/scopelog/honeylog/attackcheck/defconlog, sudoers drop-in | — |
+| 08-viewers | weblog (-w)/scopelog/honeylog/attackcheck/defconlog/dnscheck, dnscheck timer, sudoers drop-in | — |
 | 09-selftest | runs `tests/` | — |
 
 `install.sh -c config.toml [--from NN] [--only NN]` runs them in order and records
@@ -72,6 +73,9 @@ The 2026-11-29 red-team set, automated:
 - F3 host silence: stop one heartbeat timer, expect a level-2 `host-silence` event.
 - F4 dead-man: stale heartbeat file → dead-man reports DOWN (dry-run).
 - DNS reflection: ANY queries from a non-secondary source are dropped at the firewall.
+- DNS health: `dnscheck` reports every secondary in sync after install; a fake
+  `logger -t dnscheck "STALE …"` line raises `dns-secondary-stale` (level 3) in defcon.
+  In the lab the "secondaries" are a second BIND container standing in for HE.
 - Log caps: journald and logrotate limits present in every container.
 
 **M1 acceptance:** fresh lab VM + `lab/lab.toml` → `install.sh` → all tests pass; second

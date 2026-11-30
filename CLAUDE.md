@@ -17,8 +17,13 @@ Real names, addresses and paths for the production cluster: git-ignored `private
     isolation), deadman, host-silence (heartbeats), log-management (caps, DNS flood),
     viewers, clusterwatch.
   - `CHEATSHEET.md` and the reference PDF (file name in `docs/private/`) — operations reference incl. gotchas.
-- Components already written (Rust): defcon (`~/Rust/defcon`), clusterwatch
-  (`~/Rust/clusterwatch`); Python: `logmon-digest`, `logmon-deadman`.
+- Components already written (Rust): defcon 0.4 (`~/Rust/defcon`; 0.4 adds the dnscheck
+  rules), clusterwatch 0.1.5 (`~/Rust/clusterwatch`: six tabs incl. DNS, line/text
+  selection to CLIPBOARD and X PRIMARY, no-wrap wide lines, red tabs cleared once viewed);
+  Python: `logmon-digest`, `logmon-deadman`; bash viewers incl. `dnscheck`
+  (`fixes/2026-11-30-*`). Every source tarball is kept in `~/cluster_docs`.
+- Snapshots: `clustersnap` on crash writes `~/cluster_docs/configs/<date>/`; use the newest
+  one as the golden-diff reference.
 
 ## Decisions so far
 
@@ -69,6 +74,10 @@ config.example.toml  preflight.sh  phases/  templates/  components/  tests/  doc
 ## Gotchas learned the hard way
 
 - zsh on the operator's machines: quote remote globs; long sequences go in bash scripts.
+- `eval "$(ssh-agent -s)"` starts a second, empty agent; programs started from that shell
+  lose the operator's keys. Use `ssh-add` with the existing agent.
+- named.conf changes need `rndc reconfig`; a restart before that serves the old config
+  (production sent NOTIFYs to the transfer server for 7 minutes on 2026-11-29).
 - Running binaries: upload as `.new` and `mv` over (else "text file busy").
 - Incus bridges NAT by default (breaks source-IP trust); same-bridge traffic skips the
   `inet` forward chain and Incus bridge ACLs — use a `bridge` family table.

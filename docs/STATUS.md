@@ -131,6 +131,13 @@ Last updated: 2026-11-30. Plan and rules: `CLAUDE.md`. Reference system: `~/clus
 | Fixed | role names; log prefixes `TELESCOPE`/`FWD-DROP`/`HONEY-OUT`; tags `caddy-access`/`opencanary`/`heartbeat`; facilities `local5`/`local6`; scopelog/honeylog port tables | defcon rules, srchost.json and the quarantine rule match these literals |
 | Invariants | honeynet NAT off; honey egress only to logmon:514; bridge `isolate` table; no `flush ruleset`; source-IP host naming | Turning any off reopens a 2026-11-29 finding |
 
+## Production changes since the 2026-11-29 snapshot (2026-11-30)
+
+Made on the live cluster, recorded in `~/cluster_docs/fixes/2026-11-30-*`; already
+reflected in `config.example.toml` (`[viewers.dnscheck]`, weblog widths, FIXED tags):
+dnscheck viewer + 15-min timer on the host, defcon 0.4 (dnscheck rules), `weblog -w`,
+clusterwatch 0.1.5, `clustersnap`. Take a new snapshot before the M1a golden diff.
+
 ## Next
 
 The full plan (milestones M0–M3, release track, operator decisions R1–R6) is in
