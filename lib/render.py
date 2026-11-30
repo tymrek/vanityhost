@@ -481,6 +481,9 @@ def manifest(cfg, ctx, roles):
     add(h, f"/etc/wireguard/{ctx['wg_if']}.conf", "host/etc/wireguard/wg.conf", "0600")
     add(h, "/etc/nftables.conf", "host/etc/nftables.conf", "0755")
     add(h, "/etc/nftables-isolate.nft", "host/etc/nftables-isolate.nft")
+    add(h, "/etc/modules-load.d/vanityhost.conf", "host/etc/modules-load.d/vanityhost.conf")
+    add(h, "/etc/systemd/system/nftables.service.d/vanityhost.conf",
+        "host/etc/systemd/system/nftables.service.d/vanityhost.conf")
     if g("host.admin_shell", ""):
         add(h, "/usr/local/bin/ctinit", "host/usr/local/bin/ctinit", "0755")
     if g("viewers.install", True):

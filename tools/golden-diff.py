@@ -44,6 +44,9 @@ ACCEPTED = [
 # Paths are <target>/<install path>.
 RENDER_ONLY = {
     "host/etc/apt/apt.conf.d/20auto-upgrades": "new in 01-base: unattended-upgrades (ROADMAP 1b)",
+    "host/etc/modules-load.d/vanityhost.conf": "new in 02-firewall: bridge conntrack for the isolate table",
+    "host/etc/systemd/system/nftables.service.d/vanityhost.conf":
+        "new in 02-firewall: no `flush ruleset` when nftables.service stops",
 }
 
 

@@ -237,8 +237,37 @@ VM on crash, which stays on 23.10 for now.
    - golden-diff lists rendered-only files (`RENDER_ONLY`: `20auto-upgrades`) as accepted.
    - Re-tested with the hostname step: first run from `clean` 9 changed, hostname `irc`,
      /etc/hosts line replaced; snapshot `01-base` retaken; second run idempotent.
-3. Plan step 4 onward: phases, firewall and WireGuard next.
-4. After P1: **P2, customer console** (added to `docs/ROADMAP.md` 2026-11-30). A restricted
+3. **Phase 02-firewall: done in the lab (2026-11-30).**
+   - `apply`: one `nft -f` transaction replaces only `inet edge`, `ip edge_nat` and
+     `bridge isolate` (isolate file inlined); never `flush ruleset`. First saves the
+     whole ruleset (`ruleset.before.nft`) and the three tables as they were
+     (`rollback.nft`, checked with `nft -c`), then arms `systemd-run --on-active=120s`
+     (`[firewall].confirm_timeout_s`) running `rollback.sh` from PID 1, independent of
+     the SSH session. Nothing goes to /etc before confirm. Loads `nf_conntrack_bridge`
+     and `nft_meta_bridge` (`/etc/modules-load.d/vanityhost.conf`).
+   - `confirm`: only from a NEW SSH session (sshd process started after the apply,
+     compared in uptime so clock steps can't fool it; not the applying sshd pid; another
+     audit session). Cancels the timer, checks the live tables are still the applied
+     ones, writes /etc/nftables-isolate.nft, /etc/nftables.conf and a
+     `nftables.service` drop-in with an empty `ExecStop` (Debian's unit flushes the
+     whole ruleset on stop), enables and starts `nftables.service`, records the phase.
+   - Re-run: when the live tables and the rendered rules equal the confirmed ones,
+     nothing is loaded.
+   - `lab/test-02-firewall.sh`, each case from snapshot `01-base`:
+     1. apply; confirm in the same SSH connection refused; confirmed from a second
+        login; three tables live, timer gone, nftables.service enabled + active with no
+        ExecStop, /etc/nftables.conf loads and has no `flush ruleset`; new SSH from
+        crash accepted, 80/tcp dropped; still live 135 s later.
+     2. apply + confirm, then `lab/idempotency-check.sh 02-firewall`: 0 changed, no file
+        newer, ssh/timesyncd/rsyslog/nftables not restarted.
+     3. lockout (break-glass off, so no rule for .217), never confirmed: 16 new SSH
+        attempts failed, access returned on its own at +130 s (timeout 120 s; probes
+        every ~8 s); tables back to none, `rolled-back.env`, the rollback logged
+        (auth.warning, tag `vanityhost-firewall`), nothing in /etc, phase not recorded.
+   - Lab fixes on the way: phases call Python with `-B` (root left `__pycache__` in the
+     admin's checkout); `push` removes the old checkout with sudo.
+4. Plan step 4 onward: 03-wireguard next (same auto-revert pattern).
+5. After P1: **P2, customer console** (added to `docs/ROADMAP.md` 2026-11-30). A restricted
    viewer user (`restrict,command="vh-view"`; the dispatcher allows only
    `weblog -w -n N`, `attackcheck N`, `dnscheck`, `status`, with validated arguments;
    sudoers limited to those scripts), WireGuard viewer peers firewalled to host SSH only,

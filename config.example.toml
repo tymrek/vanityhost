@@ -226,6 +226,8 @@ telescope_log_per_sec   = 20        # TELESCOPE: unsolicited packets on the upli
 fwd_drop_log_per_sec    = 10        # FWD-DROP: inet edge forward
 isolate_log_per_sec     = 5         # FWD-DROP: bridge isolate (same-bridge lateral)
 honey_out_log_per_sec   = 5         # HONEY-OUT: honeypot egress attempts
+confirm_timeout_s       = 120       # 02-firewall: new rules roll back unless confirmed from a
+                                    # NEW SSH session within this many seconds
 
 # ---------------------------------------------------------------------------
 # Central logging                                  (50-forward.conf, 10-receive.conf, remote)

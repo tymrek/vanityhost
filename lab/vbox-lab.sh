@@ -457,9 +457,13 @@ vm_push() {
   for p in preflight.sh lib phases templates lab/lab.toml; do
     [[ -e $ROOT/$p ]] && paths+=("$p")
   done
+  # Root may have left files in the old copy (phases run there under sudo): remove it as root.
+  [[ -s $BUILD/credentials ]] || die "no $BUILD/credentials"
+  vm_ssh 'sudo -S -p "" rm -rf ~/vanityhost ~/vanityhost.new' < "$BUILD/credentials"
+  # The VM's clock lags after a snapshot restore until timesyncd catches up: no mtime noise.
   tar -C "$ROOT" --exclude=__pycache__ -cf - "${paths[@]}" |
-    vm_ssh 'rm -rf ~/vanityhost.new && mkdir ~/vanityhost.new && tar xf - -C ~/vanityhost.new &&
-            rm -rf ~/vanityhost && mv ~/vanityhost.new ~/vanityhost'
+    vm_ssh 'mkdir ~/vanityhost.new && tar xf - --warning=no-timestamp -C ~/vanityhost.new &&
+            mv ~/vanityhost.new ~/vanityhost'
   say "pushed ${paths[*]} to $ADMIN@$IP:~/vanityhost"
 }
 

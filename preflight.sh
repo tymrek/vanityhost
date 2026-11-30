@@ -96,7 +96,7 @@ if [[ ! -r $CONFIG ]]; then
   row FAIL config "cannot read $CONFIG (copy config.example.toml and edit it)"
   exit 2
 fi
-if ! ENV_OUT=$(python3 -I "$HERE/lib/config.py" env "$CONFIG" 2>&1); then
+if ! ENV_OUT=$(python3 -I -B "$HERE/lib/config.py" env "$CONFIG" 2>&1); then
   row FAIL config "$ENV_OUT"
   exit 2
 fi
@@ -109,7 +109,7 @@ row PASS config "$CONFIG parsed"
 section "config"
 while IFS=$'\t' read -r level name detail; do
   [[ -n $level ]] && row "$level" "${name#config.}" "$detail"
-done < <(python3 -I "$HERE/lib/config.py" check "$CONFIG")
+done < <(python3 -I -B "$HERE/lib/config.py" check "$CONFIG")
 
 # ---------------------------------------------------------------------------
 # 2. operating system

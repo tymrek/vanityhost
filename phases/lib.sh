@@ -42,12 +42,12 @@ phase_init() {
   [[ $(id -u) -eq 0 ]] || { echo "$PHASE: run as root" >&2; exit 2; }
   [[ -r $CONFIG ]] || { echo "$PHASE: $CONFIG not readable" >&2; exit 2; }
   local env
-  env=$(python3 -I "$ROOT/lib/config.py" env "$CONFIG") || exit 2
+  env=$(python3 -I -B "$ROOT/lib/config.py" env "$CONFIG") || exit 2
   eval "$env"
   WORK=$(mktemp -d)
   trap 'rm -rf "$WORK"' EXIT
   RENDER=$WORK/render
-  python3 -I "$ROOT/lib/render.py" "$CONFIG" "$RENDER" >/dev/null || fail "lib/render.py failed"
+  python3 -I -B "$ROOT/lib/render.py" "$CONFIG" "$RENDER" >/dev/null || fail "lib/render.py failed"
   say "config $CONFIG, host $VH_HOST_HOSTNAME${ACTION:+, action $ACTION}"
 }
 
