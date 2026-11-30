@@ -120,6 +120,7 @@ Last updated: 2026-11-30. Plan and rules: `CLAUDE.md`. Reference system: `~/clus
 | 16 | Real-values file | Renamed to `private.toml` so the blocklisted name never appears in tracked files. |
 | 17 | Commit identity | Keep the current git author/committer identity; check-private doesn't scan identity fields. |
 | 18 | Publishing | `main` fast-forwarded to `v0.1` and pushed (no force). Backup branch gone; reflogs expired and gc'd, so only the squashed root and later commits remain locally. |
+| 19 | Template engine (R1) | Python stdlib `string.Template`: `${name}` substitution only; anything conditional (roles off, optional blocks) lives in `lib/render.py`. No packages beyond python3 on the host. Decided 2026-11-30. |
 
 ## Not settings (by design)
 
@@ -140,7 +141,11 @@ clusterwatch 0.1.5, `clustersnap`. Take a new snapshot before the M1a golden dif
 
 ## Next
 
-The full plan (milestones M0–M3, release track, operator decisions R1–R6) is in
+M1a is unblocked (R1 decided): `templates/` + `lib/render.py` with stdlib
+`string.Template`, golden diff against `~/cluster_docs/configs/2026-11-30/configs/`.
+Then the pilot customer milestone P1 (docs/ROADMAP.md) after M1.
+
+The full plan (milestones M0–M3, release track, operator decisions R1–R9) is in
 `docs/ROADMAP.md`. Note M0: the lab needs Incus, which needs the workstation on 24.04.
 
 1. Plan step 3: lab VM on crash (`images:debian/13`), with the fake /29 bridge carrying
@@ -157,9 +162,11 @@ roadmap's suggested default; none is decided yet.
 
 | # | Question | Suggested default | Blocks |
 |---|----------|-------------------|--------|
-| R1 | Template engine: stdlib `string.Template` or Jinja2 | stdlib (no dependency on the host) | M1a templates + renderer |
 | R2 | defcon/clusterwatch: move into this repo or submodules | move into `components/` | M1 phase 07-defcon, release track |
 | R3 | License | Apache-2.0 OR MIT | release track (before going public) |
 | R4 | CMS admin access path for WireGuard clients: split-horizon DNS in ns, or hosts entries | split-horizon view in BIND for 10.20.0.0/24 | M3 |
 | R5 | Default passive FTP range size | 50 ports | M2e ftp role |
 | R6 | Do customer sites get their own Incus project (separate quotas/limits) | not in v0.2; revisit with M3 | M2c / M3 |
+| R7 | Pilot site: static + form handler, or WordPress | decide with the customer | P1 |
+| R8 | Off-box backup tool/target for customer installs | restic to object storage | P1 |
+| R9 | Pilot server: address block or single IP | check before ordering | P1 (single IP pulls M2b in) |

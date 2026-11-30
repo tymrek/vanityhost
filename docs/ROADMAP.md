@@ -84,6 +84,34 @@ restarts).
 
 ---
 
+## P1 — first customer (pilot), between M1 and M2
+
+A paying customer has agreed to be the first real install, on their own rented server,
+managed by the operator. They know it's experimental. Builds on M1; nothing here starts
+before the lab passes.
+
+| Item | What | Why |
+|---|---|---|
+| Distinct ranges | Every install picks its own backnet/honeynet/WireGuard ranges (e.g. 10.11.10.0/24, 10.11.20.0/24, 10.21.0.0/24); `config.py` refuses overlap with `[admin].routed_networks` (the operator's own ranges) | The customer's networks are routed to the operator's; the defaults copy production's |
+| Admin uplink | `[admin.uplink]`: the cluster's admins arrive over a WireGuard link to the operator's hub (`wg2` on the operator's host). One-way trust: the operator's admin peers may reach the customer; nothing from the customer side reaches the operator's cluster. No NAT across the link | Same tunnel on the operator's phone reaches both clusters; source-IP trust keeps working |
+| Break-glass | SSH from the operator's home IP, as on production | Hub down must not mean locked out |
+| Optional roles | ZNC off; honeypot optional (needs its own address) | Customer doesn't need them |
+| Per-customer config | `customers/<name>.toml` (git-ignored); check-private reads every file there for blocked values | Real values of several clusters, none tracked |
+| Alerts | Their defcon pages a separate Discord channel and ntfy topic | Every alert says which cluster |
+| Operator tools | `clusterwatch --cluster <name>`, `clustersnap <name>` | Today both assume one cluster |
+| Backups | Off-box backups of site content and form data before go-live | Snapshots on the same disk aren't backups |
+| Site | Static site with Git edits + a small form-to-email handler (Rust, own container, mail via the customer's SMTP account), **or** WordPress (pulls M3 forward). Operator decides with the customer | Order form must keep working |
+| Cutover | Build and test under a test hostname; DNS moves only when it works; old host kept 2 weeks as rollback | Pilot can't cost the customer their site |
+
+If the rented server comes with one address instead of a block, single-IP mode (M2b)
+moves into P1.
+
+**P1 acceptance:** the customer's server comes out of `install.sh` with their config; the
+operator administers it over the uplink; a test event pages their channel; the site
+serves from the new server after DNS cutover; the old host is still there for rollback.
+
+---
+
 ## M2 — v0.2: shared IPs, more sites, database, upload
 
 ### 2a. Forwards keyed by (ip, proto, port), not by role IP
@@ -209,9 +237,12 @@ works over WireGuard, login brute fires.
 
 | # | Question | Suggested default |
 |---|---|---|
-| R1 | Template engine: stdlib `string.Template` or Jinja2 | stdlib (no dependency on the host) |
+| R1 | Template engine: stdlib `string.Template` or Jinja2 | **decided 2026-11-30: stdlib** |
 | R2 | defcon/clusterwatch: move into this repo or submodules | move into `components/` |
 | R3 | License | Apache-2.0 OR MIT |
 | R4 | CMS admin access path for WireGuard clients: split-horizon DNS in ns, or hosts entries | split-horizon view in BIND for 10.20.0.0/24 |
 | R5 | Default passive FTP range size | 50 ports |
 | R6 | Do customer sites get their own Incus project (separate quotas/limits) | not in v0.2; revisit with M3 |
+| R7 | Pilot site: static + form handler, or WordPress | open, decide with the customer |
+| R8 | Off-box backup tool and target for customer installs | open (restic to object storage is a common choice) |
+| R9 | Pilot server: address block or single IP | open, check before ordering |
