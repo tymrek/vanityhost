@@ -5,7 +5,7 @@
 #
 # Runs (as root, in the VM, via lab/vbox-lab.sh run):
 #   before: a marker file, the InvocationID and start timestamps of ssh, systemd-timesyncd,
-#           rsyslog and nftables
+#           rsyslog, nftables and wg-quick@wg0
 #   then:   phases/PHASE.sh -c lab/lab.toml ARGS...
 #   after:  every file under /etc, /var/lib/vanityhost and /usr/local newer than the
 #           marker; the same unit data; ssh's journal since the marker
@@ -22,7 +22,7 @@ P=$1; shift
 LAB=("$HERE/vbox-lab.sh")
 
 units() {
-  "${LAB[@]}" run bash -c 'for u in ssh systemd-timesyncd rsyslog nftables; do
+  "${LAB[@]}" run bash -c 'for u in ssh systemd-timesyncd rsyslog nftables wg-quick@wg0; do
     printf "%s %s %s\n" "$u" "$(systemctl show -p InvocationID --value "$u")" \
       "$(systemctl show -p ExecMainStartTimestampMonotonic --value "$u")"; done'
 }

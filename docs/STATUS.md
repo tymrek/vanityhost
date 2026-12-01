@@ -266,8 +266,36 @@ VM on crash, which stays on 23.10 for now.
         (auth.warning, tag `vanityhost-firewall`), nothing in /etc, phase not recorded.
    - Lab fixes on the way: phases call Python with `-B` (root left `__pycache__` in the
      admin's checkout); `push` removes the old checkout with sudo.
-4. Plan step 4 onward: 03-wireguard next (same auto-revert pattern).
-5. After P1: **P2, customer console** (added to `docs/ROADMAP.md` 2026-11-30). A restricted
+4. **Phase 03-wireguard: done in the lab (2026-12-01), uncommitted.** Snapshot `02-firewall`
+   taken first (firewall confirmed).
+   - The apply/confirm/rollback machinery moved from 02 into `phases/revert.sh` (shared);
+     all three 02 cases re-run and pass after the move.
+   - `apply`: creates `[wireguard].private_key_file` if absent (wg genkey, 0600; never
+     replaced, never printed; the public key is printed), records how the interface was
+     (unit / by hand / absent), arms the PID-1 rollback, brings `wg0` up from a pending
+     copy (`wg-quick up <path>`); nothing in /etc yet. Idempotent when config, /etc, live
+     interface (address, port, public key, peers) and unit match the confirmed state.
+   - `confirm` (new SSH session): /etc/wireguard/wg0.conf (0600, no PrivateKey), a
+     `wg-quick@wg0` drop-in with an empty ExecReload (Debian's reload is
+     `wg syncconf %i <(wg-quick strip %i)`, which drops the PostUp key), then
+     `enable --now wg-quick@wg0` (a sub-second bounce).
+   - `lab/test-03-wireguard.sh`, each case from snapshot `02-firewall`:
+     1. same-connection confirm refused; confirmed from a second login; wg0
+        10.120.0.1/24, port 51820, 2 peers, interface key = host.key; wg0.conf and
+        host.key 0600 root; unit enabled + active, `systemctl reload` refused; firewall
+        tables untouched; still up 135 s later.
+     2. second run: 0 changed, nothing newer, no unit restarted (wg-quick@wg0 included).
+     3. a changed tunnel (.9, port 51821) left unconfirmed went back to the confirmed one
+        on its own: 121 s by the VM's journal, +121 s seen from crash; /etc untouched;
+        logged under tag `vanityhost-wireguard`. One earlier run saw it from crash only at
+        +181 s while the VM journal said ~127 s, with kernel clocksource "long readout"
+        warnings: likely a VM stall. The test now asserts the VM journal and prints
+        every poll.
+   - Not testable yet: a real handshake. The VM has no secondary public addresses (no
+     phase writes the rendered /etc/network/interfaces yet), so the endpoint .222 isn't
+     on its NIC, and crash has no lab tunnel (needs approval: a WireGuard change on crash).
+5. Plan step 4 onward: 04-incus next.
+6. After P1: **P2, customer console** (added to `docs/ROADMAP.md` 2026-11-30). A restricted
    viewer user (`restrict,command="vh-view"`; the dispatcher allows only
    `weblog -w -n N`, `attackcheck N`, `dnscheck`, `status`, with validated arguments;
    sudoers limited to those scripts), WireGuard viewer peers firewalled to host SSH only,

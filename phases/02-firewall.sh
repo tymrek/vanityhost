@@ -34,11 +34,13 @@ PHASE=02-firewall
 . "$(dirname -- "${BASH_SOURCE[0]}")/lib.sh"
 # shellcheck source=lib/session.sh
 . "$ROOT/lib/session.sh"
+# shellcheck source=phases/revert.sh
+. "$PHASES_DIR/revert.sh"
 phase_init "$@"
 
 FW=$STATE_DIR/firewall
-TIMER=vanityhost-fw-rollback
 TIMEOUT=${VH_FIREWALL_CONFIRM_TIMEOUT_S:-120}
+REV_DIR=$FW REV_TIMER=vanityhost-fw-rollback REV_TIMEOUT=$TIMEOUT REV_DONE_MSG="previous tables restored"
 TABLES=("inet edge" "ip edge_nat" "bridge isolate")
 ISO_INCLUDE='include "/etc/nftables-isolate.nft"'
 
@@ -49,14 +51,6 @@ list_tables() { # the three tables as nft prints them (stateless), or "absent"
     echo "# table $fam $name"
     nft -s list table "$fam" "$name" 2>/dev/null || echo "# absent"
   done
-}
-
-timer_state() { systemctl is-active "$TIMER.timer" 2>/dev/null || true; }
-uptime_s() { awk '{print int($1)}' /proc/uptime; }
-proc_start_s() { # PID -> its start, in seconds since boot (field 22 of /proc/PID/stat)
-  local rest
-  rest=$(sed 's/^.*) //' "/proc/$1/stat") || return 1
-  awk -v hz="$(getconf CLK_TCK)" '{print int($20 / hz)}' <<<"$rest"
 }
 
 build_pending() { # -> $WORK/pending.nft
@@ -120,8 +114,7 @@ session_warning() { # will the applying session's address still get in after thi
 }
 
 do_apply() {
-  [[ $(timer_state) != active ]] ||
-    fail "an unconfirmed apply is pending ($FW/pending.env): confirm it from a new SSH session, or wait for the rollback"
+  revert_busy
   modules
   build_pending
   local want
@@ -147,39 +140,11 @@ do_apply() {
   changed "saved $FW/ruleset.before.nft (whole ruleset) and $FW/rollback.nft (the three tables)"
   nft -c -f "$FW/rollback.nft" || fail "the rollback file would not load: refusing to apply"
 
-  cat > "$FW/rollback.sh" <<EOF
-#!/bin/sh
-# Written by phases/02-firewall.sh apply. Run by $TIMER.timer from PID 1 if no confirm
-# came within ${TIMEOUT}s. Restores the three vanityhost tables as they were; nothing else.
-D=$FW
-if nft -f "\$D/rollback.nft"; then
-  mv -f "\$D/pending.env" "\$D/rolled-back.env" 2>/dev/null
-  rm -f "\$D/pending.nft" "\$D/pending.list"
-  logger -p auth.warning -t vanityhost-firewall "02-firewall not confirmed within ${TIMEOUT}s: previous tables restored"
-else
-  logger -p auth.crit -t vanityhost-firewall "02-firewall rollback FAILED: nft -f \$D/rollback.nft"
-  exit 1
-fi
-EOF
-  chmod 0700 "$FW/rollback.sh"
-
-  vh_session
-  local now sid
-  now=$(uptime_s)
-  sid=$(cat /proc/self/sessionid 2>/dev/null || echo unknown)
-  systemctl stop "$TIMER.timer" "$TIMER.service" >/dev/null 2>&1 || true
-  systemctl reset-failed "$TIMER.timer" "$TIMER.service" >/dev/null 2>&1 || true
-  systemd-run --quiet --collect --unit="$TIMER" --on-active="${TIMEOUT}s" \
-    --timer-property=AccuracySec=1s /bin/sh "$FW/rollback.sh" || fail "systemd-run: could not arm the rollback timer"
-  [[ $(timer_state) == active ]] || fail "rollback timer not active: nothing loaded"
-  changed "rollback armed: $TIMER.timer fires in ${TIMEOUT}s (PID 1, independent of this session)"
-
+  # shellcheck disable=SC2016  # $D is expanded by rollback.sh, not here
+  revert_arm '  nft -f "$D/rollback.nft"' "$want"
   cp "$WORK/pending.nft" "$FW/pending.nft"
-  printf 'APPLIED_UPTIME=%s\nAPPLIED_DATE=%s\nAPPLY_SID=%s\nAPPLY_SSHD_PID=%s\nAPPLY_SHA256=%s\n' \
-    "$now" "$(date +%s)" "$sid" "${VH_SESSION_SSHD_PID:-}" "$want" > "$FW/pending.env"
   if ! nft -f "$FW/pending.nft"; then
-    systemctl stop "$TIMER.timer" >/dev/null 2>&1 || true
-    rm -f "$FW/pending.env" "$FW/pending.nft"
+    revert_disarm
     fail "nft -f failed: the transaction was not applied, rollback cancelled"
   fi
   list_tables > "$FW/pending.list"
@@ -190,39 +155,13 @@ EOF
 }
 
 do_confirm() {
-  if [[ ! -f $FW/pending.env ]]; then
-    [[ -f $FW/rolled-back.env ]] && fail "nothing to confirm: the last apply was rolled back (run apply again)"
-    fail "nothing to confirm: no pending apply"
-  fi
-  local APPLIED_UPTIME APPLY_SID APPLY_SSHD_PID APPLY_SHA256
-  # shellcheck disable=SC1091
-  . "$FW/pending.env"
-  vh_session
-  [[ $VH_SESSION_KIND == ssh && -n $VH_SESSION_SSHD_PID ]] ||
-    fail "confirm must run in a NEW SSH session (this one: $VH_SESSION_KIND, via $VH_SESSION_METHOD)"
-  local sid started
-  sid=$(cat /proc/self/sessionid 2>/dev/null || echo unknown)
-  [[ $VH_SESSION_SSHD_PID != "$APPLY_SSHD_PID" ]] ||
-    fail "this is the SSH connection that applied: open a new one and confirm there"
-  [[ $sid != "$APPLY_SID" ]] ||
-    fail "this is the login session that applied: log in again (a new SSH connection) and confirm there"
-  started=$(proc_start_s "$VH_SESSION_SSHD_PID") || fail "can't read the start time of sshd pid $VH_SESSION_SSHD_PID"
-  [[ $started -ge $APPLIED_UPTIME ]] ||
-    fail "this SSH session started $(( APPLIED_UPTIME - started ))s before the apply: it proves nothing about new connections; open a new one"
-  say "session: new SSH connection from ${VH_SESSION_SOURCE:-?} (sshd pid $VH_SESSION_SSHD_PID, started $(( started - APPLIED_UPTIME ))s after the apply)"
-
-  case $(systemctl is-active "$TIMER.service" 2>/dev/null || true) in
-    active|activating) fail "the rollback is running right now: run apply again" ;;
-  esac
-  systemctl stop "$TIMER.timer" >/dev/null 2>&1 || true
-  [[ $(timer_state) != active ]] || fail "could not stop $TIMER.timer"
-  [[ -f $FW/pending.env ]] || fail "rolled back meanwhile: run apply again"
+  revert_require_new_session
+  revert_cancel
   [[ "$(list_tables)" == "$(cat "$FW/pending.list")" ]] ||
     fail "live tables differ from the applied ones (changed meanwhile): run apply again"
-  changed "rollback timer cancelled"
 
   build_pending
-  [[ $(sha256sum < "$WORK/pending.nft" | cut -d' ' -f1) == "$APPLY_SHA256" ]] ||
+  [[ $(sha256sum < "$WORK/pending.nft" | cut -d' ' -f1) == "$REV_APPLY_SHA256" ]] ||
     fail "the rendered rules changed since the apply: run apply again"
   persist
   list_tables > "$FW/confirmed.list"   # as loaded from /etc/nftables.conf by the unit
@@ -230,27 +169,24 @@ do_confirm() {
     fail "tables loaded from /etc/nftables.conf differ from the applied ones"
   mv -f "$FW/pending.nft" "$FW/confirmed.nft"
   rm -f "$FW/pending.list"
-  echo "$APPLY_SHA256" > "$FW/confirmed.sha256"
-  rm -f "$FW/pending.env" "$FW/rolled-back.env"
-  changed "confirmed ($APPLY_SHA256)"
+  echo "$REV_APPLY_SHA256" > "$FW/confirmed.sha256"
+  revert_finish
+  changed "confirmed ($REV_APPLY_SHA256)"
   phase_done
 }
 
 do_status() {
-  if [[ -f $FW/pending.env ]]; then
-    say "PENDING since $(date -d "@$(sed -n 's/^APPLIED_DATE=//p' "$FW/pending.env")" '+%F %T %Z')"
-    systemctl list-timers --all --no-pager "$TIMER.timer" | sed "s/^/$PHASE  /"
-  elif [[ -f $FW/confirmed.sha256 ]]; then
+  revert_status
+  if [[ -f $FW/confirmed.sha256 ]]; then
     say "confirmed: $(cat "$FW/confirmed.sha256")"
     if [[ "$(list_tables)" == "$(cat "$FW/confirmed.list")" ]]; then
       say "live tables = confirmed"
     else
       say "live tables DIFFER from the confirmed ones (run apply)"
     fi
-  else
+  elif [[ ! -f $FW/pending.env ]]; then
     say "never confirmed"
   fi
-  [[ -f $FW/rolled-back.env ]] && say "last apply was rolled back (applied $(date -d "@$(sed -n 's/^APPLIED_DATE=//p' "$FW/rolled-back.env")" '+%F %T %Z'))"
   return 0
 }
 

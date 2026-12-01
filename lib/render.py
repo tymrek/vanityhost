@@ -479,6 +479,8 @@ def manifest(cfg, ctx, roles):
     add(h, "/etc/network/interfaces", "host/etc/network/interfaces")
     add(h, "/etc/apt/apt.conf.d/20auto-upgrades", "host/etc/apt/apt.conf.d/20auto-upgrades")
     add(h, f"/etc/wireguard/{ctx['wg_if']}.conf", "host/etc/wireguard/wg.conf", "0600")
+    add(h, f"/etc/systemd/system/wg-quick@{ctx['wg_if']}.service.d/vanityhost.conf",
+        "host/etc/systemd/system/wg-quick.service.d/vanityhost.conf")
     add(h, "/etc/nftables.conf", "host/etc/nftables.conf", "0755")
     add(h, "/etc/nftables-isolate.nft", "host/etc/nftables-isolate.nft")
     add(h, "/etc/modules-load.d/vanityhost.conf", "host/etc/modules-load.d/vanityhost.conf")

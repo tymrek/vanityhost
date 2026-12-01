@@ -47,6 +47,8 @@ RENDER_ONLY = {
     "host/etc/modules-load.d/vanityhost.conf": "new in 02-firewall: bridge conntrack for the isolate table",
     "host/etc/systemd/system/nftables.service.d/vanityhost.conf":
         "new in 02-firewall: no `flush ruleset` when nftables.service stops",
+    "host/etc/systemd/system/wg-quick@wg0.service.d/vanityhost.conf":
+        "new in 03-wireguard: no reload (wg syncconf + wg-quick strip drops the PostUp key)",
 }
 
 
