@@ -36,6 +36,15 @@ ACCEPTED = [
      ["  # Hurricane Electric's transfer server (from the BIND logs)"],
      ["  # DNS secondaries: [dns] transfer_from + notify_to (Hurricane Electric by default)"],
      "comment reworded: the set holds the NOTIFY target too (decision 3)"),
+] + [
+    (rel,
+     ['input(type="imtcp" address="10.10.10.224" port="514" ruleset="remote")'],
+     ["# No address=: bound on every address in the container (eth0 and lo only), so the listener",
+      "# can't be lost to a boot race with eth0 (rsyslog.service.d/vanityhost.conf orders it too).",
+      'input(type="imtcp" port="514" ruleset="remote")'],
+     "listener without address= (2026-12-01); production fix set "
+     "~/cluster_docs/fixes/2026-12-01-logmon-listener makes it identical")
+    for rel in ("logmon/10-receive.conf", "logmon/logging/10-receive.conf")  # the snapshot has both
 ]
 
 

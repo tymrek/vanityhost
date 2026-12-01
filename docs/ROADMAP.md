@@ -57,8 +57,8 @@ Idempotent, `set -euo pipefail`, shellcheck-clean, each safe to re-run.
 | 04-wireguard | wg0, PostUp key load, peers | same auto-revert pattern; confirm only over the tunnel (session source inside the WireGuard net); never `syncconf` with `wg-quick strip` |
 | 05-incus | incus-base (no QEMU), storage pool, backnet, honeynet (`ipv4.nat=false`), default profile, snapshot schedule | refuses an existing pool with another driver, a bridge address held by another interface, a different root subuid range |
 | 06-logmon | container, rsyslog receiver, `srchost.json`, quarantine ruleset, logrotate, perms, rsyslog after network-online | `rsyslogd -N1` before any restart; previous files restored on failure |
-| 07-roles | www, ns, znc, honey containers; forwards; per-container forwarding, caps, heartbeat | — |
-| 08-defcon | build or fetch binary, explicit `defcon.toml`, unit with resource caps | — |
+| 07-roles | www, ns, znc, honey containers; forwards; per-container forwarding, caps, heartbeat. www: Debian's caddy (unpinned within trixie-security; `caddy version` must start with 2.6.). honey: opencanary 0.9.10 in a Python 3.13 venv with production's freeze as constraints, freeze verified after install. **Planned: `honey.mode` = `public` (today's honeypot) / `internal` (canary only; pilot) / `both` (production).** Internal canary: a backnet container (example .230), OpenCanary with fake SSH, SMB, MySQL and an HTTP admin page; `bridge isolate`: any backnet or WireGuard source may reach it, it may reach only logmon:514. Lab test: a probe from www is logged with www's real source address; a probe of a non-existent backnet address gives FWD-DROP; the canary reaches nothing but logmon. After the lab passes: a production fix set in `~/cluster_docs/fixes/`, not applied | validators before any reload (rsyslogd -N1, named-checkconf/-checkzone, caddy validate); previous files restored on failure |
+| 08-defcon | build or fetch binary, explicit `defcon.toml`, unit with resource caps. **defcon 0.4.1 (planned):** any canary or honeypot hit from an internal source (backnet or WireGuard ranges) = DEFCON 2; `internal-blocked` raised to DEFCON 2 when the source is a container; the built-in `trusted` list removed (R2) | — |
 | 09-viewers | weblog (-w)/scopelog/honeylog/attackcheck/defconlog/dnscheck, dnscheck timer, sudoers drop-in | — |
 | 10-selftest | runs `tests/` | — |
 
@@ -99,7 +99,7 @@ before the lab passes.
 | Distinct ranges | Every install picks its own backnet/honeynet/WireGuard ranges (e.g. 10.11.10.0/24, 10.11.20.0/24, 10.21.0.0/24); `config.py` refuses overlap with `[admin].routed_networks` (the operator's own ranges) | The customer's networks are routed to the operator's; the defaults copy production's |
 | Admin uplink | `[admin.uplink]`: the cluster's admins arrive over a WireGuard link to the operator's hub (`wg2` on the operator's host). One-way trust: the operator's admin peers may reach the customer; nothing from the customer side reaches the operator's cluster. No NAT across the link | Same tunnel on the operator's phone reaches both clusters; source-IP trust keeps working |
 | Break-glass | SSH from the operator's home IP, as on production | Hub down must not mean locked out |
-| Optional roles | ZNC off; honeypot optional (needs its own address) | Customer doesn't need them |
+| Optional roles | ZNC off; `honey.mode = "internal"` (decided 2026-12-01): an internal canary on the backnet (reachable from the backnet and WireGuard side, no public forward or address); any hit from inside = DEFCON 2 (defcon 0.4.1) | Customer doesn't need a public honeypot; an internal canary catches lateral movement |
 | Per-customer config | `customers/<name>.toml` (git-ignored); check-private reads every file there for blocked values | Real values of several clusters, none tracked |
 | Alerts | Their defcon pages a separate Discord channel and ntfy topic | Every alert says which cluster |
 | Operator tools | `clusterwatch --cluster <name>`, `clustersnap <name>` | Today both assume one cluster |
@@ -246,6 +246,17 @@ works over WireGuard, login brute fires.
 
 ---
 
+## Later — site migration tool
+
+A script for moving an existing site onto a vanityhost install, following the production
+migration plan: **scan** the old host (files, vhosts, redirects, TLS names), write a
+**manifest**, **dry run** (what would be copied and configured), **execute**, **verify**
+(every URL seen in the old access logs answers the same on the new host, plus the security
+headers), then **cutover** (DNS), with the old host kept for rollback. Decided 2026-12-01;
+after P1's manual cutover has shown the steps.
+
+---
+
 ## Release track (parallel, before the repo goes public)
 
 - **Name.** `vanityhost` is the working name; pick the public one before first release.
@@ -269,7 +280,7 @@ works over WireGuard, login brute fires.
 | # | Question | Suggested default |
 |---|---|---|
 | R1 | Template engine: stdlib `string.Template` or Jinja2 | **decided 2026-11-30: stdlib** |
-| R2 | defcon/clusterwatch: move into this repo or submodules | move into `components/` |
+| R2 | defcon/clusterwatch: move into this repo or submodules | move into `components/`; with 0.4.1 defcon's built-in `trusted` list goes: trusted only from `defcon.toml` |
 | R3 | License | Apache-2.0 OR MIT |
 | R4 | CMS admin access path for WireGuard clients: split-horizon DNS in ns, or hosts entries | split-horizon view in BIND for 10.20.0.0/24 |
 | R5 | Default passive FTP range size | 50 ports |

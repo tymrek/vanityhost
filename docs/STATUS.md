@@ -148,6 +148,11 @@ Last updated: 2026-11-30. Plan and rules: `CLAUDE.md`. Reference system: `~/clus
 | 17 | Commit identity | Keep the current git author/committer identity; check-private doesn't scan identity fields. |
 | 18 | Publishing | `main` fast-forwarded to `v0.1` and pushed (no force). Backup branch gone; reflogs expired and gc'd, so only the squashed root and later commits remain locally. |
 | 19 | Template engine (R1) | Python stdlib `string.Template`: `${name}` substitution only; anything conditional (roles off, optional blocks) lives in `lib/render.py`. No packages beyond python3 on the host. Decided 2026-11-30. |
+| 20 | OpenCanary (2026-12-01) | Pinned to production's environment: opencanary **0.9.10**, production's full `pip freeze` (2026-12-01) as `roles/honey/constraints.txt`, a **Python 3.13** venv at `[honey].install_dir` (no fallback to another Python). After install the venv's freeze must match the file exactly (missing, extra or different-version packages fail the role). Upgrades: test a new freeze in the lab, then replace the file. Settings `[honey].version`, `[honey].constraints`. |
+| 21 | Caddy (2026-12-01) | Production runs Debian's `caddy` 2.6.2-12+deb13u1 (trixie/main + trixie-security, stock modules, no xcaddy). Install Debian's package, **not pinned** to a revision: it follows trixie-security via unattended-upgrades, like production. Post-install check: `caddy version` must start with `2.6.`, else the role fails (catches a third-party repo or a manual binary). |
+| 22 | `honey.mode` (2026-12-01, planned) | Three values: `public` (today's honeypot on the honeynet with a public forward), `internal` (an internal canary only; **the pilot customer's choice**) and `both` (**production**). The internal canary: a container on the backnet (example address .230) running OpenCanary with tempting fake services (SSH, SMB, MySQL, an HTTP admin page). In the `bridge isolate` table any backnet or WireGuard source may reach the canary; the canary may reach only logmon:514. Lab test: from www, probe the canary → the hit is logged with www's real source address; probe a non-existent backnet address → FWD-DROP; the canary reaches nothing but logmon. Once it passes in the lab: a production fix set in `~/cluster_docs/fixes/`, not applied. |
+| 23 | defcon 0.4.1 (planned) | (a) Any canary or honeypot hit from an internal source (the backnet or WireGuard ranges) pages **DEFCON 2**. (b) `internal-blocked` is raised to DEFCON 2 when the source is a container. (c) The built-in `trusted` list is removed (see R2): trusted comes only from `defcon.toml`. |
+| 24 | Site migration (later) | A site-migration script following the production migration plan: scan, manifest, dry run, execute, verify (the URLs seen in the access logs, plus the security headers), then cutover. |
 
 ## Not settings (by design)
 
@@ -406,6 +411,19 @@ VM on crash, which stays on 23.10 for now.
      forged sshd line -> honey/untrusted.log (program honey-untrusted); files root:adm
      0640. 2. second run 0 changed, nothing restarted on the host or in logmon. 3. reboot:
      logmon back and receiving. All pass. Snapshot `06-logmon` taken.
+   - **Listener without address= (2026-12-01).** 10-receive.conf's imtcp input now binds
+     every address in the container (eth0 and lo only); the network-online drop-in stays
+     as belt and braces. Test case 4: reboot with the drop-in removed → still receiving,
+     so each fix holds alone. Cases 1-4 pass (case 1 checks the wildcard listener and
+     that logmon has only eth0 and lo). golden-diff: accepted hunk for the listener line
+     (both snapshot copies of 10-receive.conf) until production gets the fix. Snapshot
+     `06-logmon` retaken.
+   - **Production fix set, not applied:** `~/cluster_docs/fixes/2026-12-01-logmon-listener/`
+     (README, install-on-irc.sh, undo-on-irc.sh, the drop-in). Install shows the diff,
+     backs up inside logmon, rsyslogd -N1 before the restart (failure: all put back, no
+     restart), checks the wildcard listener and After=. Dry-run in the lab against a
+     production-like logmon: install, re-install ("already installed"), undo (twice), and
+     the -N1 failure path (rsyslog not restarted).
 9. Plan step 4 onward: 07-roles next.
 10. After P1: **P2, customer console** (added to `docs/ROADMAP.md` 2026-11-30). A restricted
    viewer user (`restrict,command="vh-view"`; the dispatcher allows only

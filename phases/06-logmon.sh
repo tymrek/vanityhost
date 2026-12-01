@@ -7,7 +7,7 @@
 #   1. Container logmon from [incus].image on [backnet].bridge at
 #      [roles.logmon].backnet_ip (default profile: autostart, snapshot schedule).
 #   2. In it: rsyslog and logrotate; the receiver /etc/rsyslog.d/10-receive.conf (imtcp
-#      on [roles.logmon].backnet_ip:[logging].port, host name from the sender's source
+#      on [logging].port, every address in the container: eth0 and lo; host name from the sender's source
 #      address via srchost.json, never from the message; anything from the honeypot that
 #      isn't opencanary or heartbeat goes to honey/untrusted.log under a program name
 #      defcon ignores), /etc/rsyslog.d/srchost.json, logrotate for [logging].remote_dir,
@@ -19,7 +19,7 @@
 #      failure the previous files are put back and nothing restarts.
 #   4. Restarts only what changed: rsyslog for 10-receive.conf (a HUP for srchost.json
 #      alone: the lookup table reloads on HUP), systemd-journald for its cap, logrotate.timer
-#      for its drop-in. Then checks rsyslog listens on the receiver address.
+#      for its drop-in. Then checks rsyslog listens on [logging].port.
 #   defcon (08-defcon) and the senders' forwarding (07-roles) are separate phases.
 #   Idempotent: a second run changes nothing and restarts nothing.
 # status
@@ -104,12 +104,12 @@ do_apply() {
 
   local i
   for ((i = 0; i < 10; i++)); do
-    ct_x "$C" ss -Hltn "src $IP and sport = :$PORT" 2>/dev/null | grep -q . && break
+    ct_x "$C" ss -Hltn "sport = :$PORT" 2>/dev/null | grep -q . && break
     sleep 1
   done
-  ct_x "$C" ss -Hltn "src $IP and sport = :$PORT" 2>/dev/null | grep -q . ||
-    fail "rsyslog in $C is not listening on $IP:$PORT"
-  say "rsyslog in $C listens on $IP:$PORT/tcp"
+  ct_x "$C" ss -Hltn "sport = :$PORT" 2>/dev/null | grep -q . ||
+    fail "rsyslog in $C is not listening on port $PORT"
+  say "rsyslog in $C listens on port $PORT/tcp: $(ct_x "$C" ss -Hltn "sport = :$PORT" | awk '{print $4}' | tr '\n' ' ')"
   phase_done
 }
 
