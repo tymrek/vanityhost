@@ -17,6 +17,8 @@ entry matches one changed hunk exactly (the snapshot's lines and the rendered li
 Entries must not contain real values: this file is tracked.
 
 Both the rendered files and the diff contain real values: never paste them into tracked files.
+Secret values (honeycreds, passwords, password hashes, keys, tokens, webhooks) are masked in
+all output (mask(); tools/test-golden-diff-mask.py).
 Exit: 0 identical or accepted only · 1 other differences · 2 usage or render error.
 """
 import difflib
@@ -28,6 +30,36 @@ import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+# ---------------------------------------------------------------------------
+# Secret masking: every diff line printed goes through mask(). The snapshot holds real
+# secrets (OpenCanary honeycreds, ZNC hashes, WireGuard keys, alert tokens and webhooks);
+# none may reach the terminal. Over-masking is fine; leaking is not.
+# ---------------------------------------------------------------------------
+MASK = "<masked>"
+_SECRET_WORD = (r"(?:password|passwd|pass|secret|token|webhook|api[_-]?key|private[_-]?key|"
+                r"preshared[_-]?key|public[_-]?key|privatekey|presharedkey|publickey|hash|salt|"
+                r"username|honeycreds|discord_[a-z_]+|ntfy_url|credential[s]?)")
+_JSON_KV = re.compile(r'("[^"]*' + _SECRET_WORD + r'[^"]*"\s*:\s*)("(?:[^"\\]|\\.)*"|[^,}\[\]\s]+)', re.I)
+_JSON_LIST = re.compile(r'("[^"]*' + _SECRET_WORD + r'[^"]*"\s*:\s*)\[.*\]', re.I)
+_ASSIGN = re.compile(r'^(\s*[\w.\-]*' + _SECRET_WORD + r'[\w.\-]*\s*[=:]\s*)(\S.*?)(\s+#.*)?$', re.I)
+_TOKENS = [
+    re.compile(r"\$(?:pbkdf2[-\w]*|2[abxy]|argon2\w*|[156]|y|scrypt)\$[^\s\"',]+"),     # password hashes
+    re.compile(r"https?://(?:[\w.-]*discord(?:app)?\.com/api/webhooks|ntfy\.[\w.-]+)/\S+"),  # webhooks, ntfy topics
+    re.compile(r"(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{43}=(?![A-Za-z0-9+/=])"),               # WireGuard keys
+]
+
+
+def mask(line):
+    """A diff line with every secret-looking value replaced by <masked>."""
+    line = _JSON_LIST.sub(lambda m: m.group(1) + "[ " + MASK + " ]", line)
+    line = _JSON_KV.sub(lambda m: m.group(1) + ('"' + MASK + '"' if m.group(2).startswith('"') else MASK), line)
+    m = _ASSIGN.match(line)
+    if m and MASK not in m.group(2):
+        line = m.group(1) + MASK + (m.group(3) or "")
+    for t in _TOKENS:
+        line = t.sub(MASK, line)
+    return line
 SKIP = {"STATE.txt", "MISSING.txt"}
 
 # Accepted differences: (snapshot file, snapshot lines, rendered lines, reason).
@@ -63,8 +95,33 @@ ACCEPTED = [
      "handle_errors imports the snippet: 404s carry HSTS and no Server header"),
     ("host/nftables-isolate.nft",
      [],
-     ["    meta pkttype { broadcast, multicast } drop   # link noise (IGMP, MLD, RS, DHCP): not an attack, not logged"],
-     "broadcast/multicast dropped unlogged before the FWD-DROP log (2026-12-01; production fix set, planned)"),
+     ["    ether type ip ip daddr 10.10.10.230 accept   # any backnet source may reach the canary",
+      "    meta pkttype { broadcast, multicast } drop   # link noise (IGMP, MLD, RS, DHCP): not an attack, not logged"],
+     "the internal canary reachable from the backnet; broadcast/multicast dropped unlogged "
+     "before the FWD-DROP log (2026-12-01; production fix set, planned)"),
+    # the internal canary (2026-12-01; production fix set, planned)
+    ("host/nftables.conf", [], ["define CANARY = 10.10.10.230"], "the canary's address"),
+    ("host/nftables.conf", [],
+     ["    ip saddr $CANARY udp dport 67 accept                     # the canary's DHCP renewals",
+      '    ip saddr $CANARY limit rate 5/second log prefix "CANARY-OUT: " level info',
+      "    ip saddr $CANARY drop"],
+     "input: the canary may only renew DHCP; anything else is CANARY-OUT"),
+    ("host/nftables.conf", [],
+     ["    ip saddr $CANARY tcp flags & (syn|ack) != syn drop    # canary stale TCP replies: no page",
+      '    ip saddr $CANARY limit rate 5/second log prefix "CANARY-OUT: " level info',
+      "    ip saddr $CANARY drop"],
+     "forward: canary egress is CANARY-OUT"),
+    ("host/nftables.conf", [],
+     ['    iifname "wg0" ip daddr $CANARY accept     # any WireGuard source may reach the canary'],
+     "WireGuard -> canary"),
+    ("logmon/srchost.json", [], ['    { "index": "10.10.10.230", "value": "canary" },'], "srchost: the canary"),
+] + [
+    (rel,
+     ["# /etc/systemd/system/heartbeat.service — installed on irc and in www, ns, znc, honey."],
+     ["# /etc/systemd/system/heartbeat.service — installed on irc and in www, ns, canary, znc, honey."],
+     "heartbeat comment lists the canary")
+    for rel in ("host/logging/heartbeat.service", "www/logging/heartbeat.service", "ns/logging/heartbeat.service",
+                "znc/logging/heartbeat.service", "honey/logging/heartbeat.service")
 ] + [
     (rel,
      ['input(type="imtcp" address="10.10.10.224" port="514" ruleset="remote")'],
@@ -89,9 +146,15 @@ RENDER_ONLY = {
         "new in 04-wireguard: no reload (wg syncconf + wg-quick strip drops the PostUp key)",
     "logmon/etc/systemd/system/rsyslog.service.d/vanityhost.conf":
         "new in 06-logmon: rsyslog after network-online (else no listener after a reboot)",
+    **{f"canary{p}": "the internal canary (production fix set, planned)" for p in (
+        "/etc/opencanaryd/opencanary.conf", "/etc/systemd/system/opencanary.service",
+        "/etc/rsyslog.d/40-opencanary.conf", "/etc/rsyslog.d/30-samba-audit.conf", "/etc/samba/smb.conf",
+        "/etc/rsyslog.d/50-forward.conf", "/etc/systemd/system/heartbeat.service",
+        "/etc/systemd/system/heartbeat.timer", "/etc/systemd/journald.conf.d/size.conf",
+        "/etc/logrotate.d/rsyslog", "/etc/systemd/system/logrotate.timer.d/hourly.conf")},
     **{f"{c}/etc/systemd/resolved.conf.d/vanityhost.conf":
        "new in every container's baseline: LLMNR=no, MulticastDNS=no (FWD-DROP DPT=5355 noise)"
-       for c in ("www", "ns", "logmon", "znc", "honey")},
+       for c in ("www", "ns", "logmon", "canary", "znc", "honey")},
 }
 
 
@@ -200,9 +263,9 @@ def main(argv):
             elif not quiet:
                 print(f"@@ snapshot {i1 + 1}-{i2}, rendered {j1 + 1}-{j2}")
                 for line in al[i1:i2]:
-                    print(f"-{line}")
+                    print(f"-{mask(line)}")
                 for line in bl[j1:j2]:
-                    print(f"+{line}")
+                    print(f"+{mask(line)}")
         if not quiet and a.endswith("\n") != b.endswith("\n"):
             print(f"  (final newline: snapshot {a.endswith(chr(10))}, rendered {b.endswith(chr(10))})")
         if not quiet:

@@ -151,6 +151,9 @@ def build(cfg, serial):
     r = lambda k: C.req(cfg, k)             # noqa: E731
     roles = C.enabled_roles(cfg)
     on = lambda role: role in roles         # noqa: E731
+    for req_role in C.REQUIRED_ROLES:
+        if not on(req_role):
+            raise RenderError(f"roles.{req_role} must be enabled: it can't be removed")
     hostname = r("host.hostname")
     domain = r("site.domain")
     wg_if = r("wireguard.interface")
@@ -214,13 +217,22 @@ def build(cfg, serial):
     if on("www"):
         pub_defs.append(("IP_WWW", r("roles.www.public_ip"), "www: Caddy"))
     pub_defs.append(("IP_WG", r("wireguard.endpoint_ip"), "WireGuard endpoint"))
-    back_defs = [(n.upper(), r(f"roles.{n}.backnet_ip")) for n in ("www", "ns", "znc", "logmon") if on(n)]
+    back_defs = [(n.upper(), r(f"roles.{n}.backnet_ip")) for n in ("www", "ns", "znc", "logmon", "canary") if on(n)]
     if on("honey"):
         back_defs.append(("HONEY", r("roles.honey.honeynet_ip")))
     secondaries_dns = list(dict.fromkeys(r("dns.transfer_from") + r("dns.notify_to"))) if on("ns") else []
     honey_ports = sorted(s["port"] for s in g("honey.services", {}).values() if s.get("enabled")) if on("honey") else []
 
     inp_honey, fwd_honey, dnat, fwd_wg, nat = [], [], [], [], []
+    # the internal canary may reach logmon:514 (bridged, `bridge isolate`) and DHCP on the
+    # host; anything else it sends is CANARY-OUT (defcon: canary-egress) and dropped
+    canary_out = f'limit rate {fw("honey_out_log_per_sec")}/second log prefix "CANARY-OUT: " level info'
+    inp_canary = ["ip saddr $CANARY udp dport 67 accept                     # the canary's DHCP renewals",
+                  f"ip saddr $CANARY {canary_out}",
+                  "ip saddr $CANARY drop"]
+    fwd_canary = ["ip saddr $CANARY tcp flags & (syn|ack) != syn drop    # canary stale TCP replies: no page",
+                  f"ip saddr $CANARY {canary_out}",
+                  "ip saddr $CANARY drop"]
     if on("honey"):
         inp_honey = [f'iifname "{honey_bridge}" udp dport {{ 53, 67 }} accept',
                      f'iifname "{honey_bridge}" tcp dport 53 accept']
@@ -246,6 +258,7 @@ def build(cfg, serial):
     if on("znc") and wgf("znc"):
         fwd_wg.append(f'iifname "{wg_if}" ip daddr $ZNC tcp dport {r("roles.znc.port")} accept      '
                       f'# IRC client -> ZNC')
+    fwd_wg.append(f'iifname "{wg_if}" ip daddr $CANARY accept     # any WireGuard source may reach the canary')
     if wgf("logmon_ssh"):
         fwd_wg.append(f'iifname "{wg_if}" ip daddr $LOGMON tcp dport 22 accept     # crash pulls the log spool')
     if wgf("ping"):
@@ -269,6 +282,7 @@ def build(cfg, serial):
         telescope_rate=fw("telescope_log_per_sec"), fwd_drop_rate=fw("fwd_drop_log_per_sec"),
         isolate_rate=fw("isolate_log_per_sec"),
         forward_honeynet=fwd_honey, forward_dnat=dnat, forward_wg=fwd_wg, nat_rules=nat,
+        input_canary=inp_canary, forward_canary=fwd_canary, canary_ip=r("roles.canary.backnet_ip"),
     )
 
     # ---- logging: forward, caps, heartbeat
@@ -338,6 +352,11 @@ def build(cfg, serial):
         defcon_out_dir=d("out_dir").rstrip("/"), defcon_state_dir=state_dir,
         defcon_state_name=state_dir[len("/var/lib/"):],
         defcon_trusted=toml_list(trusted), defcon_secrets=secrets,
+        defcon_internal=toml_list([r("backnet.cidr"), r("honeynet.cidr"),
+                                   str(ipaddress.ip_interface(r("wireguard.address")).network)]),
+        defcon_containers=toml_list([r("backnet.cidr"), r("honeynet.cidr")]),
+        # the lab: alerts printed to the journal, never sent ([defcon].dry_run)
+        defcon_dry_run=" --dry-run" if g("defcon.dry_run", False) else "",
         **{f"defcon_{k}": d(k) for k in ("silence_minutes", "batch_minutes", "suppress_hours",
                                          "d2_repeat_minutes", "d2_escalate_minutes",
                                          "d1_repeat_minutes", "ack_poll_seconds", "keep_days")},
@@ -429,6 +448,12 @@ def build(cfg, serial):
                    honeycreds=HONEYCREDS_PLACEHOLDER)
         svc = {str(s["port"]): n for n, s in g("honey.services", {}).items() if s.get("enabled")}
         ctx["honey_port_names"] = "{" + ",".join(f'"{p}":"{svc[p]}"' for p in sorted(svc, key=int)) + "}"
+
+    # ---- canary (required)
+    cs = lambda k: r(f"canary.{k}")          # noqa: E731
+    ctx.update(honey_dir=r("honey.install_dir"),   # the OpenCanary install, shared with honey
+               canary_node_id=cs("node_id"), canary_log=cs("log_file"), canary_share=cs("smb_share"),
+               canary_workgroup=cs("smb_workgroup"), canary_netbios=cs("smb_netbios_name"))
 
     # ---- viewers
     if viewers:
@@ -539,6 +564,13 @@ def manifest(cfg, ctx, roles):
     if on("znc"):
         add("znc", "/etc/systemd/system/znc.service", "znc/etc/systemd/system/znc.service")
         common("znc")
+    cn = "canary"
+    add(cn, "/etc/opencanaryd/opencanary.conf", "canary/etc/opencanaryd/opencanary.conf")
+    add(cn, "/etc/systemd/system/opencanary.service", "honey/etc/systemd/system/opencanary.service")
+    add(cn, "/etc/rsyslog.d/40-opencanary.conf", "canary/etc/rsyslog.d/40-opencanary.conf")
+    add(cn, "/etc/rsyslog.d/30-samba-audit.conf", "canary/etc/rsyslog.d/30-samba-audit.conf")
+    add(cn, "/etc/samba/smb.conf", "canary/etc/samba/smb.conf")
+    common(cn)
     if on("honey"):
         add("honey", "/etc/opencanaryd/opencanary.conf", "honey/etc/opencanaryd/opencanary.conf")
         add("honey", "/etc/systemd/system/opencanary.service", "honey/etc/systemd/system/opencanary.service")
@@ -562,13 +594,20 @@ def manifest(cfg, ctx, roles):
 # ---------------------------------------------------------------------------
 # post-render rewrites and checks
 # ---------------------------------------------------------------------------
-def opencanary_services(text, cfg):
-    """Set "<svc>.<key>" values from [honey.services.<svc>]; refuse keys the file lacks."""
-    for svc, keys in C.opt(cfg, "honey.services", {}).items():
+def opencanary_services(text, cfg, section="honey"):
+    """Set "<svc>.<key>" values from [<section>.services.<svc>]; refuse keys the file lacks.
+    For the canary every listed service is also switched on ("<svc>.enabled": true; its
+    template has every module off), and smb's port is Samba's (445), not an OpenCanary key."""
+    for svc, keys in C.opt(cfg, f"{section}.services", {}).items():
+        keys = dict(keys)
+        if section == "canary":
+            keys["enabled"] = True
+            if svc == "smb":
+                keys.pop("port", None)
         for k, v in keys.items():
             pat = re.compile(rf'^(\s*"{re.escape(svc)}\.{re.escape(k)}"\s*:\s*)(.*?)(,?)$', re.M)
             if not pat.search(text):
-                raise RenderError(f"honey.services.{svc}.{k}: no such key in opencanary.conf")
+                raise RenderError(f"{section}.services.{svc}.{k}: no such key in opencanary.conf")
             text = pat.sub(lambda m: m.group(1) + json.dumps(v) + m.group(3), text, count=1)
     return text
 
@@ -601,7 +640,7 @@ def main(argv):
         for target, path, src, mode in items:
             text = fill(tpl(src), ctx, src)
             if src.endswith("/opencanary.conf"):
-                text = opencanary_services(text, cfg)
+                text = opencanary_services(text, cfg, "canary" if src.startswith("canary/") else "honey")
             validate(path, text)
             leftover = re.search(r"@@\{?[a-z_]*\}?", text)
             if leftover:

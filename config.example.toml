@@ -103,6 +103,12 @@ backnet_ip = "10.10.10.223"
 port       = 6697                   # forward wg0 -> znc
 datadir    = "/var/lib/znc"
 
+[roles.canary]                      # internal canary: OpenCanary on the backnet. REQUIRED, like logmon
+enabled    = true                   # config.py check fails if false: the canary can't be removed
+backnet_ip = "10.10.10.230"
+# no public address, no forward: reachable from the backnet and the WireGuard side only.
+# It may reach only logmon:514 (and DHCP on the host); anything else is CANARY-OUT.
+
 [roles.honey]                       # OpenCanary on [honeynet], no NAT, egress only to logmon:514
 enabled    = true
 public_ip  = "198.51.100.220"
@@ -281,6 +287,13 @@ message  = "alive"
 [defcon]
 out_dir   = "/var/spool/logmon/defcon"   # hourly summaries; also holds the heartbeat file
 state_dir = "/var/lib/defcon"
+# The binary (08-defcon): built from defcon's source (0.4.1, no built-in trusted list) and
+# placed on the host at binary_file; 08 refuses any other sha256. dry_run (the lab): alerts
+# go to defcon's journal, never to Discord/ntfy.
+binary_file   = "/usr/local/lib/vanityhost/defcon-0.4.1"
+binary_sha256 = ""
+dry_run       = false
+# internal (backnet, honeynet, WireGuard) and containers (backnet, honeynet) are generated.
 # trusted is generated from [admin].home_ip, [wireguard].address, [backnet].cidr and 127.0.0.0/8.
 # Extra trusted sources go here:
 extra_trusted = []
@@ -414,6 +427,34 @@ port    = 6379
 # Every other OpenCanary module (git, https, httpproxy, llmnr, portscan, smb, sip, snmp,
 # ntp, tftp, tcpbanner, vnc) is disabled in the snapshot. Add a table here to enable one;
 # unlisted keys keep OpenCanary's defaults.
+
+# ---------------------------------------------------------------------------
+# Internal canary ([roles.canary]): the same OpenCanary install as [honey] (version,
+# constraints, Python 3.13) with tempting fake services. Any hit is DEFCON 1: nothing
+# legitimate inside talks to it.
+# ---------------------------------------------------------------------------
+[canary]
+node_id     = "fs01"
+log_file    = "/var/log/opencanary.log"
+smb_share   = "finance"             # the fake share (Samba, read-only, a few decoy files)
+smb_workgroup = "OFFICE"
+smb_netbios_name = "FILESRV01"
+
+[canary.services.ssh]
+port    = 22
+version = "SSH-2.0-OpenSSH_8.4p1 Debian-5+deb11u3"
+
+[canary.services.smb]               # Samba on 445; OpenCanary reads its full_audit log
+port    = 445
+
+[canary.services.mysql]
+port    = 3306
+banner  = "5.7.42-0ubuntu0.18.04.1-log"
+
+[canary.services.http]              # an admin login page
+port    = 80
+banner  = "Apache/2.4.41 (Ubuntu)"
+skin    = "basicLogin"
 
 # ---------------------------------------------------------------------------
 # Operator viewer scripts         (bin/attackcheck, weblog, scopelog, honeylog; viewers/defconlog,

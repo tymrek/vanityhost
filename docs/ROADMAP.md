@@ -57,8 +57,8 @@ Idempotent, `set -euo pipefail`, shellcheck-clean, each safe to re-run.
 | 04-wireguard | wg0, PostUp key load, peers | same auto-revert pattern; confirm only over the tunnel (session source inside the WireGuard net); never `syncconf` with `wg-quick strip` |
 | 05-incus | incus-base (no QEMU), storage pool, backnet, honeynet (`ipv4.nat=false`), default profile, snapshot schedule | refuses an existing pool with another driver, a bridge address held by another interface, a different root subuid range |
 | 06-logmon | container, rsyslog receiver, `srchost.json`, quarantine ruleset, logrotate, perms, rsyslog after network-online | `rsyslogd -N1` before any restart; previous files restored on failure |
-| 07-roles | www, ns, znc, honey containers; forwards; per-container forwarding, caps, heartbeat. www: Debian's caddy (unpinned within trixie-security; `caddy version` must start with 2.6.). honey (public honeypot, an independent on/off role): opencanary 0.9.10 in a Python 3.13 venv with production's freeze as constraints, freeze verified after install. **Planned: the `canary` role, mandatory** (config check fails if disabled, like logmon): a backnet container (example .230), OpenCanary with fake SSH, SMB, MySQL and an HTTP admin page; `bridge isolate`: any backnet or WireGuard source may reach it, it may reach only logmon:514. Minimal render variant = logmon + canary; role-off render tests show the canary can't be removed. Lab test: a probe from www is logged with www's real source address; a probe of a non-existent backnet address gives FWD-DROP; the canary reaches nothing but logmon. After the lab passes: a production fix set in `~/cluster_docs/fixes/`, not applied, in this order: (1) the containers' resolved drop-in (LLMNR=no, MulticastDNS=no), (2) broadcast/multicast dropped unlogged in `bridge isolate`, (3) the Caddy `(security_headers)` snippet imported by the site and `handle_errors`, (4) the canary, (5) defcon 0.4.1. Built: www, ns, honey, znc (`znc.conf` from `[secrets].znc_config_file`, 0600, re-installed only when the secret changes); every container's baseline (`phases/ct.sh`) has the resolved drop-in; 07 tests assert no FWD-DROP DPT=5355 or multicast/broadcast over 5 minutes and a 404 with HSTS and no Server header | validators before any reload (rsyslogd -N1, named-checkconf/-checkzone, caddy validate); previous files restored on failure |
-| 08-defcon | build or fetch binary, explicit `defcon.toml`, unit with resource caps. **defcon 0.4.1 (planned):** any canary or honeypot hit from an internal source (backnet or WireGuard ranges) = DEFCON 2; `internal-blocked` raised to DEFCON 2 when the source is a container; the built-in `trusted` list removed (R2) | — |
+| 07-roles | www, ns, znc, honey containers; forwards; per-container forwarding, caps, heartbeat. www: Debian's caddy (unpinned within trixie-security; `caddy version` must start with 2.6.). honey (public honeypot, an independent on/off role): opencanary 0.9.10 in a Python 3.13 venv with production's freeze as constraints, freeze verified after install. **Planned: the `canary` role, mandatory** (config check fails if disabled, like logmon): a backnet container (example .230), OpenCanary with fake SSH, SMB, MySQL and an HTTP admin page; `bridge isolate`: any backnet or WireGuard source may reach it, it may reach only logmon:514. Minimal render variant = logmon + canary; role-off render tests show the canary can't be removed. Lab test: a probe from www is logged with www's real source address; a probe of a non-existent backnet address gives FWD-DROP; the canary reaches nothing but logmon. After the lab passes: a production fix set in `~/cluster_docs/fixes/`, not applied, in this order: (1) the containers' resolved drop-in (LLMNR=no, MulticastDNS=no), (2) broadcast/multicast dropped unlogged in `bridge isolate`, (3) the Caddy `(security_headers)` snippet imported by the site and `handle_errors`, (4) the canary, (5) defcon 0.4.1. Built: www, ns, honey, znc (`znc.conf` from `[secrets].znc_config_file`, 0600, re-installed only when the secret changes); every container's baseline (`phases/ct.sh`) has the resolved drop-in; 07 tests assert no FWD-DROP DPT=5355 or multicast/broadcast over 5 minutes and a 404 with HSTS and no Server header Monthly `refresh-canary` (security updates for the canary, which has no egress) | validators before any reload (rsyslogd -N1, named-checkconf/-checkzone, caddy validate); previous files restored on failure |
+| 08-defcon | defcon **0.4.1** built from source, installed in logmon with an explicit `defcon.toml` and a unit with resource caps. 0.4.1 implements the DEFCON doctrine (below): untrusted SSH login, any canary hit from an internal source and a container touching the public honeypot = DEFCON 1; container-sourced unicast backnet blocks, honeypot/canary egress SYN, a new account, log silence = DEFCON 2; no built-in `trusted` list (R2): `trusted`, `internal`, `containers` only from `defcon.toml`. Built with `tools/build-defcon.sh` (clean commit, pins the sha256 in private.toml) | — |
 | 09-viewers | weblog (-w)/scopelog/honeylog/attackcheck/defconlog/dnscheck, dnscheck timer, sudoers drop-in | — |
 | 10-selftest | runs `tests/` | — |
 
@@ -243,6 +243,27 @@ the checksum the project publishes; mismatch aborts.
 
 **M3 acceptance:** WordPress site installs unattended, public admin paths 404, admin
 works over WireGuard, login brute fires.
+
+---
+
+## DEFCON doctrine (decided 2026-12-01, defcon 0.4.1)
+
+- **DEFCON 1 — confirmed compromise.** Response: a full rebuild on a clean server, not a
+  cleanup in place. Triggers: a successful SSH login from an untrusted address; any canary
+  hit from an internal source (the backnet or WireGuard ranges); a container touching the
+  public honeypot.
+- **DEFCON 2 — investigate now.** Triggers: a container-sourced unicast block on the
+  backnet (promote to DEFCON 1 after a few weeks with no false positives); honeypot or
+  canary egress (a SYN out); a new account; log silence.
+
+Planned, not built yet:
+
+| Item | What |
+|---|---|
+| DEFCON 1 runbook | Written procedure for the rebuild: what to preserve for forensics, which keys and secrets to rotate, restore order, who is told |
+| Off-box backups (production) | Site content, configs and secrets backed up off the server; restores tested |
+| AIDE | File-integrity monitoring on the host, covering the containers' rootfs. Only changes from signed repositories are legitimate; any new apt source or key is DEFCON 1. Baseline kept off the box; a missing report alerts; periodic verification from rescue media |
+| Decoy credential files | Tempting fake credential files watched by auditd; any access is DEFCON 1 |
 
 ---
 

@@ -2,16 +2,20 @@
 # 07-roles: the role containers, their Incus forwards, and log forwarding, caps and
 # heartbeat on the host and in every role container.
 #
-# usage: phases/07-roles.sh [-c CONFIG] [apply|status]     (as root)
+# usage: phases/07-roles.sh [-c CONFIG] [apply|refresh-canary|status]     (as root)
 #
 # apply (default), in this order:
 #   host    /etc/rsyslog.d/50-forward.conf (to logmon), heartbeat.service/.timer, the local
 #           caps (journald SystemMaxUse, /etc/logrotate.d/rsyslog, logrotate hourly).
 #           rsyslogd -N1 before rsyslog restarts; on failure the previous file goes back.
+#   canary  (required) on the backnet at [roles.canary].backnet_ip: the same OpenCanary
+#           environment as honey with fake SSH, SMB (Samba full_audit), MySQL and an HTTP
+#           admin page ([canary]); a read-only decoy share; apt timers and nmbd masked.
+#           Provisioning on a dynamic address (the firewall keys on its fixed one).
 #   honey   (roles.honey) on [honeynet].bridge at [roles.honey].honeynet_ip. OpenCanary
 #           [honey].version in a Python 3.13 venv at [honey].install_dir, installed with
 #           `pip install -c <[honey].constraints> opencanary==<version>` and verified
-#           against that file (see honey_venv). opencanary.conf with telnet.honeycreds from
+#           against that file (see oc_venv). opencanary.conf with telnet.honeycreds from
 #           [secrets].honey_creds_file (created with a random password if absent; never
 #           printed), 0600. The honeynet has no egress, so only while packages must be
 #           installed the container's eth0 is moved to the backnet (OpenCanary stopped),
@@ -37,6 +41,10 @@
 #   Every role container also gets 50-forward.conf, the heartbeat, the local caps and the
 #   container baseline (phases/ct.sh: resolved without LLMNR/mDNS).
 #   Idempotent: a second run changes nothing and restarts nothing.
+# refresh-canary (monthly)
+#   Security updates for the canary, which nothing else updates (no egress, apt timers
+#   masked): a dynamic address, OpenCanary stopped, apt full-upgrade, back to its address,
+#   then the canary role as in apply. Run it monthly: docs/STATUS.md decision 32.
 # status
 #   containers, forwards, OpenCanary's version, named's serial.
 #
@@ -154,10 +162,10 @@ honey_net() {
 
 # The venv's `pip freeze` compared with [honey].constraints: same packages, same versions
 # (package names case-insensitive). Prints the differences; returns 1 if any.
-honey_freeze_ok() {
+oc_freeze_ok() { # NAME
   local dir=$VH_HONEY_INSTALL_DIR
-  ct_x honey test -x "$dir/bin/pip" 2>/dev/null || { echo "no venv at $dir"; return 1; }
-  ct_x honey "$dir/bin/pip" freeze 2>/dev/null > "$WORK/freeze" || { echo "pip freeze failed"; return 1; }
+  ct_x "$1" test -x "$dir/bin/pip" 2>/dev/null || { echo "no venv at $dir"; return 1; }
+  ct_x "$1" "$dir/bin/pip" freeze 2>/dev/null > "$WORK/freeze" || { echo "pip freeze failed"; return 1; }
   python3 -I - "$CONSTRAINTS" "$WORK/freeze" <<'PY'
 import sys
 def load(p):
@@ -186,24 +194,24 @@ sys.exit(1 if bad else 0)
 PY
 }
 
-honey_python() { # the venv's interpreter is Python 3.13
-  ct_x honey "$VH_HONEY_INSTALL_DIR/bin/python" -c 'import sys; sys.exit(sys.version_info[:2] != (3, 13))' 2>/dev/null
+oc_python() { # NAME: the venv's interpreter is Python 3.13
+  ct_x "$1" "$VH_HONEY_INSTALL_DIR/bin/python" -c 'import sys; sys.exit(sys.version_info[:2] != (3, 13))' 2>/dev/null
 }
 
 # Production's OpenCanary environment, exactly. The constraints file is production's
 # `pip freeze` from 2026-12-01 (opencanary 0.9.10, Python 3.13). Upgrades: install and
 # test a new freeze in the lab, then replace roles/honey/constraints.txt.
-honey_venv() {
-  local dir=$VH_HONEY_INSTALL_DIR
-  ct_x honey sh -c 'command -v python3.13' >/dev/null 2>&1 ||
-    fail "honey: python3.13 is not available in the container: production runs OpenCanary on Python 3.13 (not falling back to another version)"
-  ct_x honey systemctl stop opencanary.service >/dev/null 2>&1 || true
-  ct_x honey rm -rf "$dir"
-  ct_x honey python3.13 -m venv "$dir" || fail "honey: python3.13 -m venv $dir"
-  incus file push -q --uid 0 --gid 0 --mode 0644 "$CONSTRAINTS" "honey$dir/constraints.txt" || fail "honey: push constraints.txt"
-  ct_x honey sh -c "cd '$dir' && '$dir/bin/pip' install -q -c constraints.txt 'opencanary==$VH_HONEY_VERSION'" ||
-    fail "honey: pip install -c constraints.txt opencanary==$VH_HONEY_VERSION failed"
-  changed "honey: OpenCanary $VH_HONEY_VERSION installed in $dir (Python 3.13, constraints $VH_HONEY_CONSTRAINTS)"
+oc_venv() { # NAME
+  local c=$1 dir=$VH_HONEY_INSTALL_DIR
+  ct_x "$c" sh -c 'command -v python3.13' >/dev/null 2>&1 ||
+    fail "$c: python3.13 is not available in the container: production runs OpenCanary on Python 3.13 (not falling back to another version)"
+  ct_x "$c" systemctl stop opencanary.service >/dev/null 2>&1 || true
+  ct_x "$c" rm -rf "$dir"
+  ct_x "$c" python3.13 -m venv "$dir" || fail "$c: python3.13 -m venv $dir"
+  incus file push -q --uid 0 --gid 0 --mode 0644 "$CONSTRAINTS" "$c$dir/constraints.txt" || fail "$c: push constraints.txt"
+  ct_x "$c" sh -c "cd '$dir' && '$dir/bin/pip' install -q -c constraints.txt 'opencanary==$VH_HONEY_VERSION'" ||
+    fail "$c: pip install -c constraints.txt opencanary==$VH_HONEY_VERSION failed"
+  changed "$c: OpenCanary $VH_HONEY_VERSION installed in $dir (Python 3.13, constraints $VH_HONEY_CONSTRAINTS)"
 }
 
 # opencanary.conf with the honeycreds filled in from the secrets file (never printed)
@@ -234,12 +242,29 @@ PY
   ) || fail "honey: opencanary.conf could not be prepared"
 }
 
-role_honey() {
-  local c=honey ip=$VH_ROLES_HONEY_HONEYNET_IP need=0 why=""
+oc_constraints() {
   CONSTRAINTS=$ROOT/$VH_HONEY_CONSTRAINTS
   [[ -f $CONSTRAINTS ]] || fail "[honey].constraints: $CONSTRAINTS not found"
   grep -qix "opencanary==$VH_HONEY_VERSION" "$CONSTRAINTS" ||
     fail "[honey].version $VH_HONEY_VERSION is not the opencanary line in $VH_HONEY_CONSTRAINTS"
+}
+
+# NAME PORT...: wait until OpenCanary in NAME listens on every PORT (up to 30 s)
+oc_listening() {
+  local c=$1 i p missing; shift
+  for ((i = 0; i < 30; i++)); do
+    missing=""
+    for p in "$@"; do ct_x "$c" ss -Hltn "sport = :$p" 2>/dev/null | grep -q . || missing+=" $p"; done
+    [[ -z $missing ]] && return 0
+    sleep 1
+  done
+  ct_x "$c" journalctl -u opencanary.service -n 15 --no-pager >&2 || true
+  fail "$c: not listening on$missing/tcp after 30 s"
+}
+
+role_honey() {
+  local c=honey ip=$VH_ROLES_HONEY_HONEYNET_IP need=0 why=""
+  oc_constraints
   incus network show "$VH_HONEYNET_BRIDGE" >/dev/null 2>&1 || fail "no Incus network $VH_HONEYNET_BRIDGE (05-incus first)"
 
   if ! incus info "$c" >/dev/null 2>&1; then
@@ -254,8 +279,8 @@ role_honey() {
       ct_x "$c" dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'install ok installed' || missing+=("$p")
     done
     if [[ ${#missing[@]} -gt 0 ]]; then need=1 why="packages missing: ${missing[*]}"
-    elif ! honey_python; then need=1 why="no Python 3.13 venv at $VH_HONEY_INSTALL_DIR"
-    elif ! honey_freeze_ok > "$WORK/freeze.diff"; then need=1 why="venv differs from the constraints"
+    elif ! oc_python "$c"; then need=1 why="no Python 3.13 venv at $VH_HONEY_INSTALL_DIR"
+    elif ! oc_freeze_ok "$c" > "$WORK/freeze.diff"; then need=1 why="venv differs from the constraints"
     fi
   fi
 
@@ -264,8 +289,8 @@ role_honey() {
     [[ ! -s $WORK/freeze.diff ]] || sed 's/^/    /' "$WORK/freeze.diff"
     honey_net provision
     ct_pkg "$c" "${HONEY_PKGS[@]}" || true
-    honey_venv
-    if ! honey_freeze_ok > "$WORK/freeze.diff"; then
+    oc_venv "$c"
+    if ! oc_freeze_ok "$c" > "$WORK/freeze.diff"; then
       say "honey: pip freeze after the install differs from $VH_HONEY_CONSTRAINTS:"
       sed 's/^/    /' "$WORK/freeze.diff" >&2
       honey_net live
@@ -293,19 +318,146 @@ role_honey() {
     ct_x "$c" systemctl restart opencanary.service
     changed "$c: opencanary restarted (configuration changed)"
   fi
-  # twistd takes a few seconds to bind every service: wait for the first enabled port
-  local first i
-  first=$(tr ',' '\n' <<<"$(honey_ports)" | head -n 1)
-  for ((i = 0; i < 30; i++)); do
-    ct_x "$c" systemctl is-active --quiet opencanary.service &&
-      ct_x "$c" ss -Hltn "sport = :$first" 2>/dev/null | grep -q . && break
-    sleep 1
-  done
-  if ! ct_x "$c" ss -Hltn "sport = :$first" 2>/dev/null | grep -q .; then
-    ct_x "$c" journalctl -u opencanary.service -n 15 --no-pager >&2 || true
-    fail "$c: OpenCanary is not listening on $first/tcp after 30 s"
-  fi
+  # twistd takes a few seconds to bind every service
+  # shellcheck disable=SC2046  # one port per word
+  oc_listening "$c" $(honey_ports | tr ',' ' ')
   say "$c: OpenCanary listening ($(honey_ports | tr ',' ' '))"
+}
+
+# ---------------------------------------------------------------------------
+# canary (required): the internal canary on the backnet
+# ---------------------------------------------------------------------------
+# The same OpenCanary environment as honey, with fake SSH, SMB (Samba + full_audit),
+# MySQL and an HTTP admin page. The firewall (03) lets any backnet or WireGuard source
+# reach it and lets it reach only logmon:514 and DHCP: everything else is CANARY-OUT.
+# Those rules key on [roles.canary].backnet_ip, so while packages install the container
+# runs on a dynamic DHCP address instead (OpenCanary stopped), then goes back to it.
+# apt's timers are masked: with egress blocked they would only produce CANARY-OUT.
+CANARY_PKGS=(python3.13 python3.13-venv rsyslog logrotate samba)
+
+canary_net() { # provision | live
+  local c=canary
+  [[ $(incus list "$c" -f csv -c s) != RUNNING ]] || incus stop "$c" >/dev/null
+  [[ -n $(incus config device get "$c" eth0 type 2>/dev/null || true) ]] || incus config device override "$c" eth0 >/dev/null
+  if [[ $1 == provision ]]; then
+    incus config device set "$c" eth0 "network=$VH_BACKNET_BRIDGE" "ipv4.address=" ||
+      { incus start "$c" >/dev/null 2>&1 || true; fail "canary: could not drop its static address"; }
+    changed "canary: eth0 on a dynamic address to install packages; OpenCanary not running"
+  else
+    incus config device set "$c" eth0 "network=$VH_BACKNET_BRIDGE" "ipv4.address=$VH_ROLES_CANARY_BACKNET_IP" ||
+      fail "canary: could not set $VH_ROLES_CANARY_BACKNET_IP (container stopped)"
+    changed "canary: eth0 back at $VH_ROLES_CANARY_BACKNET_IP"
+  fi
+  incus start "$c" >/dev/null
+  local i
+  for ((i = 0; i < 60; i++)); do ct_x "$c" sh -c "ip -4 route | grep -q '^default'" 2>/dev/null && break; sleep 1; done
+  ct_x "$c" systemctl is-system-running --wait >/dev/null 2>&1 || true
+}
+
+role_canary() {
+  local c=canary ip=$VH_ROLES_CANARY_BACKNET_IP need=0 why="" share=/srv/samba/$VH_CANARY_SMB_SHARE
+  oc_constraints
+  if ! incus info "$c" >/dev/null 2>&1; then
+    incus init "$VH_INCUS_IMAGE" "$c" >/dev/null || fail "incus init $VH_INCUS_IMAGE $c"
+    changed "container $c created from $VH_INCUS_IMAGE"
+    need=1 why="new container"
+  else
+    [[ $(incus list "$c" -f csv -c s) == RUNNING ]] || { incus start "$c" >/dev/null; changed "container $c started"; }
+    local p missing=()
+    for p in "${CANARY_PKGS[@]}"; do
+      # shellcheck disable=SC2016  # ${Status} is dpkg-query's format
+      ct_x "$c" dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'install ok installed' || missing+=("$p")
+    done
+    if [[ ${#missing[@]} -gt 0 ]]; then need=1 why="packages missing: ${missing[*]}"
+    elif ! oc_python "$c"; then need=1 why="no Python 3.13 venv at $VH_HONEY_INSTALL_DIR"
+    elif ! oc_freeze_ok "$c" > "$WORK/freeze.diff"; then need=1 why="venv differs from the constraints"
+    fi
+  fi
+  if [[ $need -eq 1 ]]; then
+    say "canary: install needed ($why)"
+    [[ ! -s $WORK/freeze.diff ]] || sed 's/^/    /' "$WORK/freeze.diff"
+    canary_net provision
+    ct_pkg "$c" "${CANARY_PKGS[@]}" || true
+    oc_venv "$c"
+    if ! oc_freeze_ok "$c" > "$WORK/freeze.diff"; then
+      sed 's/^/    /' "$WORK/freeze.diff" >&2
+      canary_net live
+      fail "canary: installed environment doesn't match production's freeze (OpenCanary not started)"
+    fi
+    say "canary: pip freeze = $VH_HONEY_CONSTRAINTS ($(grep -c '==' "$CONSTRAINTS") packages)"
+    canary_net live
+  else
+    unchanged "canary: OpenCanary $VH_HONEY_VERSION venv = $VH_HONEY_CONSTRAINTS (Python 3.13)"
+  fi
+  [[ $(incus config device get "$c" eth0 network) == "$VH_BACKNET_BRIDGE" &&
+     $(incus config device get "$c" eth0 ipv4.address) == "$ip" ]] || fail "canary: eth0 is not on $VH_BACKNET_BRIDGE at $ip"
+  unchanged "container $c: eth0 $VH_BACKNET_BRIDGE $ip"
+
+  local t
+  for t in apt-daily.timer apt-daily-upgrade.timer; do
+    if [[ $(ct_x "$c" systemctl is-enabled "$t" 2>/dev/null || true) == masked ]]; then unchanged "$c: $t masked"
+    else ct_x "$c" systemctl mask --now "$t" >/dev/null 2>&1; changed "$c: $t masked (no egress: it would only log CANARY-OUT)"; fi
+  done
+  common_ct "$c"
+  local rsy=$RSYSLOG_CHANGED oc=0 smb=0 unit=0
+  ct_install_file "$c" canary /etc/rsyslog.d/40-opencanary.conf && rsy=1
+  ct_install_file "$c" canary /etc/rsyslog.d/30-samba-audit.conf && rsy=1
+  [[ $rsy -eq 0 ]] || ct_rsyslog_apply "$c" /etc/rsyslog.d/40-opencanary.conf /etc/rsyslog.d/30-samba-audit.conf /etc/rsyslog.d/50-forward.conf
+
+  # the share: read-only, a few decoy files (their content is meaningless on purpose)
+  if ct_x "$c" test -f "$share/payroll-2026.xlsx"; then
+    unchanged "$c:$share (decoy files)"
+  else
+    ct_x "$c" sh -c "install -d -m 0755 '$share' && cd '$share' &&
+      head -c 18432 /dev/urandom > payroll-2026.xlsx && head -c 9216 /dev/urandom > vpn-accounts.kdbx &&
+      printf 'see vpn-accounts.kdbx\n' > README.txt && chmod 0444 *"
+    changed "$c:$share with decoy files"
+  fi
+  ct_install_file "$c" canary /etc/samba/smb.conf && smb=1
+  if [[ $smb -eq 1 ]]; then
+    ct_x "$c" testparm -s >/dev/null 2>"$WORK/testparm" || { sed 's/^/    /' "$WORK/testparm" >&2; ct_restore "$c" /etc/samba/smb.conf; fail "canary: testparm rejected smb.conf (previous file put back)"; }
+  fi
+  if [[ $(ct_x "$c" systemctl is-enabled nmbd.service 2>/dev/null || true) == masked ]]; then unchanged "$c: nmbd masked"
+  else ct_x "$c" systemctl mask --now nmbd.service >/dev/null 2>&1 || true; changed "$c: nmbd masked (no NetBIOS broadcasts)"; fi
+  if ! ct_unit_enable_now "$c" smbd.service && [[ $smb -eq 1 ]]; then
+    ct_x "$c" systemctl restart smbd.service; changed "$c: smbd restarted"
+  fi
+
+  ct_install_file "$c" canary /etc/opencanaryd/opencanary.conf && oc=1
+  ct_install_file "$c" canary /etc/systemd/system/opencanary.service && unit=1
+  [[ $unit -eq 0 ]] || ct_x "$c" systemctl daemon-reload
+  if ! ct_unit_enable_now "$c" opencanary.service && [[ $oc -eq 1 || $unit -eq 1 ]]; then
+    ct_x "$c" systemctl restart opencanary.service
+    changed "$c: opencanary restarted (configuration changed)"
+  fi
+  oc_listening "$c" "$VH_CANARY_SERVICES_SSH_PORT" "$VH_CANARY_SERVICES_MYSQL_PORT" "$VH_CANARY_SERVICES_HTTP_PORT" 445
+  say "canary: listening (ssh $VH_CANARY_SERVICES_SSH_PORT, smb 445, mysql $VH_CANARY_SERVICES_MYSQL_PORT, http $VH_CANARY_SERVICES_HTTP_PORT)"
+}
+
+# Monthly (docs/STATUS.md decision 32): security updates for the canary. Its apt timers are
+# masked and it has no egress, so nothing else updates it. Moves it to a dynamic address
+# (OpenCanary stopped), apt full-upgrade, back to its address, then the normal role run
+# (venv still = the constraints, files, services, listening).
+do_refresh_canary() {
+  local c=canary
+  incus info "$c" >/dev/null 2>&1 || fail "no canary container: run apply first"
+  oc_constraints
+  ct_x "$c" systemctl stop opencanary.service >/dev/null 2>&1 || true
+  canary_net provision
+  ct_x "$c" env DEBIAN_FRONTEND=noninteractive apt-get update -qq >/dev/null || { canary_net live; fail "canary: apt-get update failed"; }
+  local before after
+  # shellcheck disable=SC2016  # ${Package}/${Version} are dpkg-query's format
+  before=$(ct_x "$c" dpkg-query -W -f='${Package}=${Version}\n' | sha256sum | cut -c1-12)
+  ct_x "$c" env DEBIAN_FRONTEND=noninteractive apt-get full-upgrade -y -qq \
+    -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold >/dev/null ||
+    { canary_net live; fail "canary: apt-get full-upgrade failed"; }
+  # shellcheck disable=SC2016
+  after=$(ct_x "$c" dpkg-query -W -f='${Package}=${Version}\n' | sha256sum | cut -c1-12)
+  if [[ $before == "$after" ]]; then unchanged "canary: packages already current"
+  else changed "canary: packages upgraded (apt full-upgrade)"; fi
+  canary_net live
+  role_canary
+  phase_done
 }
 
 # ---------------------------------------------------------------------------
@@ -530,6 +682,7 @@ do_apply() {
   { command -v incus >/dev/null && incus info >/dev/null 2>&1; } || fail "Incus is not running (05-incus first)"
   [[ $(incus list logmon -f csv -c s 2>/dev/null) == RUNNING ]] || fail "logmon is not running (06-logmon first)"
   common_host
+  role_canary
   on honey && role_honey
   on ns && role_ns
   on www && role_www
@@ -544,6 +697,7 @@ do_status() {
   for b in "$VH_BACKNET_BRIDGE" "$VH_HONEYNET_BRIDGE"; do
     incus network forward list "$b" -f csv 2>/dev/null | sed "s/^/$PHASE  forward $b: /"
   done
+  say "canary: OpenCanary $(ct_x canary "$VH_HONEY_INSTALL_DIR/bin/pip" show opencanary 2>/dev/null | awk '/^Version:/ {print $2}'), $(ct_x canary systemctl is-active opencanary.service 2>/dev/null || true)"
   if incus info honey >/dev/null 2>&1; then
     say "honey: OpenCanary $(ct_x honey "$VH_HONEY_INSTALL_DIR/bin/pip" show opencanary 2>/dev/null | awk '/^Version:/ {print $2}'), $(ct_x honey systemctl is-active opencanary.service 2>/dev/null || true)"
   fi
@@ -560,6 +714,7 @@ do_status() {
 
 case $ACTION in
   apply) do_apply ;;
+  refresh-canary) do_refresh_canary ;;
   status) do_status ;;
-  *) echo "$PHASE: unknown action '$ACTION' (apply, status)" >&2; exit 2 ;;
+  *) echo "$PHASE: unknown action '$ACTION' (apply, refresh-canary, status)" >&2; exit 2 ;;
 esac

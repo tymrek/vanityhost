@@ -57,3 +57,7 @@ notify_to     = ["198.51.100.217"]
 
 [dns.mail]
 dmarc = "v=DMARC1; p=none; rua=mailto:dmarc@example.com"
+
+# 6. defcon in the lab never pages anyone: --dry-run, alerts only in its journal.
+[defcon]
+dry_run = true

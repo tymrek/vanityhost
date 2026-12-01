@@ -10,6 +10,11 @@ secrets   = "@@{defcon_secrets}"
 # Sources that are "us": home, WireGuard, backnet.
 trusted = @@{defcon_trusted}
 
+# defcon >= 0.4.1 (no built-in lists): internal ranges (a canary hit from one is DEFCON 1)
+# and container ranges (a unicast FWD-DROP from one is DEFCON 2).
+internal   = @@{defcon_internal}
+containers = @@{defcon_containers}
+
 silence_minutes     = @@{defcon_silence_minutes}   # no log lines this long -> DEFCON 2
 batch_minutes       = @@{defcon_batch_minutes}   # DEFCON 3 summary interval
 suppress_hours      = @@{defcon_suppress_hours}    # after ack/report, don't re-alert the same thing at the same level

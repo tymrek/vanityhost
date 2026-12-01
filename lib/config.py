@@ -17,7 +17,8 @@ import shlex
 import sys
 import tomllib
 
-ROLES = ("www", "ns", "logmon", "znc", "honey")
+ROLES = ("www", "ns", "logmon", "canary", "znc", "honey")
+REQUIRED_ROLES = ("logmon", "canary")   # can't be disabled: logging/alerting, the internal canary
 PUBLIC_ROLES = ("www", "ns", "honey")
 DOC_NETS = [ipaddress.ip_network(n) for n in
             ("192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24")]
@@ -124,10 +125,13 @@ def check(cfg):
         row("FAIL", "config.schema", f"schema_version = {sv!r}, expected 1")
 
     roles = enabled_roles(cfg)
-    if "logmon" in roles:
+    why = {"logmon": "all logging and alerting run there",
+           "canary": "the internal canary is mandatory: it is how lateral movement shows"}
+    missing = [r for r in REQUIRED_ROLES if r not in roles]
+    if not missing:
         row("PASS", "config.roles", "enabled: " + ", ".join(roles))
-    else:
-        row("FAIL", "config.roles", "roles.logmon must be enabled (all logging and alerting run there)")
+    for r in missing:
+        row("FAIL", "config.roles", f"roles.{r} must be enabled ({why[r]})")
 
     user = req(cfg, "host.admin_user")
     if re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", user) and user != "root":

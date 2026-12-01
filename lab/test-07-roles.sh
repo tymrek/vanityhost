@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # test-07-roles.sh: the 07-roles lab cases, each starting from snapshot 06-logmon.
 #
-# usage: lab/test-07-roles.sh [CASE...]      CASE = 1 to 6 (default: all)
+# usage: lab/test-07-roles.sh [CASE...]      CASE = 1 to 8 (default: all)
 #   1  normal run, then behaviour, from crash through lab/route-guard.sh:
 #      www   https on its public address (Caddy's local CA in the lab): HSTS, no Server
 #            header; the apex redirects to www; Debian's caddy 2.6.x; the access log
@@ -28,6 +28,14 @@
 #      lookups and log traffic, no FWD-DROP with DPT=5355 and none for multicast or
 #      broadcast (dropped unlogged) in the VM's kernel log for 5 min; a unicast block
 #      (www -> ns tcp/22) is still logged
+#   7  the internal canary: listens on 22/80/445/3306 at its backnet address; a probe from
+#      www is logged at logmon with www's real address, one from crash over the tunnel
+#      with crash's tunnel address; a non-existent backnet address gets "No route to host"
+#      in the prober and no FWD-DROP (ARP fails, the packet is never bridged), the control
+#      www -> ns tcp/22 is a FWD-DROP; the canary reaches only logmon:514 (the internet and
+#      the host: CANARY-OUT; www: FWD-DROP)
+#   8  refresh-canary: apt full-upgrade on a dynamic address, then back at its address with
+#      OpenCanary running and no egress
 #
 # Exit: 0 every case passed · 1 a case failed · 2 usage.
 
@@ -38,12 +46,18 @@ ROOT=$(dirname -- "$HERE")
 LAB=("$HERE/vbox-lab.sh")
 CFG=lab/lab.toml
 cd "$ROOT"
-read -r IP HOSTNAME DOMAIN WWW_PUB NS_PUB HONEY_PUB HONEY_IP RDIR OCV ZNC_IP ZNC_PORT ZNC_SECRET ZNC_DIR < <(python3 -I -c '
-import tomllib; c = tomllib.load(open("lab/lab.toml", "rb")); r = c["roles"]
+read -r IP HOSTNAME DOMAIN WWW_PUB NS_PUB HONEY_PUB HONEY_IP RDIR OCV ZNC_IP ZNC_PORT ZNC_SECRET ZNC_DIR \
+        CANARY WWW_IP NS_IP LOGMON_IP HOST_BACK MY_WG BACKNET < <(python3 -I -c '
+import ipaddress, tomllib
+c = tomllib.load(open("lab/lab.toml", "rb")); r = c["roles"]
+o = tomllib.load(open("lab/lab.override.toml", "rb"))
+me = [p["address"] for p in o["wireguard"]["peers"] if p["name"] == "crash-lab"][0]
 print(c["uplink"]["host_ip"], c["host"]["hostname"], c["site"]["domain"], r["www"]["public_ip"],
       r["ns"]["public_ip"], r["honey"]["public_ip"], r["honey"]["honeynet_ip"],
       c["logging"]["remote_dir"], c["honey"]["version"], r["znc"]["backnet_ip"], r["znc"]["port"],
-      c["secrets"]["znc_config_file"], r["znc"]["datadir"])')
+      c["secrets"]["znc_config_file"], r["znc"]["datadir"], r["canary"]["backnet_ip"], r["www"]["backnet_ip"],
+      r["ns"]["backnet_ip"], r["logmon"]["backnet_ip"], c["backnet"]["host_ip"],
+      ipaddress.ip_interface(me).ip, c["backnet"]["cidr"])')
 FAILED=()
 
 hr() { printf '\n======== %s\n' "$*"; }
@@ -52,44 +66,10 @@ bad() { printf 'FAIL  %s\n' "$*"; FAILED+=("$CASE: $*"); }
 run() { "${LAB[@]}" run "$@"; }
 indent() { sed 's/^/    /'; }
 guard() { "$HERE/route-guard.sh" "$1" >/dev/null || { echo "route guard refused $1" >&2; exit 3; }; }
-ZNC_GEN=$(cat <<'PY'
-import hashlib, os, secrets, sys
-path, port = sys.argv[1], sys.argv[2]
-if not os.path.exists(path):
-    salt, pw = secrets.token_hex(10), secrets.token_urlsafe(16)
-    h = hashlib.sha256((pw + salt).encode()).hexdigest()
-    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    os.write(fd, f"""// lab-only znc.conf (lab/test-07-roles.sh)
-Version = 1.9.1
-<Listener listener0>
-\tAllowIRC = true
-\tAllowWeb = false
-\tIPv4 = true
-\tIPv6 = false
-\tPort = {port}
-\tSSL = true
-</Listener>
-<User lab>
-\tAdmin = true
-\tNick = lab
-\t<Pass password>
-\t\tMethod = SHA256
-\t\tHash = {h}
-\t\tSalt = {salt}
-\t</Pass>
-</User>
-""".encode())
-    os.close(fd)
-PY
-)
 fresh() {
   "${LAB[@]}" restore 06-logmon 2>&1 | grep -v '%' || true
   "${LAB[@]}" push >/dev/null
-  # lab-only ZNC secret: one user with a random password (never printed), the listener on
-  # [roles.znc].port with SSL. Production's is the operator's own znc.conf.
-  # (the generator goes as an argument: `run` feeds sudo's password on stdin)
-  run python3 -I -c "$ZNC_GEN" "$ZNC_SECRET" "$ZNC_PORT" >/dev/null
+  "$HERE/lab-secrets.sh" >/dev/null   # lab-only secrets in the VM (never printed)
 }
 apply() { # prints the phase's output indented; returns its exit status
   local out rc
@@ -185,14 +165,14 @@ case1() {
   fi
 
   # heartbeats
-  run bash -c 'systemctl start heartbeat.service; for c in www ns znc honey; do incus exec $c -- systemctl start heartbeat.service; done' >/dev/null 2>&1 || true
+  run bash -c 'systemctl start heartbeat.service; for c in www ns znc honey canary; do incus exec $c -- systemctl start heartbeat.service; done' >/dev/null 2>&1 || true
   local h
-  for h in "$HOSTNAME" www ns znc honey; do
+  for h in "$HOSTNAME" www ns znc honey canary; do
     in_logmon "$h/heartbeat.log" "alive" && ok "heartbeat from $h at logmon" || bad "no heartbeat from $h"
   done
 }
 
-ids() { run bash -c 'for c in www ns honey; do for u in caddy named opencanary rsyslog; do
+ids() { run bash -c 'for c in www ns honey canary; do for u in caddy named opencanary smbd rsyslog; do
   incus exec $c -- systemctl show -p InvocationID --value $u 2>/dev/null | sed "s/^/$c $u /"; done; done' 2>/dev/null; }
 
 case2() {
@@ -289,9 +269,97 @@ case6() {
   [[ $out -ge 1 ]] && ok "unicast www -> ns tcp/22 still logged as FWD-DROP ($out lines)" || bad "unicast block not logged"
 }
 
-CASES=("$@"); [[ ${#CASES[@]} -gt 0 ]] || CASES=(1 2 3 4 5 6)
+# an OpenCanary HTTP login attempt on the canary, from container FROM or from crash ("-")
+canary_http() { # FROM TAG
+  local body="username=$2&password=x"
+  local req="printf 'POST /index.html HTTP/1.0\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: ${#body}\r\n\r\n$body' >&3"
+  if [[ $1 == - ]]; then
+    timeout 6 bash -c "exec 3<>/dev/tcp/$CANARY/80; $req; head -c 100 <&3" 2>/dev/null | head -n 1
+  else
+    run incus exec "$1" -- timeout 6 bash -c "exec 3<>/dev/tcp/$CANARY/80; $req; head -c 100 <&3" 2>/dev/null | head -n 1
+  fi
+}
+
+case7() {
+  hr "case 7: the internal canary"
+  fresh
+  apply | tail -n 1
+  local out tag="vh$RANDOM$RANDOM" t0 i
+  out=$(run bash -c "incus exec canary -- sh -c 'for p in 22 80 445 3306; do ss -Hltn \"sport = :\$p\" | grep -q . && echo \$p; done' | tr '\n' ' '")
+  [[ $out == "22 80 445 3306 " ]] && ok "canary listens on ssh 22, http 80, smb 445, mysql 3306" || bad "canary ports: $out"
+  out=$(run incus config device get canary eth0 ipv4.address)
+  [[ $out == "$CANARY" ]] && ok "canary on the backnet at $CANARY" || bad "canary address $out"
+
+  # 1. from www (backnet): the hit is logged with www's real source address
+  canary_http www "$tag-www" | indent
+  for ((i = 0; i < 10; i++)); do
+    out=$(run incus exec logmon -- sh -c "grep -h -- '$tag-www' $RDIR/canary/opencanary.log" 2>/dev/null) && break; sleep 2
+  done
+  grep -q "\"src_host\": \"$WWW_IP\"" <<<"$out" && ok "probe from www logged at logmon (canary/opencanary.log) with www's address $WWW_IP" ||
+    bad "probe from www not logged with $WWW_IP"
+  # 2. from the WireGuard side (crash over wg-lab): reachable, logged with crash's tunnel address
+  guard "$CANARY"
+  canary_http - "$tag-wg" | indent
+  for ((i = 0; i < 10; i++)); do
+    out=$(run incus exec logmon -- sh -c "grep -h -- '$tag-wg' $RDIR/canary/opencanary.log" 2>/dev/null) && break; sleep 2
+  done
+  grep -q "\"src_host\": \"$MY_WG\"" <<<"$out" && ok "probe over WireGuard logged with crash's tunnel address $MY_WG" ||
+    bad "probe over WireGuard not logged with $MY_WG"
+
+  # 3. a non-existent backnet address: nothing answers ARP, so the packet never reaches the
+  #    bridge and nothing is logged (scans of empty addresses are invisible to the firewall;
+  #    the canary is what catches a sweep). Control: www -> ns tcp/22 is a FWD-DROP.
+  local ghost
+  ghost=$(python3 -I -c 'import ipaddress,sys; n=ipaddress.ip_network(sys.argv[1]); print(n.network_address + 250)' "$BACKNET")
+  t0=$(run date +%s)
+  out=$(run incus exec www -- timeout 4 bash -c "</dev/tcp/$ghost/22" 2>&1) || true
+  echo "    www -> $ghost:22: ${out##*: }"
+  run incus exec www -- timeout 3 bash -c "</dev/tcp/$NS_IP/22" >/dev/null 2>&1 || true
+  sleep 3
+  out=$(run bash -c "journalctl -k --since @$t0 --no-pager | grep FWD-DROP" 2>&1) || true
+  ! grep -q "DST=$ghost " <<<"$out" && grep -q "No route to host" <<<"$(run incus exec www -- timeout 4 bash -c "</dev/tcp/$ghost/22" 2>&1 || true)" &&
+    ok "non-existent $ghost: 'No route to host' in www (ARP fails), no FWD-DROP (never bridged)" || bad "non-existent address: unexpected result"
+  grep -q "SRC=$WWW_IP DST=$NS_IP .*DPT=22 " <<<"$out" && ok "control: www -> ns tcp/22 is a FWD-DROP" || bad "control FWD-DROP missing"
+
+  # 4. the canary reaches nothing but logmon:514
+  t0=$(run date +%s)
+  local dst res
+  for dst in 1.1.1.1/443 "$WWW_IP/80" "$HOST_BACK/53" "$LOGMON_IP/514"; do
+    res=$(run incus exec canary -- timeout 4 bash -c "</dev/tcp/$dst" >/dev/null 2>&1 && echo open || echo blocked)
+    echo "    canary -> $dst: $res"
+    if [[ $dst == "$LOGMON_IP/514" ]]; then
+      [[ $res == open ]] && ok "canary -> logmon:514 open" || bad "canary can't reach logmon:514"
+    else
+      [[ $res == blocked ]] && ok "canary -> $dst blocked" || bad "canary reached $dst"
+    fi
+  done
+  sleep 3
+  out=$(run bash -c "journalctl -k --since @$t0 --no-pager | grep -E 'CANARY-OUT|FWD-DROP' | grep 'SRC=$CANARY '" 2>&1) || true
+  grep -q "CANARY-OUT: .*DST=1.1.1.1 " <<<"$out" && grep -q "CANARY-OUT: .*DST=$HOST_BACK " <<<"$out" &&
+    ok "canary egress to the internet and the host logged as CANARY-OUT" || bad "no CANARY-OUT lines"
+  grep -q "FWD-DROP: .*SRC=$CANARY DST=$WWW_IP " <<<"$out" && ok "canary -> www dropped by bridge isolate (FWD-DROP)" || bad "canary -> www not logged"
+}
+
+case8() {
+  hr "case 8: refresh-canary (the monthly security update)"
+  fresh
+  apply | tail -n 1
+  local out rc
+  out=$(run phases/07-roles.sh -c "$CFG" refresh-canary 2>&1) && rc=0 || rc=$?
+  printf '%s\n' "$out" | grep -E 'canary:|FAIL|done' | grep -v '  unchanged  container' | indent
+  [[ $rc -eq 0 ]] && grep -qE "canary: (packages upgraded|packages already current)" <<<"$out" &&
+    ok "refresh-canary ran apt full-upgrade on a dynamic address (rc=0)" || bad "refresh-canary failed (rc=$rc)"
+  out=$(run bash -c 'echo "addr: $(incus config device get canary eth0 ipv4.address)"
+    echo "oc: $(incus exec canary -- systemctl is-active opencanary)"
+    incus exec canary -- timeout 4 bash -c "</dev/tcp/1.1.1.1/443" 2>/dev/null && echo "egress: open" || echo "egress: blocked"' 2>&1) || true
+  printf '%s\n' "$out" | indent
+  grep -q "^addr: $CANARY" <<<"$out" && grep -q "^oc: active" <<<"$out" && grep -q "^egress: blocked" <<<"$out" &&
+    ok "canary back at $CANARY, OpenCanary running, no egress" || bad "canary not back as it was"
+}
+
+CASES=("$@"); [[ ${#CASES[@]} -gt 0 ]] || CASES=(1 2 3 4 5 6 7 8)
 for CASE in "${CASES[@]}"; do
-  case $CASE in 1) case1 ;; 2) case2 ;; 3) case3 ;; 4) case4 ;; 5) case5 ;; 6) case6 ;; *) sed -n '2,/^$/s/^# \{0,1\}//p' "$0" >&2; exit 2 ;; esac
+  case $CASE in 1) case1 ;; 2) case2 ;; 3) case3 ;; 4) case4 ;; 5) case5 ;; 6) case6 ;; 7) case7 ;; 8) case8 ;; *) sed -n '2,/^$/s/^# \{0,1\}//p' "$0" >&2; exit 2 ;; esac
 done
 hr "summary"
 if [[ ${#FAILED[@]} -eq 0 ]]; then echo "all cases passed: ${CASES[*]}"; exit 0; fi

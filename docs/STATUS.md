@@ -151,13 +151,17 @@ Last updated: 2026-11-30. Plan and rules: `CLAUDE.md`. Reference system: `~/clus
 | 20 | OpenCanary (2026-12-01) | Pinned to production's environment: opencanary **0.9.10**, production's full `pip freeze` (2026-12-01) as `roles/honey/constraints.txt`, a **Python 3.13** venv at `[honey].install_dir` (no fallback to another Python). After install the venv's freeze must match the file exactly (missing, extra or different-version packages fail the role). Upgrades: test a new freeze in the lab, then replace the file. Settings `[honey].version`, `[honey].constraints`. |
 | 21 | Caddy (2026-12-01) | Production runs Debian's `caddy` 2.6.2-12+deb13u1 (trixie/main + trixie-security, stock modules, no xcaddy). Install Debian's package, **not pinned** to a revision: it follows trixie-security via unattended-upgrades, like production. Post-install check: `caddy version` must start with `2.6.`, else the role fails (catches a third-party repo or a manual binary). |
 | 22 | Internal canary (2026-12-01, planned; corrected the same day) | **Mandatory, not optional.** A `canary` role, always installed: `config.py` check fails if it's disabled, like logmon. No `honey.mode` setting (dropped). The public honeypot (`honey`) stays an independent on/off role. The canary: a container on the backnet (example address .230) running OpenCanary with tempting fake services (SSH, SMB, MySQL, an HTTP admin page). In the `bridge isolate` table any backnet or WireGuard source may reach the canary; the canary may reach only logmon:514. The minimal render variant becomes **logmon + canary**, and the role-off render tests must show that the canary can't be removed. Lab test: from www, probe the canary → the hit is logged with www's real source address; probe a non-existent backnet address → FWD-DROP; the canary reaches nothing but logmon. Once it passes in the lab: a production fix set in `~/cluster_docs/fixes/`, not applied. |
-| 23 | defcon 0.4.1 (planned) | (a) Any canary or honeypot hit from an internal source (the backnet or WireGuard ranges) pages **DEFCON 2**. (b) `internal-blocked` is raised to DEFCON 2 when the source is a container. (c) The built-in `trusted` list is removed (see R2): trusted comes only from `defcon.toml`. |
+| 23 | defcon 0.4.1 | Superseded in its levels by the DEFCON doctrine (30). Also in 0.4.1: the built-in `trusted` list is removed (see R2; it held a real address): `trusted`, `internal` (backnet, honeynet, WireGuard) and `containers` (backnet, honeynet) come only from `defcon.toml`, rendered by vanityhost. |
 | 24 | Site migration (later) | A site-migration script following the production migration plan: scan, manifest, dry run, execute, verify (the URLs seen in the access logs, plus the security headers), then cutover. |
 | 25 | Container LLMNR/mDNS (2026-12-01) | The Debian 13 image runs systemd-resolved with LLMNR, so containers probe each other on 5355 and `bridge isolate` logged every probe as FWD-DROP (lab: 144 lines a minute). Every container's baseline gets `/etc/systemd/resolved.conf.d/vanityhost.conf` (`LLMNR=no`, `MulticastDNS=no`), installed by `phases/ct.sh`. 07 lab test: no FWD-DROP with DPT=5355 over 5 minutes. |
 | 26 | Isolation: link noise (2026-12-01) | In `bridge isolate`, `meta pkttype { broadcast, multicast } drop` silently, before the FWD-DROP log rule (IGMP, IPv6 RS/MLD, DHCP broadcasts were logged). IPv6 stays on. ARP and IPv6 neighbour discovery are accepted earlier in the chain, so container-to-logmon traffic is unaffected. 07 lab test: no multicast/broadcast FWD-DROP over 5 minutes, and a unicast block (www -> ns tcp/22) is still logged. |
 | 27 | ZNC config (2026-12-01) | `znc.conf` comes from `[secrets].znc_config_file`: pushed 0600 znc:znc, never printed. ZNC rewrites its own copy, so the phase installs it again only when the secret changes (sha256 recorded in the state dir); edits made inside ZNC last until then. |
 | 28 | Caddy security headers on errors (2026-12-01) | The headers and `-Server` live in a `(security_headers)` snippet imported by the site and by `handle_errors`: Caddy's own 404s carried no HSTS and a `Server` header (production too: same Caddyfile and version). 07 lab test: a 404 carries HSTS and no Server header. |
 | 29 | Production fix set order (2026-12-01, planned, not applied) | One set in `~/cluster_docs/fixes/`, written once the canary passes in the lab: (1) the containers' resolved drop-in (25), (2) the isolation link-noise drop (26), (3) the Caddy snippet (28), (4) the internal canary (22), (5) defcon 0.4.1 (23) last, so the noise is gone before `internal-blocked` from a container pages DEFCON 2. |
+| 30 | DEFCON doctrine (2026-12-01, defcon 0.4.1) | **DEFCON 1 = confirmed compromise; the response is a full rebuild on a clean server** (not cleanup in place). Triggers: a successful SSH login from an untrusted address; **any canary hit from an internal source** (backnet or WireGuard ranges); **a container touching the public honeypot** (`honey-internal`, raised from 2 on 2026-12-01). **DEFCON 2 = investigate now.** Triggers: a container-sourced unicast block on the backnet (`internal-blocked`; promote to DEFCON 1 after a few weeks with no false positives); honeypot or canary egress (a SYN out: HONEY-OUT / CANARY-OUT); a new account; log silence (a host or logmon gone quiet). |
+| 31 | Planned, not built (2026-12-01) | (a) A written **DEFCON 1 runbook** (rebuild on a clean server: what to preserve for forensics, which keys and secrets to rotate, the restore order). (b) **Off-box backups** for production. (c) **AIDE** file-integrity monitoring on the host, covering the containers' rootfs; only changes from signed repositories count as legitimate; **any new apt source or key is DEFCON 1**; the baseline is kept off the box; a missing report alerts; periodic verification from rescue media. (d) **Decoy credential files** watched by auditd: any access is DEFCON 1. |
+| 32 | Canary security updates (2026-12-01) | The canary has no egress and its apt timers are masked, so nothing updates it on its own. **Monthly:** `sudo phases/07-roles.sh -c CONFIG refresh-canary` (a dynamic address with OpenCanary stopped, `apt-get full-upgrade`, back to its address, then the canary role as in apply: venv = constraints, files, services, listening). A plain re-run of apply only repairs drift; it doesn't upgrade. |
+| 33 | Secrets in tool output (2026-12-01) | `tools/golden-diff.py` masks secret values in all output (honeycreds, passwords and password hashes, WireGuard keys, ZNC Hash/Salt, tokens, webhooks, ntfy topics); `tools/test-golden-diff-mask.py` checks it (unit cases + an end-to-end run with fake secrets). Production's honeycreds were exposed in a session before this: `~/cluster_docs/fixes/2026-12-01-rotate-honeycreds/` (written, lab-tested, not applied). defcon builds go through `tools/build-defcon.sh` (from a clean commit of `~/Rust/defcon`, now a local git repo with the 0.1.0-0.4.1 history; it writes `[defcon].binary_sha256` into private.toml itself and regenerates lab.toml). |
 
 ## Not settings (by design)
 
@@ -461,7 +465,38 @@ VM on crash, which stays on 23.10 for now.
      through a pipe, so its /etc/hosts change wasn't counted.
    - Found and fixed (decision 28): Caddy's own 404s carried neither the configured
      headers (no HSTS) nor the `-Server` removal; production likely too.
-10. After P1: **P2, customer console** (added to `docs/ROADMAP.md` 2026-11-30). A restricted
+10. **Internal canary (decision 22): done in the lab (2026-12-01).** Role `canary`, required
+    (config.py check and render refuse it disabled; `tools/test-render-variants.py`: full,
+    honey/znc off and the minimal logmon + canary variant render, canary-off and logmon-off
+    are refused). Backnet .230, OpenCanary 0.9.10 in the honey environment (shared
+    install helpers), fake SSH, SMB (Samba full_audit, decoy share), MySQL, an HTTP admin
+    page; apt timers and nmbd masked; provisioning on a dynamic address because the
+    firewall keys on .230. Firewall: `bridge isolate` lets any backnet source reach it,
+    WireGuard may reach it, it may reach only logmon:514 and DHCP; anything else is
+    CANARY-OUT. `lab/test-07-roles.sh` case 7: a probe from www logged with www's address,
+    one over WireGuard with crash's tunnel address; the canary reaches only logmon:514.
+    **A non-existent backnet address gives no FWD-DROP** (the plan expected one): the
+    prober's ARP fails ("No route to host") and nothing is bridged, so sweeps of empty
+    addresses are invisible to the firewall; the canary is what catches them. All seven
+    07 cases pass. Snapshot `07-roles` retaken.
+11. **Phase 08-defcon on defcon 0.4.1: done in the lab (2026-12-01).** defcon 0.4.1
+    (`~/Rust/defcon`, source tarball in `~/cluster_docs/defcon/`): the doctrine (decision 30),
+    no built-in trusted list, `internal`/`containers` keys, 12 unit tests. The phase pins
+    the binary by sha256 (`[defcon].binary_file`, `binary_sha256`), validates the config
+    with `--replay /dev/null` before a restart, creates a placeholder secrets file only if
+    none exists (never printed). The lab runs it with `--dry-run` (`[defcon].dry_run`):
+    nothing is ever sent. `lab/test-08-defcon.sh`: canary hit -> DEFCON 1, www -> ns block
+    -> DEFCON 2, canary egress -> DEFCON 2, useradd -> DEFCON 2, an untrusted sshd login
+    line -> DEFCON 1, no multicast/broadcast alerts; idempotent; a wrong sha256 refused.
+    Rebuilt after `honey-internal` became DEFCON 1 (decision 30); cases 1 and 3 re-run.
+    Snapshot `08-defcon` taken.
+12. **Production fix set written, not applied:** `~/cluster_docs/fixes/2026-12-01-canary-defcon/`,
+    the order of decision 29: (1) resolved drop-in, (2) isolate link noise, (3) Caddy
+    headers, (4) the canary, (5) defcon 0.4.1; each with an undo, each refusing if its
+    target changed since the 2026-12-01 snapshot. Not dry-run in the lab (the scripts check
+    production's file hashes); parts 4 and 5 follow the code the lab tests exercise.
+13. Plan step 4 onward: 09-viewers next.
+14. After P1: **P2, customer console** (added to `docs/ROADMAP.md` 2026-11-30). A restricted
    viewer user (`restrict,command="vh-view"`; the dispatcher allows only
    `weblog -w -n N`, `attackcheck N`, `dnscheck`, `status`, with validated arguments;
    sudoers limited to those scripts), WireGuard viewer peers firewalled to host SSH only,

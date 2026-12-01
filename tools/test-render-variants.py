@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""Role-off render tests, on config.example.toml (no private values).
+
+usage: python3 -I tools/test-render-variants.py
+
+Variants:
+  full        every role on                              -> renders; canary present
+  no-honey-znc  honey and znc off                        -> renders; no honey/znc files
+  minimal     only the required roles: logmon + canary   -> renders; no www/ns/znc/honey
+              files, no public forwards in nftables, the canary's firewall rules present
+  no-canary   roles.canary.enabled = false               -> config.py check FAILs and
+                                                            render refuses
+  no-logmon   roles.logmon.enabled = false               -> the same
+Every rendered variant: the canary's files, its srchost.json entry, its CANARY-OUT
+rules and its isolate rule are present (the canary can't be removed).
+
+Exit: 0 every variant behaved · 1 a variant didn't.
+"""
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+EXAMPLE = os.path.join(ROOT, "config.example.toml")
+OFF_ALL = ("www", "ns", "znc", "honey")
+
+FAILED = []
+
+
+def ok(msg):
+    print(f"PASS  {msg}")
+
+
+def bad(msg):
+    print(f"FAIL  {msg}")
+    FAILED.append(msg)
+
+
+def variant(text, off):
+    """config.example.toml with [roles.<r>] enabled = false for each r in off."""
+    lines = text.split("\n")
+    for r in off:
+        head = next((i for i, l in enumerate(lines) if l.split("#")[0].strip() == f"[roles.{r}]"), None)
+        i = head + 1 if head is not None else len(lines)
+        while i < len(lines) and not lines[i].lstrip().startswith("["):
+            m = re.match(r"^(enabled\s*=\s*)true\b(.*)$", lines[i])
+            if m:
+                lines[i] = m.group(1) + "false" + m.group(2)
+                break
+            i += 1
+        else:
+            sys.exit(f"test-render-variants: no `enabled = true` under [roles.{r}] in config.example.toml")
+    return "\n".join(lines)
+
+
+def run(argv):
+    p = subprocess.run([sys.executable, "-I", "-B"] + argv, capture_output=True, text=True, cwd=ROOT)
+    return p.returncode, p.stdout + p.stderr
+
+
+def render(name, off, tmp):
+    cfg = os.path.join(tmp, f"{name}.toml")
+    out = os.path.join(tmp, f"{name}.out")
+    with open(cfg, "w") as f:
+        f.write(variant(open(EXAMPLE).read(), off))
+    rc_c, out_c = run(["lib/config.py", "check", cfg])
+    rc_r, out_r = run(["lib/render.py", cfg, out])
+    return cfg, out, rc_c, out_c, rc_r, out_r
+
+
+def canary_present(name, out):
+    need = ["canary/etc/opencanaryd/opencanary.conf", "canary/etc/samba/smb.conf",
+            "canary/etc/rsyslog.d/40-opencanary.conf", "canary/etc/systemd/resolved.conf.d/vanityhost.conf"]
+    missing = [p for p in need if not os.path.exists(os.path.join(out, p))]
+    nft = open(os.path.join(out, "host/etc/nftables.conf")).read()
+    iso = open(os.path.join(out, "host/etc/nftables-isolate.nft")).read()
+    src = open(os.path.join(out, "logmon/etc/rsyslog.d/srchost.json")).read()
+    checks = {
+        "canary files": not missing,
+        "CANARY-OUT in input and forward": nft.count('log prefix "CANARY-OUT: "') == 2,
+        "WireGuard -> canary": "ip daddr $CANARY accept" in nft,
+        "isolate: backnet -> canary": "# any backnet source may reach the canary" in iso,
+        "srchost.json: canary": '"value": "canary"' in src,
+    }
+    for what, good in checks.items():
+        (ok if good else bad)(f"{name}: {what}" + (f" (missing {missing})" if what == "canary files" and missing else ""))
+
+
+def main():
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, off in (("full", ()), ("no-honey-znc", ("honey", "znc")), ("minimal", OFF_ALL)):
+            cfg, out, rc_c, out_c, rc_r, out_r = render(name, off, tmp)
+            if rc_r != 0:
+                bad(f"{name}: render failed: {out_r.strip()[-200:]}")
+                continue
+            ok(f"{name}: renders ({out_r.strip().splitlines()[-1].split(' -> ')[0]})")
+            if "\tFAIL\t" in out_c or rc_c != 0 and "config.roles" in out_c:
+                bad(f"{name}: config.py check reports a role failure")
+            canary_present(name, out)
+            for r in off:
+                if os.path.isdir(os.path.join(out, r)):
+                    bad(f"{name}: {r} files rendered although {r} is off")
+            if off:
+                ok(f"{name}: no files for {', '.join(off)}")
+            if name == "minimal":
+                nft = open(os.path.join(out, "host/etc/nftables.conf")).read()
+                (ok if "ct status dnat" not in nft else bad)("minimal: no public forwards (no dnat accepts)")
+        for name, off, role in (("no-canary", ("canary",), "canary"), ("no-logmon", ("logmon",), "logmon")):
+            cfg, out, rc_c, out_c, rc_r, out_r = render(name, off, tmp)
+            msg = f"roles.{role} must be enabled"
+            (ok if re.search(rf"FAIL\s+config\.roles\s+{re.escape(msg)}", out_c) else bad)(
+                f"{name}: config.py check FAILs ({msg})")
+            (ok if rc_r != 0 and msg in out_r else bad)(f"{name}: render refuses ({msg})")
+    if FAILED:
+        print(f"FAILED: {len(FAILED)}")
+        return 1
+    print("all variants behaved")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
