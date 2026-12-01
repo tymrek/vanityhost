@@ -299,7 +299,7 @@ VM on crash, which stays on 23.10 for now.
      (unit / by hand / absent), arms the PID-1 rollback, brings `wg0` up from a pending
      copy (`wg-quick up <path>`); nothing in /etc yet. Idempotent when config, /etc, live
      interface (address, port, public key, peers) and unit match the confirmed state.
-   - `confirm` (new SSH session): /etc/wireguard/wg0.conf (0600, no PrivateKey), a
+   - `confirm` (new SSH session, over the tunnel since the change below): /etc/wireguard/wg0.conf (0600, no PrivateKey), a
      `wg-quick@wg0` drop-in with an empty ExecReload (Debian's reload is
      `wg syncconf %i <(wg-quick strip %i)`, which drops the PostUp key), then
      `enable --now wg-quick@wg0` (a sub-second bounce).
@@ -330,6 +330,23 @@ VM on crash, which stays on 23.10 for now.
    - Known behaviour: confirm restarts wg0, so peers' sessions are void until they
      re-handshake (seconds; WireGuard retries on its own). The first test right after the
      confirm timed out in that gap; the test now waits up to 60 s for tcp/22.
+   - **Confirm only over the tunnel (2026-12-01).** `confirm` refuses unless the SSH
+     session's source (lib/session.sh) is inside the `[wireguard].address` network, with
+     a message naming the tunnel address to use; the timer stays armed. It now enables
+     the unit, records the phase and prints the result first, then hands wg0 over
+     (`wg-quick down` pending, `systemctl start wg-quick@wg0`) in a transient PID-1 unit
+     `vanityhost-wg-handover`, so a session dropping in the stall can't stop it halfway;
+     if the unit fails to start, the pending copy is brought back up and logged at
+     auth.crit. `lab/vbox-lab.sh run` takes `VH_LAB_VIA=<tunnel address>` (route guard).
+     `lab/test-04-wireguard.sh` now confirms over crash's wg-lab: snapshot `03-firewall`
+     has no key, so cases 1-3 carry the VM key from snapshot `04-wireguard` (in memory,
+     over SSH stdin, never printed or written on crash) so wg-lab's peer key matches.
+     New case 4: no carried key (apply generates one), a confirm from a new plain SSH
+     session from .217 is refused; timer, pending state and pending wg0 unchanged, /etc
+     and the unit untouched. All four cases pass: case 1 confirm session from 10.120.0.2,
+     output order confirmed → handing → now run by the unit; case 3 rollback 133 s by the
+     VM journal (earlier runs 121 s; crash's polls were also slow, 11-15 s apart, so
+     likely a slow VM; the case 3 journal was gone after case 4's restore; watch it).
 6. Plan step 4 onward: 05-incus next.
 7. After P1: **P2, customer console** (added to `docs/ROADMAP.md` 2026-11-30). A restricted
    viewer user (`restrict,command="vh-view"`; the dispatcher allows only

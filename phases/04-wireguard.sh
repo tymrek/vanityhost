@@ -15,11 +15,18 @@
 #      PID-1 rollback timer (phases/revert.sh), then bring the interface up from a pending
 #      copy (`wg-quick up $WG/pending.d/<if>.conf`). /etc is not written yet.
 # confirm
-#   Only from a NEW SSH session (phases/revert.sh). Cancels the timer, checks the live
-#   interface is the applied one, installs /etc/wireguard/<if>.conf (0600) and a
-#   wg-quick@<if> drop-in with an empty ExecReload, then hands the interface to the unit
-#   (`wg-quick down`, `systemctl enable --now wg-quick@<if>`: a sub-second bounce that an
-#   SSH session over the tunnel survives).
+#   Only from a NEW SSH session (phases/revert.sh) that comes in over the tunnel: its
+#   source address (lib/session.sh) must be inside the [wireguard].address network, which
+#   proves the applied tunnel carries an admin session. Plain SSH to the public address is
+#   refused. Cancels the timer, checks the live interface is the applied one, installs
+#   /etc/wireguard/<if>.conf (0600) and a wg-quick@<if> drop-in with an empty
+#   ExecReload, enables the unit, records the phase and prints the result. Only then it
+#   hands the interface to the unit: `wg-quick down` of the pending copy and
+#   `systemctl start wg-quick@<if>`, in a transient unit run by PID 1 (so a session that
+#   drops meanwhile can't stop it halfway). The restart voids the peers' sessions, so the
+#   tunnel (this SSH session too) stalls for a few seconds until they handshake again.
+#   If the unit fails to start, the handover brings the pending copy back up and logs at
+#   auth.crit.
 #   Why the drop-in: Debian's unit reloads with `wg syncconf %i <(wg-quick strip %i)`.
 #   The stripped config has no PrivateKey (PostUp loads it), so a reload would remove the
 #   key and kill the tunnel. With the drop-in, `systemctl reload` is refused; config
@@ -131,12 +138,25 @@ do_apply() {
   fi
   live > "$WG/pending.live"
   changed "$IF up from the pending config: $(grep -c '^peer:' "$WG/pending.live") peer(s), $(sed -n 's/^address: //p' "$WG/pending.live")"
-  say "PENDING: confirm from a NEW SSH session within ${TIMEOUT}s:  sudo $0 -c $CONFIG confirm"
+  say "PENDING: confirm within ${TIMEOUT}s from a NEW SSH session over the tunnel (to ${VH_WIREGUARD_ADDRESS%/*}):  sudo $0 -c $CONFIG confirm"
   say "done: $N_CHANGED changed, $N_UNCHANGED unchanged (not confirmed yet)"
+}
+
+in_tunnel_net() { # ADDR: inside the [wireguard].address network?
+  python3 -I -c 'import ipaddress,sys
+try: a = ipaddress.ip_address(sys.argv[1])
+except ValueError: sys.exit(1)
+a = getattr(a, "ipv4_mapped", None) or a
+sys.exit(a not in ipaddress.ip_interface(sys.argv[2]).network)' "$1" "$VH_WIREGUARD_ADDRESS"
 }
 
 do_confirm() {
   revert_require_new_session
+  local net
+  net=$(python3 -I -c 'import ipaddress,sys; print(ipaddress.ip_interface(sys.argv[1]).network)' "$VH_WIREGUARD_ADDRESS")
+  in_tunnel_net "$VH_SESSION_SOURCE" ||
+    fail "confirm must come over the tunnel: this SSH session is from ${VH_SESSION_SOURCE:-an unknown address}, not from $net. Connect to ${VH_WIREGUARD_ADDRESS%/*} over $IF and confirm there (the timer is still armed)"
+  say "session from $VH_SESSION_SOURCE: inside $net (over the tunnel)"
   revert_cancel
   [[ "$(live)" == "$(cat "$WG/pending.live")" ]] ||
     fail "$IF differs from the applied one (changed meanwhile): run apply again"
@@ -144,18 +164,34 @@ do_confirm() {
   [[ $(sha256sum < "$src" | cut -d' ' -f1) == "$REV_APPLY_SHA256" ]] ||
     fail "the rendered $IF.conf changed since the apply: run apply again"
   persist
-  # hand the interface to the unit
-  wg-quick down "$WG/pending.d/$IF.conf" >/dev/null 2>&1 || fail "wg-quick down (pending) failed"
-  systemctl enable --now "$UNIT" >/dev/null 2>&1 || fail "systemctl enable --now $UNIT"
-  changed "$UNIT enabled and started"
-  live > "$WG/confirmed.live"
-  cmp -s "$WG/confirmed.live" "$WG/pending.live" ||
-    fail "$IF from $CONF differs from the applied one"
+  cmp -s "$src" "$WG/pending.d/$IF.conf" || fail "$CONF differs from the pending copy"
+  systemctl enable "$UNIT" >/dev/null 2>&1 || fail "systemctl enable $UNIT"
+  cp "$WG/pending.live" "$WG/confirmed.live"
   echo "$REV_APPLY_SHA256" > "$WG/confirmed.sha256"
-  rm -rf "$WG/pending.d" "$WG/pending.live"
+  rm -f "$WG/pending.live"
   revert_finish
   changed "confirmed ($REV_APPLY_SHA256)"
   phase_done
+  say "handing $IF to $UNIT now: the tunnel stalls for a few seconds until the peers handshake again"
+
+  # The handover runs in a transient unit (PID 1). If this session drops while the tunnel
+  # restarts, the handover still completes; on failure it brings the pending copy back.
+  trap '' HUP PIPE
+  local tag=vanityhost-${PHASE#*-} rc=0
+  systemd-run --quiet --collect --wait --unit=vanityhost-wg-handover \
+    -p StandardOutput=journal -p StandardError=journal /bin/sh -c "
+      wg-quick down '$WG/pending.d/$IF.conf' 2>/dev/null || ip link del dev '$IF' 2>/dev/null
+      if systemctl start '$UNIT'; then
+        rm -rf '$WG/pending.d'
+        logger -p auth.info -t $tag 'confirmed; $IF handed to $UNIT'
+      else
+        wg-quick up '$WG/pending.d/$IF.conf'
+        logger -p auth.crit -t $tag 'confirmed, but $UNIT failed to start: pending $IF brought back up'
+        exit 1
+      fi" || rc=$?
+  [[ $rc -eq 0 ]] || fail "$UNIT failed to start; the pending $IF was brought back up (journalctl -u vanityhost-wg-handover)"
+  [[ "$(live)" == "$(cat "$WG/confirmed.live")" ]] || fail "$IF from $CONF differs from the applied one"
+  say "$IF now run by $UNIT ($(unit_state))"
 }
 
 do_status() {

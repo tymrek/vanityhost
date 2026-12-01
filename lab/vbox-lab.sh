@@ -14,7 +14,9 @@
 #   push        copy preflight.sh, lib/, phases/, templates/ and lab/lab.toml to ~/vanityhost
 #               in the VM (replaces the previous copy)
 #   run CMD...  run CMD as root in the VM's ~/vanityhost (sudo; the password comes from
-#               lab/vbox/build/credentials on stdin and is never printed); exit status is CMD's
+#               lab/vbox/build/credentials on stdin and is never printed); exit status is CMD's.
+#               With VH_LAB_VIA=ADDR it connects to ADDR instead (the VM's tunnel address,
+#               over crash's wg-lab), after lab/route-guard.sh accepts ADDR
 #   start | stop | status
 #
 # As root (sudo), the crash-side changes. Each one prints exactly what it does first:
@@ -478,6 +480,7 @@ vm_push() {
 
 vm_run() { # CMD...
   need_user
+  local IP=${VH_LAB_VIA:-$IP}   # guard and vm_ssh see this one
   guard
   [[ $# -ge 1 ]] || usage
   [[ -s $BUILD/credentials ]] || die "no $BUILD/credentials"
