@@ -327,6 +327,70 @@ fn strip_ansi(s: &str) -> String {
 
 /// IPv4/IPv6 addresses in a log line, in order, without duplicates. Handles
 /// `SRC=1.2.3.4`, `1.2.3.4:443`, `[2001:db8::1]:443` and plain tokens.
+/// http(s) URLs in a log line (byte ranges in the ANSI-stripped text). A URL ends at
+/// whitespace, a quote or a closing bracket; trailing punctuation is not part of it.
+fn url_ranges(text: &str) -> Vec<std::ops::Range<usize>> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while let Some(off) = text[i..].find("http") {
+        let start = i + off;
+        let rest = &text[start..];
+        if !(rest.starts_with("http://") || rest.starts_with("https://")) {
+            i = start + 4;
+            continue;
+        }
+        let len = rest.find(|c: char| c.is_whitespace() || "\"'<>()[]{}`".contains(c)).unwrap_or(rest.len());
+        let url = rest[..len].trim_end_matches(|c: char| ".,;:!?".contains(c));
+        if url.len() > "https://".len() {
+            out.push(start..start + url.len());
+        }
+        i = start + len.max(1);
+    }
+    out
+}
+
+fn find_urls(line: &str) -> Vec<String> {
+    let t = strip_ansi(line);
+    let mut v: Vec<String> = Vec::new();
+    for r in url_ranges(&t) {
+        let u = t[r].to_string();
+        if !v.contains(&u) {
+            v.push(u);
+        }
+    }
+    v
+}
+
+/// Underline URLs in a laid-out line (works on the visible text, so ANSI colours stay).
+fn mark_urls(job: &mut LayoutJob, link: Color32) {
+    let urls = url_ranges(&job.text);
+    if urls.is_empty() {
+        return;
+    }
+    let mut out = Vec::new();
+    for sec in job.sections.drain(..) {
+        let mut cuts = vec![sec.byte_range.start, sec.byte_range.end];
+        for u in &urls {
+            for b in [u.start, u.end] {
+                if b > sec.byte_range.start && b < sec.byte_range.end {
+                    cuts.push(b);
+                }
+            }
+        }
+        cuts.sort_unstable();
+        cuts.dedup();
+        for w in cuts.windows(2) {
+            let mut f = sec.format.clone();
+            if urls.iter().any(|u| u.start <= w[0] && w[1] <= u.end) {
+                f.color = link;
+                f.underline = egui::Stroke::new(1.0_f32, link);
+            }
+            out.push(egui::text::LayoutSection { leading_space: 0.0_f32, byte_range: w[0]..w[1], format: f });
+        }
+    }
+    job.sections = out;
+}
+
 fn find_ips(line: &str) -> Vec<String> {
     let clean = strip_ansi(line);
     let mut out: Vec<String> = Vec::new();
@@ -649,6 +713,7 @@ impl eframe::App for App {
             }
 
             let row_h = ui.text_style_height(&egui::TextStyle::Monospace).max(16.0);
+            let link = if self.dark { Color32::from_rgb(110, 170, 255) } else { Color32::from_rgb(20, 80, 200) };
             let hl = if self.dark { Color32::from_rgb(40, 70, 120) } else { Color32::from_rgb(180, 205, 245) };
             // A selection freezes the view so the lines don't scroll out from under the mouse.
             let dragging = ui.input(|i| i.pointer.primary_down());
@@ -664,7 +729,9 @@ impl eframe::App for App {
                         let on = t.picked.contains(&seq);
                         // Reserve a slot behind the text so the highlight is drawn under it.
                         let bg = ui.painter().add(egui::Shape::Noop);
-                        let resp = ui.add(egui::Label::new(layout(line, base)).selectable(true).extend());
+                        let mut job = layout(line, base);
+                        mark_urls(&mut job, link);
+                        let resp = ui.add(egui::Label::new(job).selectable(true).extend());
                         if on {
                             let r = egui::Rect::from_min_max(egui::pos2(ui.max_rect().left(), resp.rect.top()), egui::pos2(ui.max_rect().right(), resp.rect.bottom()));
                             ui.painter().set(bg, egui::Shape::rect_filled(r, 0.0, hl));
@@ -712,6 +779,17 @@ impl eframe::App for App {
                             }
                         }
                         resp.context_menu(|ui| {
+                            for url in find_urls(line) {
+                                let shown: String = if url.chars().count() > 70 { format!("{}…", url.chars().take(70).collect::<String>()) } else { url.clone() };
+                                if ui.button(format!("Open {shown}")).on_hover_text(&url).clicked() {
+                                    ui.ctx().open_url(egui::OpenUrl::new_tab(url.clone()));
+                                    ui.close_menu();
+                                }
+                                if ui.button("Copy link").clicked() {
+                                    to_copy = Some(url.clone());
+                                    ui.close_menu();
+                                }
+                            }
                             let ips = find_ips(line);
                             for ip in &ips {
                                 if ui.button(format!("Copy {ip}")).clicked() {
@@ -828,5 +906,12 @@ mod tests {
         assert_eq!(find_ips("12:34:56 conn from 192.0.2.7:51544 mac aa:bb:cc:dd:ee:ff"), vec!["192.0.2.7"]);
         assert_eq!(find_ips("v6 [2001:db8::1]:443 and ::1 and \u{1b}[31m10.0.0.1\u{1b}[0m."), vec!["2001:db8::1", "::1", "10.0.0.1"]);
         assert!(find_ips("status 404 1234 bytes 2026-11-30").is_empty());
+    }
+    #[test]
+    fn urls() {
+        use super::find_urls;
+        assert_eq!(find_urls("Mozilla/5.0 (compatible; OAI-SearchBot/1.0; +https://openai.com/searchbot)"), vec!["https://openai.com/searchbot"]);
+        assert_eq!(find_urls("see http://a.example/x?y=1, and \"https://b.example/\"."), vec!["http://a.example/x?y=1", "https://b.example/"]);
+        assert!(find_urls("GET /http-check httpd https:// plain").is_empty());
     }
 }

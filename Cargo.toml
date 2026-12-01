@@ -1,6 +1,6 @@
 [package]
 name = "clusterwatch"
-version = "0.1.5"
+version = "0.1.6"
 edition = "2021"
 description = "Desktop log viewer for the example.com cluster (tabs per source, activity highlight, WireGuard aware)"
 
