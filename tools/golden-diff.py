@@ -36,6 +36,35 @@ ACCEPTED = [
      ["  # Hurricane Electric's transfer server (from the BIND logs)"],
      ["  # DNS secondaries: [dns] transfer_from + notify_to (Hurricane Electric by default)"],
      "comment reworded: the set holds the NOTIFY target too (decision 3)"),
+    # Caddy: the security headers in a snippet, imported by the site and by handle_errors,
+    # so Caddy's own error responses carry them too (2026-12-01; production fix set, planned)
+    ("www/Caddyfile",
+     [],
+     ["}", "",
+      "# The security headers, for normal responses and for Caddy's own error responses (a 404",
+      "# would otherwise go out without them, and with a Server header).",
+      "(security_headers) {", "\theader {",
+      '\t\tStrict-Transport-Security "max-age=31536000"',
+      '\t\tX-Content-Type-Options "nosniff"',
+      '\t\tReferrer-Policy "strict-origin-when-cross-origin"',
+      "\t\t-Server", "\t}"],
+     "security headers moved into the (security_headers) snippet"),
+    ("www/Caddyfile",
+     ["\theader {",
+      '\t\tStrict-Transport-Security "max-age=31536000"',
+      '\t\tX-Content-Type-Options "nosniff"',
+      '\t\tReferrer-Policy "strict-origin-when-cross-origin"',
+      "\t\t-Server", "\t}"],
+     ["\timport security_headers"],
+     "the site imports the snippet"),
+    ("www/Caddyfile",
+     [],
+     ["\thandle_errors {", "\t\timport security_headers", "\t}"],
+     "handle_errors imports the snippet: 404s carry HSTS and no Server header"),
+    ("host/nftables-isolate.nft",
+     [],
+     ["    meta pkttype { broadcast, multicast } drop   # link noise (IGMP, MLD, RS, DHCP): not an attack, not logged"],
+     "broadcast/multicast dropped unlogged before the FWD-DROP log (2026-12-01; production fix set, planned)"),
 ] + [
     (rel,
      ['input(type="imtcp" address="10.10.10.224" port="514" ruleset="remote")'],
@@ -60,6 +89,9 @@ RENDER_ONLY = {
         "new in 04-wireguard: no reload (wg syncconf + wg-quick strip drops the PostUp key)",
     "logmon/etc/systemd/system/rsyslog.service.d/vanityhost.conf":
         "new in 06-logmon: rsyslog after network-online (else no listener after a reboot)",
+    **{f"{c}/etc/systemd/resolved.conf.d/vanityhost.conf":
+       "new in every container's baseline: LLMNR=no, MulticastDNS=no (FWD-DROP DPT=5355 noise)"
+       for c in ("www", "ns", "logmon", "znc", "honey")},
 }
 
 

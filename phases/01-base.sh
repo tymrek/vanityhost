@@ -68,8 +68,9 @@ awk -v ip="$VH_UPLINK_HOST_IP" -v fq="$FQDN" -v h="$H" -v old="$old" '
     if (!drop) { print; next }
     if (!done) { printf "%s\t%s %s\n", ip, fq, h; done = 1 }
   }
-  END { if (!done) printf "%s\t%s %s\n", ip, fq, h }' /etc/hosts |
-  install_content /etc/hosts 0644 || true
+  END { if (!done) printf "%s\t%s %s\n", ip, fq, h }' /etc/hosts > "$WORK/hosts"
+# not through a pipe: install_content must run in this shell so the change is counted
+install_content /etc/hosts 0644 < "$WORK/hosts" || true
 if [[ $(hostnamectl --static 2>/dev/null) == "$H" && $(hostname) == "$H" ]]; then
   unchanged "hostname $H"
 else

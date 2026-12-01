@@ -150,9 +150,14 @@ Last updated: 2026-11-30. Plan and rules: `CLAUDE.md`. Reference system: `~/clus
 | 19 | Template engine (R1) | Python stdlib `string.Template`: `${name}` substitution only; anything conditional (roles off, optional blocks) lives in `lib/render.py`. No packages beyond python3 on the host. Decided 2026-11-30. |
 | 20 | OpenCanary (2026-12-01) | Pinned to production's environment: opencanary **0.9.10**, production's full `pip freeze` (2026-12-01) as `roles/honey/constraints.txt`, a **Python 3.13** venv at `[honey].install_dir` (no fallback to another Python). After install the venv's freeze must match the file exactly (missing, extra or different-version packages fail the role). Upgrades: test a new freeze in the lab, then replace the file. Settings `[honey].version`, `[honey].constraints`. |
 | 21 | Caddy (2026-12-01) | Production runs Debian's `caddy` 2.6.2-12+deb13u1 (trixie/main + trixie-security, stock modules, no xcaddy). Install Debian's package, **not pinned** to a revision: it follows trixie-security via unattended-upgrades, like production. Post-install check: `caddy version` must start with `2.6.`, else the role fails (catches a third-party repo or a manual binary). |
-| 22 | `honey.mode` (2026-12-01, planned) | Three values: `public` (today's honeypot on the honeynet with a public forward), `internal` (an internal canary only; **the pilot customer's choice**) and `both` (**production**). The internal canary: a container on the backnet (example address .230) running OpenCanary with tempting fake services (SSH, SMB, MySQL, an HTTP admin page). In the `bridge isolate` table any backnet or WireGuard source may reach the canary; the canary may reach only logmon:514. Lab test: from www, probe the canary → the hit is logged with www's real source address; probe a non-existent backnet address → FWD-DROP; the canary reaches nothing but logmon. Once it passes in the lab: a production fix set in `~/cluster_docs/fixes/`, not applied. |
+| 22 | Internal canary (2026-12-01, planned; corrected the same day) | **Mandatory, not optional.** A `canary` role, always installed: `config.py` check fails if it's disabled, like logmon. No `honey.mode` setting (dropped). The public honeypot (`honey`) stays an independent on/off role. The canary: a container on the backnet (example address .230) running OpenCanary with tempting fake services (SSH, SMB, MySQL, an HTTP admin page). In the `bridge isolate` table any backnet or WireGuard source may reach the canary; the canary may reach only logmon:514. The minimal render variant becomes **logmon + canary**, and the role-off render tests must show that the canary can't be removed. Lab test: from www, probe the canary → the hit is logged with www's real source address; probe a non-existent backnet address → FWD-DROP; the canary reaches nothing but logmon. Once it passes in the lab: a production fix set in `~/cluster_docs/fixes/`, not applied. |
 | 23 | defcon 0.4.1 (planned) | (a) Any canary or honeypot hit from an internal source (the backnet or WireGuard ranges) pages **DEFCON 2**. (b) `internal-blocked` is raised to DEFCON 2 when the source is a container. (c) The built-in `trusted` list is removed (see R2): trusted comes only from `defcon.toml`. |
 | 24 | Site migration (later) | A site-migration script following the production migration plan: scan, manifest, dry run, execute, verify (the URLs seen in the access logs, plus the security headers), then cutover. |
+| 25 | Container LLMNR/mDNS (2026-12-01) | The Debian 13 image runs systemd-resolved with LLMNR, so containers probe each other on 5355 and `bridge isolate` logged every probe as FWD-DROP (lab: 144 lines a minute). Every container's baseline gets `/etc/systemd/resolved.conf.d/vanityhost.conf` (`LLMNR=no`, `MulticastDNS=no`), installed by `phases/ct.sh`. 07 lab test: no FWD-DROP with DPT=5355 over 5 minutes. |
+| 26 | Isolation: link noise (2026-12-01) | In `bridge isolate`, `meta pkttype { broadcast, multicast } drop` silently, before the FWD-DROP log rule (IGMP, IPv6 RS/MLD, DHCP broadcasts were logged). IPv6 stays on. ARP and IPv6 neighbour discovery are accepted earlier in the chain, so container-to-logmon traffic is unaffected. 07 lab test: no multicast/broadcast FWD-DROP over 5 minutes, and a unicast block (www -> ns tcp/22) is still logged. |
+| 27 | ZNC config (2026-12-01) | `znc.conf` comes from `[secrets].znc_config_file`: pushed 0600 znc:znc, never printed. ZNC rewrites its own copy, so the phase installs it again only when the secret changes (sha256 recorded in the state dir); edits made inside ZNC last until then. |
+| 28 | Caddy security headers on errors (2026-12-01) | The headers and `-Server` live in a `(security_headers)` snippet imported by the site and by `handle_errors`: Caddy's own 404s carried no HSTS and a `Server` header (production too: same Caddyfile and version). 07 lab test: a 404 carries HSTS and no Server header. |
+| 29 | Production fix set order (2026-12-01, planned, not applied) | One set in `~/cluster_docs/fixes/`, written once the canary passes in the lab: (1) the containers' resolved drop-in (25), (2) the isolation link-noise drop (26), (3) the Caddy snippet (28), (4) the internal canary (22), (5) defcon 0.4.1 (23) last, so the noise is gone before `internal-blocked` from a container pages DEFCON 2. |
 
 ## Not settings (by design)
 
@@ -162,7 +167,7 @@ Last updated: 2026-11-30. Plan and rules: `CLAUDE.md`. Reference system: `~/clus
 | Derived | zone serial, host WG public key, defcon `trusted`, NOTIFY SNAT source, NIC secondary addresses, firewall secondaries set, `[defcon.expect_hosts]` host list, Incus `inet incus` table, storage-pool paths | Computed from other settings at install time |
 | Runtime state | Incus `volatile.*`, image serial/hash, snapshot names, WG endpoints/handshakes | Not configuration |
 | Fixed | role names; log prefixes `TELESCOPE`/`FWD-DROP`/`HONEY-OUT`; tags `caddy-access`/`opencanary`/`heartbeat`; facilities `local5`/`local6`; scopelog/honeylog port tables | defcon rules, srchost.json and the quarantine rule match these literals |
-| Invariants | honeynet NAT off; honey egress only to logmon:514; bridge `isolate` table; no `flush ruleset`; source-IP host naming | Turning any off reopens a 2026-11-29 finding |
+| Invariants | honeynet NAT off; honey egress only to logmon:514; bridge `isolate` table; no `flush ruleset`; source-IP host naming; logmon and (planned) the internal canary always installed | Turning any off reopens a 2026-11-29 finding |
 
 ## Production changes since the 2026-11-29 snapshot (2026-11-30)
 
@@ -424,7 +429,38 @@ VM on crash, which stays on 23.10 for now.
      restart), checks the wildcard listener and After=. Dry-run in the lab against a
      production-like logmon: install, re-install ("already installed"), undo (twice), and
      the -N1 failure path (rsyslog not restarted).
-9. Plan step 4 onward: 07-roles next.
+9. **Phase 07-roles: done in the lab (2026-12-01).**
+   - Lab safety first: the lab rendered production's real names. `lab.override.toml` now
+     sets the site to example.com with `[site].tls = "internal"` (new setting; Caddy's
+     local CA via `local_certs`, no ACME traffic; production keeps `"acme"` and renders
+     unchanged), the DNS secondaries to crash's lab address (NOTIFYs stay on vboxnet0),
+     dns-search and DMARC to placeholders. `lab/mkconfig.py` takes list values and keys
+     the base leaves at their defaults (they must exist in config.example.toml). The
+     lab render contains none of the real domain, ACME/SOA/DMARC addresses or HE
+     secondaries. Snapshot `06-logmon` refreshed (01-base /etc/hosts, 02 dns-search,
+     03 secondaries re-applied and confirmed).
+   - Built: host and container common (forwarding, heartbeat, caps), honey (decision 20;
+     eth0 moves to the backnet only while packages install, OpenCanary stopped), ns
+     (named-checkconf/-checkzone before `rndc reconfig`/`reload`), www (decision 21;
+     `caddy validate` before reload), forwards (one API PUT when they differ). znc waits
+     znc (decision 27). Every container's baseline (`phases/ct.sh`): resolved without
+     LLMNR/mDNS (decision 25). Firewall template: broadcast/multicast dropped unlogged in
+     `bridge isolate` (decision 26). Caddyfile: the security-headers snippet (decision 28).
+   - `lab/test-07-roles.sh` (from `06-logmon`): 1. behaviour from crash (www https + HSTS,
+     no Server, apex redirect, Debian caddy 2.6; ns SOA + AXFR; honey FTP banner, login
+     attempt at logmon, venv, honeycreds filled, no egress; znc.conf = the secret, TLS
+     over the lab tunnel; a 404 with HSTS and no Server; heartbeats from all);
+     2. idempotent, nothing restarted in the containers; 3. venv drift repaired;
+     4. a fake caddy v2.8.4 refused; 5. reboot; 6. no FWD-DROP DPT=5355 and none for
+     multicast/broadcast for 5 min (before the drop-in: 144 DPT=5355 lines in one
+     minute), a unicast block still logged. All six cases pass (case 5 re-run after a
+     test-only fix: it expected four containers, there are five with znc).
+   - Bugs found on the way: provisioning set honey's eth0 network and address in two
+     calls (Incus rejected the first, the container stayed stopped): now one call;
+     OpenCanary start is awaited (first port listening); 01-base fed install_content
+     through a pipe, so its /etc/hosts change wasn't counted.
+   - Found and fixed (decision 28): Caddy's own 404s carried neither the configured
+     headers (no HSTS) nor the `-Server` removal; production likely too.
 10. After P1: **P2, customer console** (added to `docs/ROADMAP.md` 2026-11-30). A restricted
    viewer user (`restrict,command="vh-view"`; the dispatcher allows only
    `weblog -w -n N`, `attackcheck N`, `dnscheck`, `status`, with validated arguments;

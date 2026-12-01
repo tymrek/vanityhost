@@ -153,6 +153,8 @@ domain        = "example.com"
 canonical     = "www"               # serve on www.<domain>; "" = serve on the apex itself
 apex_redirect = true                # <domain> -> https://www.<domain>{uri}, permanent
 acme_email    = "hostmaster@example.com"   # Caddy global `email`
+tls           = "acme"              # "acme": public certificates (Let's Encrypt/ZeroSSL);
+                                    # "internal": Caddy's local CA, no ACME traffic (the lab)
 web_root      = "/srv/www"
 encode        = ["zstd", "gzip"]
 strip_server_header = true
@@ -364,6 +366,8 @@ honey_creds_file = "/etc/vanityhost/secrets/honeycreds.json"   # OpenCanary teln
 [honey]
 node_id = "sql01"
 install_dir = "/opt/opencanary"
+version     = "0.9.10"                       # opencanary==, pip-installed into install_dir
+constraints = "roles/honey/constraints.txt"  # production's pip freeze, 2026-12-01 (repo-relative)
 log_file    = "/var/log/opencanary.log"
 
 [honey.services.ftp]

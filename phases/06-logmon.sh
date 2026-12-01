@@ -5,7 +5,8 @@
 #
 # apply (default)
 #   1. Container logmon from [incus].image on [backnet].bridge at
-#      [roles.logmon].backnet_ip (default profile: autostart, snapshot schedule).
+#      [roles.logmon].backnet_ip (default profile: autostart, snapshot schedule), with
+#      the container baseline (phases/ct.sh: resolved without LLMNR/mDNS).
 #   2. In it: rsyslog and logrotate; the receiver /etc/rsyslog.d/10-receive.conf (imtcp
 #      on [logging].port, every address in the container: eth0 and lo; host name from the sender's source
 #      address via srchost.json, never from the message; anything from the honeypot that
@@ -51,6 +52,7 @@ preconditions() {
 do_apply() {
   preconditions
   ct_ensure "$C" "$VH_BACKNET_BRIDGE" "$IP"
+  ct_baseline "$C"
   ct_pkg "$C" rsyslog logrotate || true
 
   local recv=0 table=0 journal=0 timer=0

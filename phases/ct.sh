@@ -12,7 +12,13 @@
 #                               0644) when content, mode or owner differ. The previous file
 #                               is kept in $WORK/ct-prev/NAME/PATH (or noted as absent) so
 #                               ct_restore can put it back. Returns 0 changed, 1 unchanged.
-#   ct_restore NAME PATH        put back what ct_install_file replaced
+#   ct_install_src NAME SRC PATH MODE
+#                               the same from a prepared local file (e.g. one with a secret
+#                               filled in; its content is never printed)
+#   ct_restore NAME PATH        put back what ct_install_file/ct_install_src replaced
+#   ct_baseline NAME            what every container gets whatever its role: the resolved
+#                               drop-in (LLMNR=no, MulticastDNS=no). Restarts
+#                               systemd-resolved only when the drop-in changed.
 #   ct_unit_enable_now NAME UNIT
 #   ct_x NAME CMD...            incus exec NAME -- CMD...
 
@@ -62,9 +68,13 @@ ct_pkg() {
 }
 
 ct_install_file() {
-  local c=$1 t=$2 path=$3 mode=${4:-0644} src have want prev
-  src=$RENDER/$t$path
-  [[ -f $src ]] || fail "not rendered: $t$path"
+  local src=$RENDER/$2$3
+  [[ -f $src ]] || fail "not rendered: $2$3"
+  ct_install_src "$1" "$src" "$3" "${4:-0644}"
+}
+
+ct_install_src() { # NAME SRC PATH MODE: like ct_install_file, from any local file
+  local c=$1 src=$2 path=$3 mode=$4 have want prev
   want="$(sha256sum < "$src" | cut -d' ' -f1) ${mode#0} root root"
   have=$(ct_x "$c" sh -c "[ -f '$path' ] && echo \"\$(sha256sum < '$path' | cut -d' ' -f1) \$(stat -c '%a %U %G' '$path')\"" 2>/dev/null || true)
   if [[ $have == "$want" ]]; then unchanged "$c:$path"; return 1; fi
@@ -99,4 +109,12 @@ ct_unit_enable_now() {
   ct_x "$c" systemctl enable --now "$u" >/dev/null 2>&1 || fail "$c: systemctl enable --now $u"
   changed "$c: $u enabled and started (was: $en/$ac)"
   return 0
+}
+
+ct_baseline() {
+  local c=$1
+  if ct_install_file "$c" "$c" /etc/systemd/resolved.conf.d/vanityhost.conf; then
+    ct_x "$c" systemctl try-restart systemd-resolved.service
+    changed "$c: systemd-resolved restarted (LLMNR and mDNS off)"
+  fi
 }

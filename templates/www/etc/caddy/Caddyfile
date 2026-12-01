@@ -1,5 +1,14 @@
 {
 	email @@{acme_email}
+	@@{caddy_tls}
+}
+
+# The security headers, for normal responses and for Caddy's own error responses (a 404
+# would otherwise go out without them, and with a Server header).
+(security_headers) {
+	header {
+		@@{site_headers}
+	}
 }
 
 @@{apex_block}
@@ -7,10 +16,11 @@
 	root * @@{web_root}
 	file_server
 	encode @@{encode}
-	header {
-		@@{site_headers}
-	}
+	import security_headers
 	@@{svg_rules}
+	handle_errors {
+		import security_headers
+	}
 	log {
 		output file @@{access_log} {
 			roll_size @@{roll_size}

@@ -8,8 +8,10 @@ Text-level merge, so comments survive:
   * Address ranges. If the override sets uplink.block, backnet.cidr, honeynet.cidr or
     wireguard.address, every IPv4 literal inside the base range moves to the same host
     offset in the new range (prefix lengths must match). Comments are remapped too.
-  * Every other override key must be a scalar that already exists in the base; its value
-    is replaced in place (after the remap, so an override can set an address explicitly).
+  * Every other override key must be a scalar or a one-line list of scalars. A key in the
+    base is replaced in place (after the remap, so an override can set an address
+    explicitly); a key the base leaves at its default must exist in config.example.toml
+    and is inserted under its table header.
   * [[wireguard.peers]] in the override replaces the base's peers entirely (the lab VM
     should trust the lab tunnel, not production keys). A peer may give public_key_file
     (relative to the repo) instead of public_key; it's read now. A peer whose key file is
@@ -17,6 +19,7 @@ Text-level merge, so comments survive:
 The result is re-parsed and checked before it is written: the override values are in
 place, and no address from a remapped base range is left.
 """
+import os
 import ipaddress
 import re
 import sys
@@ -33,6 +36,9 @@ RANGES = {
 }
 
 
+EXAMPLE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config.example.toml")
+
+
 def die(msg):
     print(f"mkconfig: {msg}", file=sys.stderr)
     sys.exit(1)
@@ -45,7 +51,9 @@ def toml_scalar(v):
         return repr(v)
     if isinstance(v, str):
         return '"' + v.replace("\\", "\\\\").replace('"', '\\"') + '"'
-    die(f"override values must be scalars, got {type(v).__name__}")
+    if isinstance(v, list) and not any(isinstance(x, (list, dict)) for x in v):
+        return "[" + ", ".join(toml_scalar(x) for x in v) + "]"
+    die(f"override values must be scalars or one-line lists of scalars, got {type(v).__name__}")
 
 
 def leaves(d, prefix=()):
@@ -62,6 +70,19 @@ def get(d, path):
     return d
 
 
+def add_scalar(text, path, value):
+    """Insert `key = value` right after the header of table [path[:-1]], for a key the
+    base config leaves at its default (it must exist in config.example.toml)."""
+    table, key = ".".join(path[:-1]), path[-1]
+    lines = text.split("\n")
+    for i, line in enumerate(lines):
+        s = line.strip()
+        if s.startswith("[") and not s.startswith("[[") and s.split("]")[0].lstrip("[").strip() == table:
+            lines.insert(i + 1, f"{key} = {toml_scalar(value)}   # lab override (default in config.example.toml)")
+            return "\n".join(lines)
+    die(f"table [{table}] not found in base config (needed for {'.'.join(path)})")
+
+
 def set_scalar(text, path, value):
     """Replace `key = ...` inside table [path[:-1]] (no dotted keys, no inline tables)."""
     table, key = ".".join(path[:-1]), path[-1]
@@ -75,7 +96,7 @@ def set_scalar(text, path, value):
         if s.startswith("["):
             in_table = s.split("]")[0].lstrip("[").strip() == table
             continue
-        m = re.match(rf"^(\s*{re.escape(key)}\s*=\s*)(\"[^\"]*\"|[^\s#]+)(.*)$", line)
+        m = re.match(rf"^(\s*{re.escape(key)}\s*=\s*)(\[[^\]]*\]|\"[^\"]*\"|[^\s#]+)(.*)$", line)
         if in_table and m:
             lines[i] = m.group(1) + toml_scalar(value) + m.group(3)
             return "\n".join(lines)
@@ -144,11 +165,17 @@ def main():
     over = tomllib.load(open(over_p, "rb"))
 
     peers = over.get("wireguard", {}).pop("peers", None)
+    example = tomllib.load(open(EXAMPLE, "rb"))
+    added = []   # keys private.toml leaves at their default: inserted, not replaced
     for path, _ in leaves(over):
         try:
             get(base, path)
         except (KeyError, TypeError):
-            die(f"{'.'.join(path)} is not a key in {base_p}")
+            try:
+                get(example, path)
+            except (KeyError, TypeError):
+                die(f"{'.'.join(path)} is not a key in {base_p} or config.example.toml")
+            added.append(path)
 
     # ---- range remaps
     maps = []
@@ -190,7 +217,10 @@ def main():
     # ---- scalar overrides (range keys are already correct after the remap, but set them
     # anyway so an explicit value such as wireguard.address = "x.x.x.5/24" wins)
     for path, value in leaves(over):
-        text = set_scalar(text, path, value)
+        if path in added:
+            text = add_scalar(text, path, value)
+        else:
+            text = set_scalar(text, path, value)
 
     if peers is not None:
         text = replace_peers(text, peers, base_p)

@@ -14,6 +14,7 @@
 # lab/route-guard.sh, which refuses production targets.
 
 [uplink]
+dns_search = "example.com"          # see 5. below
 block = "198.51.100.216/29"         # replaces private.toml's real /29
 interface = "enp0s3"                # the VirtualBox VM's only NIC (Intel PRO/1000 at PCI 00:03)
 
@@ -38,3 +39,21 @@ home_ssh_fallback = true
 name = "crash-lab"
 public_key_file = "lab/vbox/build/wg-lab.pub"
 address = "10.120.0.2/32"
+
+# 5. Nothing in the lab may reach the services production's names point at. The site gets
+#    a placeholder domain, and Caddy issues from its own local CA (no ACME server is ever
+#    contacted). The DNS secondaries become crash on the lab bridge (the /29 gateway, .217):
+#    NOTIFYs stay on vboxnet0, and tests can AXFR the zone from crash.
+[site]
+domain     = "example.com"
+acme_email = "hostmaster@example.com"
+tls        = "internal"
+
+[dns]
+soa_contact   = "hostmaster@example.com"
+ns_records    = ["ns1.example.net.", "ns2.example.net."]
+transfer_from = ["198.51.100.217"]
+notify_to     = ["198.51.100.217"]
+
+[dns.mail]
+dmarc = "v=DMARC1; p=none; rua=mailto:dmarc@example.com"

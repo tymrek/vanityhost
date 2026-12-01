@@ -1,0 +1,565 @@
+#!/usr/bin/env bash
+# 07-roles: the role containers, their Incus forwards, and log forwarding, caps and
+# heartbeat on the host and in every role container.
+#
+# usage: phases/07-roles.sh [-c CONFIG] [apply|status]     (as root)
+#
+# apply (default), in this order:
+#   host    /etc/rsyslog.d/50-forward.conf (to logmon), heartbeat.service/.timer, the local
+#           caps (journald SystemMaxUse, /etc/logrotate.d/rsyslog, logrotate hourly).
+#           rsyslogd -N1 before rsyslog restarts; on failure the previous file goes back.
+#   honey   (roles.honey) on [honeynet].bridge at [roles.honey].honeynet_ip. OpenCanary
+#           [honey].version in a Python 3.13 venv at [honey].install_dir, installed with
+#           `pip install -c <[honey].constraints> opencanary==<version>` and verified
+#           against that file (see honey_venv). opencanary.conf with telnet.honeycreds from
+#           [secrets].honey_creds_file (created with a random password if absent; never
+#           printed), 0600. The honeynet has no egress, so only while packages must be
+#           installed the container's eth0 is moved to the backnet (OpenCanary stopped),
+#           and back to the honeynet at its fixed address before OpenCanary starts.
+#   ns      (roles.ns) on the backnet: bind9, named.conf.local/.options, the zone.
+#           named-checkconf and named-checkzone before anything is reloaded (on failure the
+#           previous files go back); `rndc reconfig` for a config change, `rndc reload
+#           <zone>` for a zone change; named never restarted on a re-run.
+#   www     (roles.www) on the backnet: Debian's caddy package (production: 2.6.2 from
+#           trixie, stock modules; not pinned to a revision, follows trixie-security);
+#           `caddy version` must start with 2.6. or the role fails. 40-caddy.conf (the
+#           access log into rsyslog), [site].web_root (root:root 0755; its content is
+#           yours), the Caddyfile: `caddy validate` before a reload, previous file back on
+#           failure.
+#   znc     (roles.znc) on the backnet: Debian's znc, system user znc, [roles.znc].datadir
+#           (0700), znc.conf from [secrets].znc_config_file (0600 znc:znc, never printed;
+#           installed again only when the secret changes: ZNC rewrites its own copy), a
+#           self-signed znc.pem if none, the unit. No forward: reachable over WireGuard.
+#   forwards  Incus network forwards on the public addresses: honey (its enabled
+#           services, tcp) on the honeynet; ns (53 tcp+udp) and www ([roles.www].tcp_ports /
+#           udp_ports) on the backnet. Each is
+#           replaced as a whole (one API PUT) only when it differs.
+#   Every role container also gets 50-forward.conf, the heartbeat, the local caps and the
+#   container baseline (phases/ct.sh: resolved without LLMNR/mDNS).
+#   Idempotent: a second run changes nothing and restarts nothing.
+# status
+#   containers, forwards, OpenCanary's version, named's serial.
+#
+# Exit: 0 ok · 1 failed or refused · 2 usage or config error.
+
+PHASE=07-roles
+# shellcheck source=phases/lib.sh
+. "$(dirname -- "${BASH_SOURCE[0]}")/lib.sh"
+# shellcheck source=phases/ct.sh
+. "$PHASES_DIR/ct.sh"
+phase_init "$@"
+
+on() { [[ " $VH_ROLES " == *" $1 "* ]]; }
+
+# ---------------------------------------------------------------------------
+# common: forwarding to logmon, heartbeat, local caps (host and containers)
+# ---------------------------------------------------------------------------
+COMMON=(/etc/rsyslog.d/50-forward.conf /etc/systemd/system/heartbeat.service
+        /etc/systemd/system/heartbeat.timer /etc/systemd/journald.conf.d/size.conf
+        /etc/logrotate.d/rsyslog /etc/systemd/system/logrotate.timer.d/hourly.conf)
+
+common_host() {
+  pkg_install logrotate || true
+  local f fwd=0 units=0 journal=0
+  for f in "${COMMON[@]}"; do
+    if install_file host "$f" 0644; then
+      case $f in
+        */50-forward.conf) fwd=1 ;;
+        */size.conf) journal=1 ;;
+        /etc/systemd/system/*) units=1 ;;
+      esac
+    fi
+  done
+  if [[ $fwd -eq 1 ]]; then
+    if ! rsyslogd -N1 >"$WORK/n1" 2>&1; then
+      sed 's/^/    /' "$WORK/n1" >&2
+      fail "rsyslogd -N1 rejects /etc/rsyslog.d/50-forward.conf on the host (rsyslog not restarted; fix or remove the file)"
+    fi
+    systemctl restart rsyslog
+    changed "host: rsyslog restarted (forwarding to logmon)"
+  fi
+  [[ $units -eq 0 ]] || { systemctl daemon-reload; changed "host: systemd daemon-reload"; }
+  if [[ $journal -eq 1 ]]; then
+    systemctl restart systemd-journald
+    changed "host: systemd-journald restarted (cap $VH_LOGGING_LOCAL_JOURNAL_MAX_USE)"
+  fi
+  [[ $units -eq 0 ]] || systemctl restart logrotate.timer
+  unit_enable_now heartbeat.timer || true
+}
+
+common_ct() { # NAME (the render target has the same name)
+  local c=$1 f fwd=0 units=0 journal=0
+  ct_baseline "$c"
+  ct_pkg "$c" rsyslog logrotate || true
+  for f in "${COMMON[@]}"; do
+    if ct_install_file "$c" "$c" "$f"; then
+      case $f in
+        */50-forward.conf) fwd=1 ;;
+        */size.conf) journal=1 ;;
+        /etc/systemd/system/*) units=1 ;;
+      esac
+    fi
+  done
+  [[ $units -eq 0 ]] || { ct_x "$c" systemctl daemon-reload; changed "$c: systemd daemon-reload"; }
+  [[ $journal -eq 0 ]] || { ct_x "$c" systemctl restart systemd-journald; changed "$c: systemd-journald restarted"; }
+  [[ $units -eq 0 ]] || ct_x "$c" systemctl restart logrotate.timer
+  ct_unit_enable_now "$c" heartbeat.timer || true
+  RSYSLOG_CHANGED=$fwd
+}
+
+# rsyslogd -N1 in NAME, then restart rsyslog; on failure put back PATHS and stop
+ct_rsyslog_apply() { # NAME PATH...
+  local c=$1; shift
+  if ! ct_x "$c" rsyslogd -N1 >"$WORK/n1" 2>&1; then
+    sed 's/^/    /' "$WORK/n1" >&2
+    local f; for f in "$@"; do ct_restore "$c" "$f"; done
+    fail "$c: rsyslogd -N1 rejected the new configuration: previous files put back, rsyslog not restarted"
+  fi
+  ct_x "$c" systemctl restart rsyslog
+  changed "$c: rsyslog restarted"
+}
+
+# ---------------------------------------------------------------------------
+# honey
+# ---------------------------------------------------------------------------
+HONEY_PKGS=(python3.13 python3.13-venv rsyslog logrotate)
+
+# eth0 of honey: "provision" = the backnet by DHCP (apt/pip can reach the internet),
+# "live" = the honeynet at [roles.honey].honeynet_ip (no egress). Restarts the container.
+honey_net() {
+  local mode=$1 c=honey
+  [[ $(incus list "$c" -f csv -c s) != RUNNING ]] || incus stop "$c" >/dev/null
+  if [[ -z $(incus config device get "$c" eth0 type 2>/dev/null || true) ]]; then
+    incus config device override "$c" eth0 >/dev/null   # an instance-local copy of the profile's eth0
+  fi
+  if [[ $mode == provision ]]; then
+    # one call: the network and the address change together (the honeynet address isn't
+    # valid on the backnet, so two calls would leave a device Incus rejects)
+    incus config device set "$c" eth0 "network=$VH_BACKNET_BRIDGE" "ipv4.address=" ||
+      { incus start "$c" >/dev/null 2>&1 || true; fail "honey: could not move eth0 to $VH_BACKNET_BRIDGE (container restarted as it was)"; }
+    changed "honey: eth0 on $VH_BACKNET_BRIDGE (DHCP) to install packages; OpenCanary not running"
+  else
+    incus config device set "$c" eth0 "network=$VH_HONEYNET_BRIDGE" "ipv4.address=$VH_ROLES_HONEY_HONEYNET_IP" ||
+      fail "honey: could not move eth0 back to $VH_HONEYNET_BRIDGE (container stopped: OpenCanary is not exposed)"
+    changed "honey: eth0 back on $VH_HONEYNET_BRIDGE at $VH_ROLES_HONEY_HONEYNET_IP"
+  fi
+  incus start "$c" >/dev/null
+  local i
+  for ((i = 0; i < 60; i++)); do
+    ct_x "$c" sh -c "ip -4 route | grep -q '^default'" 2>/dev/null && break
+    sleep 1
+  done
+  ct_x "$c" systemctl is-system-running --wait >/dev/null 2>&1 || true
+}
+
+# The venv's `pip freeze` compared with [honey].constraints: same packages, same versions
+# (package names case-insensitive). Prints the differences; returns 1 if any.
+honey_freeze_ok() {
+  local dir=$VH_HONEY_INSTALL_DIR
+  ct_x honey test -x "$dir/bin/pip" 2>/dev/null || { echo "no venv at $dir"; return 1; }
+  ct_x honey "$dir/bin/pip" freeze 2>/dev/null > "$WORK/freeze" || { echo "pip freeze failed"; return 1; }
+  python3 -I - "$CONSTRAINTS" "$WORK/freeze" <<'PY'
+import sys
+def load(p):
+    out = {}
+    for line in open(p):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        name, sep, ver = line.partition("==")
+        if not sep:
+            out[line.lower()] = ("?", line)
+            continue
+        out[name.lower()] = (ver, line)
+    return out
+want, have = load(sys.argv[1]), load(sys.argv[2])
+bad = []
+for k in sorted(want.keys() | have.keys()):
+    if k not in have:
+        bad.append(f"  missing:  {want[k][1]}")
+    elif k not in want:
+        bad.append(f"  extra:    {have[k][1]}")
+    elif want[k][0] != have[k][0]:
+        bad.append(f"  version:  {have[k][1]} (constraints: {want[k][1]})")
+print("\n".join(bad))
+sys.exit(1 if bad else 0)
+PY
+}
+
+honey_python() { # the venv's interpreter is Python 3.13
+  ct_x honey "$VH_HONEY_INSTALL_DIR/bin/python" -c 'import sys; sys.exit(sys.version_info[:2] != (3, 13))' 2>/dev/null
+}
+
+# Production's OpenCanary environment, exactly. The constraints file is production's
+# `pip freeze` from 2026-12-01 (opencanary 0.9.10, Python 3.13). Upgrades: install and
+# test a new freeze in the lab, then replace roles/honey/constraints.txt.
+honey_venv() {
+  local dir=$VH_HONEY_INSTALL_DIR
+  ct_x honey sh -c 'command -v python3.13' >/dev/null 2>&1 ||
+    fail "honey: python3.13 is not available in the container: production runs OpenCanary on Python 3.13 (not falling back to another version)"
+  ct_x honey systemctl stop opencanary.service >/dev/null 2>&1 || true
+  ct_x honey rm -rf "$dir"
+  ct_x honey python3.13 -m venv "$dir" || fail "honey: python3.13 -m venv $dir"
+  incus file push -q --uid 0 --gid 0 --mode 0644 "$CONSTRAINTS" "honey$dir/constraints.txt" || fail "honey: push constraints.txt"
+  ct_x honey sh -c "cd '$dir' && '$dir/bin/pip' install -q -c constraints.txt 'opencanary==$VH_HONEY_VERSION'" ||
+    fail "honey: pip install -c constraints.txt opencanary==$VH_HONEY_VERSION failed"
+  changed "honey: OpenCanary $VH_HONEY_VERSION installed in $dir (Python 3.13, constraints $VH_HONEY_CONSTRAINTS)"
+}
+
+# opencanary.conf with the honeycreds filled in from the secrets file (never printed)
+honey_conf() {
+  local secret=$VH_SECRETS_HONEY_CREDS_FILE
+  if [[ ! -f $secret ]]; then
+    install -d -m 0700 "$(dirname "$secret")"
+    (umask 077; python3 -I -c 'import json, secrets; print(json.dumps([{"username": "admin", "password": secrets.token_urlsafe(12)}]))' > "$secret")
+    changed "$secret created (0600; a random telnet honeycred; edit it to choose your own; not printed)"
+  fi
+  [[ $(stat -c '%a %U' "$secret") == "600 root" ]] || { chmod 0600 "$secret"; chown root:root "$secret"; changed "$secret mode 0600 root"; }
+  (umask 077; python3 -I - "$RENDER/honey/etc/opencanaryd/opencanary.conf" "$secret" "$WORK/opencanary.conf" <<'PY'
+import json, sys
+conf, secret, out = sys.argv[1:4]
+PLACEHOLDER = '[ { "username": "REPLACED_AT_INSTALL", "password": "REPLACED_AT_INSTALL" } ]'
+creds = json.load(open(secret))
+if not (isinstance(creds, list) and creds and all(
+        isinstance(c, dict) and isinstance(c.get("username"), str) and isinstance(c.get("password"), str)
+        for c in creds)):
+    sys.exit(f"{secret}: must be a JSON list of {{\"username\": ..., \"password\": ...}} objects")
+text = open(conf).read()
+if text.count(PLACEHOLDER) != 1:
+    sys.exit("rendered opencanary.conf: honeycreds placeholder not found exactly once")
+text = text.replace(PLACEHOLDER, json.dumps(creds))
+json.loads(text)   # still valid JSON
+open(out, "w").write(text)
+PY
+  ) || fail "honey: opencanary.conf could not be prepared"
+}
+
+role_honey() {
+  local c=honey ip=$VH_ROLES_HONEY_HONEYNET_IP need=0 why=""
+  CONSTRAINTS=$ROOT/$VH_HONEY_CONSTRAINTS
+  [[ -f $CONSTRAINTS ]] || fail "[honey].constraints: $CONSTRAINTS not found"
+  grep -qix "opencanary==$VH_HONEY_VERSION" "$CONSTRAINTS" ||
+    fail "[honey].version $VH_HONEY_VERSION is not the opencanary line in $VH_HONEY_CONSTRAINTS"
+  incus network show "$VH_HONEYNET_BRIDGE" >/dev/null 2>&1 || fail "no Incus network $VH_HONEYNET_BRIDGE (05-incus first)"
+
+  if ! incus info "$c" >/dev/null 2>&1; then
+    incus init "$VH_INCUS_IMAGE" "$c" >/dev/null || fail "incus init $VH_INCUS_IMAGE $c"
+    changed "container $c created from $VH_INCUS_IMAGE"
+    need=1 why="new container"
+  else
+    [[ $(incus list "$c" -f csv -c s) == RUNNING ]] || { incus start "$c" >/dev/null; changed "container $c started"; }
+    local p missing=()
+    for p in "${HONEY_PKGS[@]}"; do
+      # shellcheck disable=SC2016  # ${Status} is dpkg-query's format
+      ct_x "$c" dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'install ok installed' || missing+=("$p")
+    done
+    if [[ ${#missing[@]} -gt 0 ]]; then need=1 why="packages missing: ${missing[*]}"
+    elif ! honey_python; then need=1 why="no Python 3.13 venv at $VH_HONEY_INSTALL_DIR"
+    elif ! honey_freeze_ok > "$WORK/freeze.diff"; then need=1 why="venv differs from the constraints"
+    fi
+  fi
+
+  if [[ $need -eq 1 ]]; then
+    say "honey: install needed ($why)"
+    [[ ! -s $WORK/freeze.diff ]] || sed 's/^/    /' "$WORK/freeze.diff"
+    honey_net provision
+    ct_pkg "$c" "${HONEY_PKGS[@]}" || true
+    honey_venv
+    if ! honey_freeze_ok > "$WORK/freeze.diff"; then
+      say "honey: pip freeze after the install differs from $VH_HONEY_CONSTRAINTS:"
+      sed 's/^/    /' "$WORK/freeze.diff" >&2
+      honey_net live
+      fail "honey: installed environment doesn't match production's freeze (OpenCanary not started)"
+    fi
+    say "honey: pip freeze = $VH_HONEY_CONSTRAINTS ($(grep -c '==' "$CONSTRAINTS") packages)"
+    honey_net live
+  else
+    unchanged "honey: OpenCanary $VH_HONEY_VERSION venv = $VH_HONEY_CONSTRAINTS (Python 3.13)"
+  fi
+  [[ $(incus config device get "$c" eth0 network) == "$VH_HONEYNET_BRIDGE" &&
+     $(incus config device get "$c" eth0 ipv4.address) == "$ip" ]] ||
+    fail "honey: eth0 is not on $VH_HONEYNET_BRIDGE at $ip"
+  unchanged "container $c: eth0 $VH_HONEYNET_BRIDGE $ip"
+
+  common_ct "$c"
+  local rsy=$RSYSLOG_CHANGED oc=0 unit=0
+  ct_install_file "$c" honey /etc/rsyslog.d/40-opencanary.conf && rsy=1
+  [[ $rsy -eq 0 ]] || ct_rsyslog_apply "$c" /etc/rsyslog.d/40-opencanary.conf /etc/rsyslog.d/50-forward.conf
+  honey_conf
+  ct_install_src "$c" "$WORK/opencanary.conf" /etc/opencanaryd/opencanary.conf 0600 && oc=1
+  ct_install_file "$c" honey /etc/systemd/system/opencanary.service && unit=1
+  [[ $unit -eq 0 ]] || ct_x "$c" systemctl daemon-reload
+  if ! ct_unit_enable_now "$c" opencanary.service && [[ $oc -eq 1 || $unit -eq 1 ]]; then
+    ct_x "$c" systemctl restart opencanary.service
+    changed "$c: opencanary restarted (configuration changed)"
+  fi
+  # twistd takes a few seconds to bind every service: wait for the first enabled port
+  local first i
+  first=$(tr ',' '\n' <<<"$(honey_ports)" | head -n 1)
+  for ((i = 0; i < 30; i++)); do
+    ct_x "$c" systemctl is-active --quiet opencanary.service &&
+      ct_x "$c" ss -Hltn "sport = :$first" 2>/dev/null | grep -q . && break
+    sleep 1
+  done
+  if ! ct_x "$c" ss -Hltn "sport = :$first" 2>/dev/null | grep -q .; then
+    ct_x "$c" journalctl -u opencanary.service -n 15 --no-pager >&2 || true
+    fail "$c: OpenCanary is not listening on $first/tcp after 30 s"
+  fi
+  say "$c: OpenCanary listening ($(honey_ports | tr ',' ' '))"
+}
+
+# ---------------------------------------------------------------------------
+# ns
+# ---------------------------------------------------------------------------
+role_ns() {
+  local c=ns zone domain
+  domain=$VH_SITE_DOMAIN
+  zone=/var/lib/bind/db.$domain
+  ct_ensure "$c" "$VH_BACKNET_BRIDGE" "$VH_ROLES_NS_BACKNET_IP"
+  ct_pkg "$c" bind9 bind9-utils || true
+  common_ct "$c"
+  [[ $RSYSLOG_CHANGED -eq 0 ]] || ct_rsyslog_apply "$c" /etc/rsyslog.d/50-forward.conf
+  local conf=0 zch=0
+  ct_install_file "$c" ns /etc/bind/named.conf.local && conf=1
+  ct_install_file "$c" ns /etc/bind/named.conf.options && conf=1
+  ct_install_file "$c" ns "$zone" && zch=1
+  if [[ $conf -eq 1 || $zch -eq 1 ]]; then
+    if ! ct_x "$c" named-checkconf >"$WORK/chk" 2>&1 ||
+       ! ct_x "$c" named-checkzone "$domain" "$zone" >>"$WORK/chk" 2>&1; then
+      sed 's/^/    /' "$WORK/chk" >&2
+      local f; for f in /etc/bind/named.conf.local /etc/bind/named.conf.options "$zone"; do ct_restore "$c" "$f"; done
+      fail "ns: named-checkconf/named-checkzone rejected the new files: previous files put back, named not reloaded"
+    fi
+    say "ns: named-checkconf and named-checkzone ok"
+  fi
+  if ! ct_unit_enable_now "$c" named.service; then
+    if [[ $conf -eq 1 ]]; then ct_x "$c" rndc reconfig; changed "ns: rndc reconfig"; fi
+    if [[ $zch -eq 1 ]]; then ct_x "$c" rndc reload "$domain" >/dev/null; changed "ns: rndc reload $domain"; fi
+  fi
+  local want have i
+  want=$(awk '/SOA/ {f=1} f && /[0-9]{10}/ {match($0, /[0-9]{10}/); print substr($0, RSTART, 10); exit}' "$RENDER/ns$zone")
+  for ((i = 0; i < 10; i++)); do
+    have=$(dig +short +time=2 +tries=1 @"$VH_ROLES_NS_BACKNET_IP" "$domain" SOA 2>/dev/null | awk '{print $3}')
+    [[ $have == "$want" ]] && break
+    sleep 1
+  done
+  [[ $have == "$want" ]] || fail "ns: named at $VH_ROLES_NS_BACKNET_IP serves serial '${have:-none}', the rendered zone has $want"
+  say "ns: named serves $domain, serial $have"
+}
+
+# ---------------------------------------------------------------------------
+# www
+# ---------------------------------------------------------------------------
+# Production's www runs Debian's caddy package (2.6.2 from trixie/main and trixie-security,
+# stock modules, no xcaddy build). Not pinned to a Debian revision: it follows
+# trixie-security through unattended-upgrades, like production. The version check catches
+# an accidental third-party Caddy (another repo, a manual binary).
+CADDY_SERIES=2.6.
+
+role_www() {
+  local c=www v
+  ct_ensure "$c" "$VH_BACKNET_BRIDGE" "$VH_ROLES_WWW_BACKNET_IP"
+  ct_pkg "$c" caddy || true
+  v=$(ct_x "$c" caddy version 2>/dev/null | awk '{print $1; exit}')
+  v=${v#v}
+  [[ $v == "$CADDY_SERIES"* ]] ||
+    fail "www: caddy version is '${v:-unknown}', expected $CADDY_SERIES* (Debian trixie's package, as production): refusing"
+  say "www: caddy $v (Debian package)"
+  common_ct "$c"
+  local rsy=$RSYSLOG_CHANGED cf=0
+  ct_install_file "$c" www /etc/rsyslog.d/40-caddy.conf && rsy=1
+  [[ $rsy -eq 0 ]] || ct_rsyslog_apply "$c" /etc/rsyslog.d/40-caddy.conf /etc/rsyslog.d/50-forward.conf
+  if [[ $(ct_x "$c" stat -c '%U %G %a' "$VH_SITE_WEB_ROOT" 2>/dev/null || true) == "root root 755" ]]; then
+    unchanged "$c:$VH_SITE_WEB_ROOT root:root 0755 (content is yours)"
+  else
+    ct_x "$c" install -d -o root -g root -m 0755 "$VH_SITE_WEB_ROOT"
+    changed "$c:$VH_SITE_WEB_ROOT root:root 0755 (content is yours)"
+  fi
+  ct_install_file "$c" www /etc/caddy/Caddyfile && cf=1
+  if [[ $cf -eq 1 ]]; then
+    if ! ct_x "$c" caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >"$WORK/cv" 2>&1; then
+      tail -n 5 "$WORK/cv" | sed 's/^/    /' >&2
+      ct_restore "$c" /etc/caddy/Caddyfile
+      fail "www: caddy validate rejected the new Caddyfile: previous file put back, caddy not reloaded"
+    fi
+    say "www: caddy validate ok"
+  fi
+  if ! ct_unit_enable_now "$c" caddy.service && [[ $cf -eq 1 ]]; then
+    ct_x "$c" systemctl reload caddy.service
+    changed "www: caddy reloaded (Caddyfile changed)"
+  fi
+  ct_x "$c" systemctl is-active --quiet caddy.service || fail "www: caddy.service is not running"
+}
+
+# ---------------------------------------------------------------------------
+# znc
+# ---------------------------------------------------------------------------
+# znc.conf comes from [secrets].znc_config_file on the host (users and password hashes):
+# pushed 0600 znc:znc, never printed. ZNC rewrites its own znc.conf (saveconfig, changes
+# over IRC), so the phase doesn't compare the container's copy with the secret: it records
+# the secret's sha256 when it installs it and installs again only when the secret changes
+# (or the container's copy is missing). Changes made inside ZNC last until then.
+role_znc() {
+  local c=znc dir=$VH_ROLES_ZNC_DATADIR secret=$VH_SECRETS_ZNC_CONFIG_FILE conf want rec=$STATE_DIR/znc.conf.sha256
+  conf=$dir/configs/znc.conf
+  [[ -f $secret ]] ||
+    fail "znc: $secret is missing: create it (e.g. \`znc --makeconf\` anywhere, then copy its znc.conf there, 0600 root)"
+  [[ $(stat -c '%a %U' "$secret") == "600 root" ]] || { chmod 0600 "$secret"; chown root:root "$secret"; changed "$secret mode 0600 root"; }
+  grep -q '^[[:space:]]*<User ' "$secret" || fail "znc: $secret has no <User> block: not a znc.conf"
+  ct_ensure "$c" "$VH_BACKNET_BRIDGE" "$VH_ROLES_ZNC_BACKNET_IP"
+  ct_pkg "$c" znc || true
+  common_ct "$c"
+  [[ $RSYSLOG_CHANGED -eq 0 ]] || ct_rsyslog_apply "$c" /etc/rsyslog.d/50-forward.conf
+  if ct_x "$c" id -u znc >/dev/null 2>&1; then
+    unchanged "$c: user znc"
+  else
+    ct_x "$c" useradd --system --home-dir "$dir" --no-create-home --shell /usr/sbin/nologin znc
+    changed "$c: system user znc"
+  fi
+  local d
+  for d in "$dir" "$dir/configs"; do
+    if [[ $(ct_x "$c" stat -c '%U %G %a' "$d" 2>/dev/null || true) == "znc znc 700" ]]; then unchanged "$c:$d znc:znc 0700"
+    else ct_x "$c" install -d -o znc -g znc -m 0700 "$d"; changed "$c:$d znc:znc 0700"; fi
+  done
+
+  local restart=0
+  want=$(sha256sum < "$secret" | cut -d' ' -f1)
+  if [[ -f $rec && $(cat "$rec") == "$want" ]] && ct_x "$c" test -s "$conf"; then
+    unchanged "$c:$conf (installed from $secret; ZNC's own edits kept)"
+  else
+    ct_x "$c" systemctl stop znc.service >/dev/null 2>&1 || true   # edit znc.conf only with ZNC stopped
+    incus file push -q --uid "$(ct_x "$c" id -u znc)" --gid "$(ct_x "$c" id -g znc)" --mode 0600 "$secret" "$c$conf" ||
+      fail "znc: push $conf"
+    install -d -m 0700 "$STATE_DIR"
+    echo "$want" > "$rec"
+    changed "$c:$conf from $secret (0600 znc:znc; not printed)"
+    restart=1
+  fi
+  if ct_x "$c" test -s "$dir/znc.pem"; then
+    unchanged "$c:$dir/znc.pem"
+  else
+    ct_x "$c" runuser -u znc -- znc --makepem --datadir="$dir" >/dev/null 2>&1 || fail "znc: znc --makepem"
+    ct_x "$c" chmod 0600 "$dir/znc.pem"
+    changed "$c:$dir/znc.pem (self-signed)"
+    restart=1
+  fi
+  if ct_install_file "$c" znc /etc/systemd/system/znc.service; then
+    ct_x "$c" systemctl daemon-reload
+    restart=1
+  fi
+  if ! ct_unit_enable_now "$c" znc.service && [[ $restart -eq 1 ]]; then
+    ct_x "$c" systemctl restart znc.service
+    changed "$c: znc restarted"
+  fi
+  local i
+  for ((i = 0; i < 20; i++)); do
+    ct_x "$c" ss -Hltn "sport = :$VH_ROLES_ZNC_PORT" 2>/dev/null | grep -q . && break
+    sleep 1
+  done
+  ct_x "$c" ss -Hltn "sport = :$VH_ROLES_ZNC_PORT" 2>/dev/null | grep -q . ||
+    { ct_x "$c" journalctl -u znc.service -n 10 --no-pager >&2 || true; fail "znc: not listening on $VH_ROLES_ZNC_PORT/tcp (check the Listener in $secret)"; }
+  say "znc: listening on $VH_ROLES_ZNC_PORT/tcp"
+}
+
+# ---------------------------------------------------------------------------
+# forwards
+# ---------------------------------------------------------------------------
+# BRIDGE LISTEN TARGET PROTO:PORTS...   e.g. forward incusbr0 198.51.100.221 10.10.10.221 tcp:53 udp:53
+forward() {
+  local bridge=$1 listen=$2 target=$3; shift 3
+  local want have
+  want=$(python3 -I - "$target" "$@" <<'PY'
+import json, sys
+target, specs = sys.argv[1], sys.argv[2:]
+ports = []
+for s in specs:
+    proto, p = s.split(":", 1)
+    ports.append({"description": "", "protocol": proto, "listen_port": p,
+                  "target_port": "", "target_address": target})
+print(json.dumps({"description": "", "config": {}, "ports": ports}, sort_keys=True))
+PY
+)
+  if ! incus network forward show "$bridge" "$listen" >/dev/null 2>&1; then
+    incus network forward create "$bridge" "$listen" >/dev/null || fail "forward create $bridge $listen"
+    changed "forward $listen created on $bridge"
+  fi
+  have=$(incus query "/1.0/networks/$bridge/forwards/$listen" | python3 -I -c '
+import json, sys
+d = json.load(sys.stdin)
+ports = sorted(({k: p.get(k, "") for k in ("description", "protocol", "listen_port", "target_port", "target_address")}
+                for p in d.get("ports") or []), key=lambda p: (p["protocol"], p["listen_port"]))
+print(json.dumps({"description": d.get("description", ""), "config": d.get("config") or {}, "ports": ports}, sort_keys=True))')
+  want=$(python3 -I -c '
+import json, sys
+d = json.loads(sys.argv[1]); d["ports"].sort(key=lambda p: (p["protocol"], p["listen_port"]))
+print(json.dumps(d, sort_keys=True))' "$want")
+  if [[ $have == "$want" ]]; then
+    unchanged "forward $listen on $bridge -> $target ($*)"
+  else
+    incus query -X PUT "/1.0/networks/$bridge/forwards/$listen" --data "$want" >/dev/null ||
+      fail "forward $listen: update failed"
+    changed "forward $listen on $bridge -> $target ($*)"
+  fi
+}
+
+honey_ports() { # the enabled [honey.services] ports, sorted, comma-separated
+  python3 -I -c '
+import sys, tomllib
+c = tomllib.load(open(sys.argv[1], "rb"))
+print(",".join(str(s["port"]) for s in sorted(c["honey"]["services"].values(), key=lambda s: s["port"]) if s.get("enabled")))' "$CONFIG"
+}
+
+forwards() {
+  if on honey; then
+    forward "$VH_HONEYNET_BRIDGE" "$VH_ROLES_HONEY_PUBLIC_IP" "$VH_ROLES_HONEY_HONEYNET_IP" "tcp:$(honey_ports)"
+  fi
+  if on ns; then
+    forward "$VH_BACKNET_BRIDGE" "$VH_ROLES_NS_PUBLIC_IP" "$VH_ROLES_NS_BACKNET_IP" tcp:53 udp:53
+  fi
+  if on www; then
+    local specs=() tp up
+    tp=$(tr ' ' ',' <<<"$VH_ROLES_WWW_TCP_PORTS"); up=$(tr ' ' ',' <<<"${VH_ROLES_WWW_UDP_PORTS:-}")
+    [[ -z $tp ]] || specs+=("tcp:$tp")
+    [[ -z $up ]] || specs+=("udp:$up")
+    forward "$VH_BACKNET_BRIDGE" "$VH_ROLES_WWW_PUBLIC_IP" "$VH_ROLES_WWW_BACKNET_IP" "${specs[@]}"
+  fi
+}
+
+# ---------------------------------------------------------------------------
+do_apply() {
+  { command -v incus >/dev/null && incus info >/dev/null 2>&1; } || fail "Incus is not running (05-incus first)"
+  [[ $(incus list logmon -f csv -c s 2>/dev/null) == RUNNING ]] || fail "logmon is not running (06-logmon first)"
+  common_host
+  on honey && role_honey
+  on ns && role_ns
+  on www && role_www
+  on znc && role_znc
+  forwards
+  phase_done
+}
+
+do_status() {
+  incus list -f csv -c ns4 | sed "s/^/$PHASE  container: /"
+  local b
+  for b in "$VH_BACKNET_BRIDGE" "$VH_HONEYNET_BRIDGE"; do
+    incus network forward list "$b" -f csv 2>/dev/null | sed "s/^/$PHASE  forward $b: /"
+  done
+  if incus info honey >/dev/null 2>&1; then
+    say "honey: OpenCanary $(ct_x honey "$VH_HONEY_INSTALL_DIR/bin/pip" show opencanary 2>/dev/null | awk '/^Version:/ {print $2}'), $(ct_x honey systemctl is-active opencanary.service 2>/dev/null || true)"
+  fi
+  if incus info www >/dev/null 2>&1; then
+    say "www: caddy $(ct_x www caddy version 2>/dev/null | awk '{print $1}'), $(ct_x www systemctl is-active caddy.service 2>/dev/null || true)"
+  fi
+  if incus info znc >/dev/null 2>&1; then
+    say "znc: $(ct_x znc systemctl is-active znc.service 2>/dev/null || true)"
+  fi
+  if incus info ns >/dev/null 2>&1; then
+    say "ns: serial $(dig +short @"$VH_ROLES_NS_BACKNET_IP" "$VH_SITE_DOMAIN" SOA 2>/dev/null | awk '{print $3}')"
+  fi
+}
+
+case $ACTION in
+  apply) do_apply ;;
+  status) do_status ;;
+  *) echo "$PHASE: unknown action '$ACTION' (apply, status)" >&2; exit 2 ;;
+esac

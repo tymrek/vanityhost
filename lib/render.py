@@ -409,6 +409,7 @@ def build(cfg, serial):
         csp = g("site.svg.content_security_policy", "")
         ctx.update(
             acme_email=s("acme_email"), apex_block=apex_block, site_name=site_name,
+            caddy_tls=caddy_tls(g("site.tls", "acme")),
             web_root=s("web_root"), encode=" ".join(s("encode")), site_headers=headers,
             svg_rules=["@svg path *.svg", f"header @svg Content-Security-Policy {json.dumps(csp)}"] if csp else [],
             access_log=s("access_log.path"), caddy_access_log=s("access_log.path"),
@@ -455,6 +456,17 @@ def build(cfg, serial):
     return ctx, roles
 
 
+def caddy_tls(mode):
+    """[site].tls: "acme" (public certificates, Caddy's default: no line) or "internal"
+    (Caddy's own local CA via the global `local_certs`: no ACME server is ever contacted;
+    for the lab, whose names point at production)."""
+    if mode == "acme":
+        return []
+    if mode == "internal":
+        return ["local_certs"]
+    raise SystemExit(f'render: [site].tls must be "acme" or "internal", not {mode!r}')
+
+
 # ---------------------------------------------------------------------------
 # manifest: (target, install path, template, mode)
 # ---------------------------------------------------------------------------
@@ -471,6 +483,9 @@ def manifest(cfg, ctx, roles):
             add(t, "/etc/systemd/system/heartbeat.service", "common/etc/systemd/system/heartbeat.service")
             add(t, "/etc/systemd/system/heartbeat.timer", "common/etc/systemd/system/heartbeat.timer")
         add(t, "/etc/systemd/journald.conf.d/size.conf", "common/etc/systemd/journald.conf.d/size.conf")
+        if t != "host":   # containers: no LLMNR/mDNS probes between them (FWD-DROP noise)
+            add(t, "/etc/systemd/resolved.conf.d/vanityhost.conf",
+                "common/etc/systemd/resolved.conf.d/vanityhost.conf")
         add(t, "/etc/logrotate.d/rsyslog", "common/etc/logrotate.d/rsyslog")
         add(t, "/etc/systemd/system/logrotate.timer.d/hourly.conf",
             "common/etc/systemd/system/logrotate.timer.d/hourly.conf")

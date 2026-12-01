@@ -11,7 +11,7 @@
 #   up          net, iso, create (each step is skipped when already done)
 #   restore [NAME]   power off, restore snapshot NAME (default "clean"), start, wait for SSH
 #   snapshot NAME    take snapshot NAME of the VM's current state (refuses an existing NAME)
-#   push        copy preflight.sh, lib/, phases/, templates/ and lab/lab.toml to ~/vanityhost
+#   push        copy preflight.sh, lib/, phases/, templates/, roles/ and lab/lab.toml to ~/vanityhost
 #               in the VM (replaces the previous copy)
 #   run CMD...  run CMD as root in the VM's ~/vanityhost (sudo; the password comes from
 #               lab/vbox/build/credentials on stdin and is never printed); exit status is CMD's.
@@ -465,7 +465,7 @@ vm_push() {
   need_user
   guard
   local p paths=()
-  for p in preflight.sh lib phases templates lab/lab.toml; do
+  for p in preflight.sh lib phases templates roles lab/lab.toml; do
     [[ -e $ROOT/$p ]] && paths+=("$p")
   done
   # Root may have left files in the old copy (phases run there under sudo): remove it as root.

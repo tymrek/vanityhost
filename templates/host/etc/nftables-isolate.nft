@@ -14,6 +14,7 @@ table bridge isolate {
     ether type ip6 ip6 nexthdr icmpv6 icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } accept
     ct state established,related accept
     ether type ip ip daddr @@{logmon_ip} tcp dport @@{log_port} accept
+    meta pkttype { broadcast, multicast } drop   # link noise (IGMP, MLD, RS, DHCP): not an attack, not logged
     limit rate @@{isolate_rate}/second log prefix "FWD-DROP: " level info
     drop
   }
