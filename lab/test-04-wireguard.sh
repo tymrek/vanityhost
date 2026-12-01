@@ -13,7 +13,8 @@
 #      lab/idempotency-check.sh 04-wireguard
 #   3  rollback of a change: a confirmed tunnel, then a changed one (address .9, port
 #      51821) applied and never confirmed; it must go back to the confirmed tunnel on its
-#      own after [firewall].confirm_timeout_s.
+#      own: by the VM's monotonic journal the rollback unit starts within 125 s of the
+#      apply (timer [firewall].confirm_timeout_s) and the rollback completes within 180 s.
 #   4  plain SSH refused: no key carried over, so apply generates one (0600); a confirm
 #      from a NEW SSH session to the public address (from crash's .217) is refused with
 #      the tunnel message, and the timer, the pending interface and the state stay as they
@@ -165,16 +166,25 @@ case3() {
     return
   fi
   ok "back to the confirmed tunnel on its own (seen from crash at +${back}s)"
-  # The VM's own clock is the authority on when the rollback ran: timer armed -> log line.
-  local armed done_ el
-  read -r armed done_ < <(run bash -c '
-    a=$(journalctl -o short-monotonic --no-pager -u vanityhost-wg-rollback.timer -g "^Started" | tail -n1 | sed -E "s/^\[ *([0-9]+)\..*/\1/")
-    d=$(journalctl -o short-monotonic --no-pager -t vanityhost-wireguard | tail -n1 | sed -E "s/^\[ *([0-9]+)\..*/\1/")
-    echo "$a $d"')
-  el=$(( done_ - armed ))
-  [[ $el -ge $TIMEOUT && $el -le $((TIMEOUT + 15)) ]] &&
-    ok "VM journal (monotonic): rollback done ${el}s after the timer was armed (timeout ${TIMEOUT}s)" ||
-    bad "VM journal: rollback done ${el}s after arming, expected ${TIMEOUT}-$((TIMEOUT + 15))s"
+  # The VM's own clock is the authority (monotonic journal): timer armed at apply ->
+  # rollback unit started (systemd's timing) -> rollback done (the restore's log line).
+  local armed started done_
+  read -r armed started done_ < <(run bash -c '
+    m() { sed -E "s/^\[ *([0-9]+)\..*/\1/"; }
+    a=$(journalctl -o short-monotonic --no-pager -u vanityhost-wg-rollback.timer -g "^Started" | tail -n1 | m)
+    s=$(journalctl -o short-monotonic --no-pager -u vanityhost-wg-rollback.service -g "^Start(ed|ing)" | tail -n1 | m)
+    d=$(journalctl -o short-monotonic --no-pager -t vanityhost-wireguard | tail -n1 | m)
+    echo "${a:-x} ${s:-x} ${d:-x}"')
+  if [[ $armed =~ ^[0-9]+$ && $started =~ ^[0-9]+$ && $done_ =~ ^[0-9]+$ ]]; then
+    [[ $((started - armed)) -ge $TIMEOUT && $((started - armed)) -le 125 ]] &&
+      ok "VM journal (monotonic): rollback unit started $((started - armed))s after apply (timer ${TIMEOUT}s, limit 125s)" ||
+      bad "VM journal: rollback unit started $((started - armed))s after apply, expected ${TIMEOUT}-125s"
+    [[ $((done_ - armed)) -le 180 ]] &&
+      ok "VM journal (monotonic): rollback complete $((done_ - armed))s after apply (limit 180s; the restore took $((done_ - started))s)" ||
+      bad "VM journal: rollback complete $((done_ - armed))s after apply, limit 180s"
+  else
+    bad "VM journal: missing timestamps (armed=$armed started=$started done=$done_)"
+  fi
   out=$(run bash -c 'ls /var/lib/vanityhost/wireguard; journalctl -t vanityhost-wireguard -o cat --no-pager | tail -n 1
     echo "etc conf port: $(sed -n "s/^ListenPort *= *//p" /etc/wireguard/wg0.conf)"' 2>&1) || true
   printf '%s\n' "$out" | indent

@@ -347,6 +347,9 @@ VM on crash, which stays on 23.10 for now.
      output order confirmed → handing → now run by the unit; case 3 rollback 133 s by the
      VM journal (earlier runs 121 s; crash's polls were also slow, 11-15 s apart, so
      likely a slow VM; the case 3 journal was gone after case 4's restore; watch it).
+     Case 3's timing is now two checks on the VM's monotonic journal: the rollback unit
+     starts 120-125 s after apply (systemd's timer), and the rollback completes within
+     180 s (the restore itself). Re-run: started 120 s, complete 121 s (restore 1 s).
 6. Plan step 4 onward: 05-incus next.
 7. After P1: **P2, customer console** (added to `docs/ROADMAP.md` 2026-11-30). A restricted
    viewer user (`restrict,command="vh-view"`; the dispatcher allows only
