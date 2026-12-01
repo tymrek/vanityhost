@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# 03-wireguard: the admin tunnel ([wireguard].interface, default wg0): address, listen
+# 04-wireguard: the admin tunnel ([wireguard].interface, default wg0): address, listen
 # port, peers; the private key is loaded by PostUp and never appears in the config.
 #
-# usage: phases/03-wireguard.sh [-c CONFIG] [apply|confirm|status]     (as root)
+# usage: phases/04-wireguard.sh [-c CONFIG] [apply|confirm|status]     (as root)
 #
 # apply (default)
 #   1. Key: [wireguard].private_key_file is created (wg genkey, 0600) if absent; an
@@ -30,7 +30,7 @@
 # Exit: 0 ok (apply: interface up and pending, or nothing to do) · 1 failed or refused ·
 # 2 usage or config error.
 
-PHASE=03-wireguard
+PHASE=04-wireguard
 # shellcheck source=phases/lib.sh
 . "$(dirname -- "${BASH_SOURCE[0]}")/lib.sh"
 # shellcheck source=lib/session.sh

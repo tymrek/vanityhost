@@ -237,7 +237,32 @@ VM on crash, which stays on 23.10 for now.
    - golden-diff lists rendered-only files (`RENDER_ONLY`: `20auto-upgrades`) as accepted.
    - Re-tested with the hostname step: first run from `clean` 9 changed, hostname `irc`,
      /etc/hosts line replaced; snapshot `01-base` retaken; second run idempotent.
-3. **Phase 02-firewall: done in the lab (2026-11-30).**
+3. **Phase 02-uplink: done in the lab (2026-12-01).** Phases renumbered the same day:
+   01-base, 02-uplink, 03-firewall, 04-wireguard, 05-incus … 10-selftest (the firewall and
+   WireGuard entries below were written under their old numbers 02 and 03).
+   - Secondary public addresses (.219–.222: per-role addresses and the WireGuard
+     endpoint) added live with `ip addr add`; addresses inside the block that the config
+     doesn't list are removed; never the primary, never `ifdown`/`ifup` or a networking
+     restart. Same PID-1 auto-revert as the firewall (`phases/revert.sh`).
+   - Guard (apply and confirm): the rendered primary stanza must be what's running: same
+     interface, `host_ip/prefix` as the primary address, default route via `gateway`.
+     The `dns-*` lines aren't compared: they only act with resolvconf, which isn't installed.
+   - `confirm` (new SSH session) writes /etc/network/interfaces; nothing is reloaded.
+   - `lab/test-02-uplink.sh`, each case from `01-base`: (1) confirmed from a second login,
+     crash pings .219–.222, file = rendered, still there after the timeout, and after a
+     reboot all four come back from the file; (2) second run changes nothing; (3) never
+     confirmed: removed again 123 s after arming (VM monotonic clock), primary and the
+     installer's file untouched; (4) a config with another gateway is refused before
+     anything changes.
+   - Snapshot chain rebuilt on top of it: `01-base` → `02-uplink` → `03-firewall` →
+     `04-wireguard`, each phase's cases re-run on the new base (all pass). The pre-uplink
+     snapshots are kept as `old-02-firewall` / `old-03-wireguard`.
+   - Lab fixes on the way: `restore` sets the VM clock from crash (a restored VM resumed up
+     to ~90 min behind until timesyncd stepped it) and waits for the systemd jobs the jump
+     triggers (`apt-listchanges.timer` ran its one-time job and removed its own link from
+     timers.target.wants in the middle of an idempotency check); timing asserts use the
+     VM's monotonic journal timestamps.
+4. **Phase 03-firewall: done in the lab (2026-11-30).**
    - `apply`: one `nft -f` transaction replaces only `inet edge`, `ip edge_nat` and
      `bridge isolate` (isolate file inlined); never `flush ruleset`. First saves the
      whole ruleset (`ruleset.before.nft`) and the three tables as they were
@@ -253,12 +278,12 @@ VM on crash, which stays on 23.10 for now.
      whole ruleset on stop), enables and starts `nftables.service`, records the phase.
    - Re-run: when the live tables and the rendered rules equal the confirmed ones,
      nothing is loaded.
-   - `lab/test-02-firewall.sh`, each case from snapshot `01-base`:
+   - `lab/test-03-firewall.sh`, each case from snapshot `02-uplink` (`01-base` before the renumbering):
      1. apply; confirm in the same SSH connection refused; confirmed from a second
         login; three tables live, timer gone, nftables.service enabled + active with no
         ExecStop, /etc/nftables.conf loads and has no `flush ruleset`; new SSH from
         crash accepted, 80/tcp dropped; still live 135 s later.
-     2. apply + confirm, then `lab/idempotency-check.sh 02-firewall`: 0 changed, no file
+     2. apply + confirm, then `lab/idempotency-check.sh 03-firewall`: 0 changed, no file
         newer, ssh/timesyncd/rsyslog/nftables not restarted.
      3. lockout (break-glass off, so no rule for .217), never confirmed: 16 new SSH
         attempts failed, access returned on its own at +130 s (timeout 120 s; probes
@@ -266,8 +291,7 @@ VM on crash, which stays on 23.10 for now.
         (auth.warning, tag `vanityhost-firewall`), nothing in /etc, phase not recorded.
    - Lab fixes on the way: phases call Python with `-B` (root left `__pycache__` in the
      admin's checkout); `push` removes the old checkout with sudo.
-4. **Phase 03-wireguard: done in the lab (2026-12-01), uncommitted.** Snapshot `02-firewall`
-   taken first (firewall confirmed).
+5. **Phase 04-wireguard: done in the lab (2026-12-01).**
    - The apply/confirm/rollback machinery moved from 02 into `phases/revert.sh` (shared);
      all three 02 cases re-run and pass after the move.
    - `apply`: creates `[wireguard].private_key_file` if absent (wg genkey, 0600; never
@@ -279,9 +303,9 @@ VM on crash, which stays on 23.10 for now.
      `wg-quick@wg0` drop-in with an empty ExecReload (Debian's reload is
      `wg syncconf %i <(wg-quick strip %i)`, which drops the PostUp key), then
      `enable --now wg-quick@wg0` (a sub-second bounce).
-   - `lab/test-03-wireguard.sh`, each case from snapshot `02-firewall`:
+   - `lab/test-04-wireguard.sh`, each case from snapshot `03-firewall`:
      1. same-connection confirm refused; confirmed from a second login; wg0
-        10.120.0.1/24, port 51820, 2 peers, interface key = host.key; wg0.conf and
+        10.120.0.1/24, port 51820, the peers from lab.toml, interface key = host.key; wg0.conf and
         host.key 0600 root; unit enabled + active, `systemctl reload` refused; firewall
         tables untouched; still up 135 s later.
      2. second run: 0 changed, nothing newer, no unit restarted (wg-quick@wg0 included).
@@ -291,11 +315,23 @@ VM on crash, which stays on 23.10 for now.
         +181 s while the VM journal said ~127 s, with kernel clocksource "long readout"
         warnings: likely a VM stall. The test now asserts the VM journal and prints
         every poll.
-   - Not testable yet: a real handshake. The VM has no secondary public addresses (no
-     phase writes the rendered /etc/network/interfaces yet), so the endpoint .222 isn't
-     on its NIC, and crash has no lab tunnel (needs approval: a WireGuard change on crash).
-5. Plan step 4 onward: 04-incus next.
-6. After P1: **P2, customer console** (added to `docs/ROADMAP.md` 2026-11-30). A restricted
+   - **Real handshake through the lab (2026-12-01).** crash end: interface `wg-lab`
+     (`lab/wg-lab.sh`, approved): own key (0600, never printed), 10.120.0.2/32, AllowedIPs
+     the lab tunnel net + lab backnet only (no default route), endpoint the lab's .222 via
+     vboxnet0, not enabled at boot; `down` removes interface, config, key and public key.
+     The production tunnel isn't read beyond its name or touched. `lab.override.toml` now
+     replaces the VM's peers with `crash-lab` (`lab/mkconfig.py` supports
+     `[[wireguard.peers]]` with `public_key_file`). Applied and confirmed as a real peer
+     change under the rollback guard. `lab/test-wg-lab.sh`: crash routes 10.120.0.1 via
+     wg-lab (route guard ok); tcp/22 open; SSH over the tunnel arrives from 10.120.0.2;
+     VM wg0 handshake recent, endpoint = crash on vboxnet0; ping to 10.120.0.1 dropped by
+     the host input chain (only tcp/22 on wg0, as in production). crash's wg-lab handshake
+     time needs root (`sudo lab/wg-lab.sh status`).
+   - Known behaviour: confirm restarts wg0, so peers' sessions are void until they
+     re-handshake (seconds; WireGuard retries on its own). The first test right after the
+     confirm timed out in that gap; the test now waits up to 60 s for tcp/22.
+6. Plan step 4 onward: 05-incus next.
+7. After P1: **P2, customer console** (added to `docs/ROADMAP.md` 2026-11-30). A restricted
    viewer user (`restrict,command="vh-view"`; the dispatcher allows only
    `weblog -w -n N`, `attackcheck N`, `dnscheck`, `status`, with validated arguments;
    sudoers limited to those scripts), WireGuard viewer peers firewalled to host SSH only,
@@ -312,7 +348,7 @@ roadmap's suggested default; none is decided yet.
 
 | # | Question | Suggested default | Blocks |
 |---|----------|-------------------|--------|
-| R2 | defcon/clusterwatch: move into this repo or submodules | move into `components/` | M1 phase 07-defcon, release track. Note: defcon 0.4's built-in `trusted` default holds the real home IP; scrub it before it enters this repo |
+| R2 | defcon/clusterwatch: move into this repo or submodules | move into `components/` | M1 phase 08-defcon, release track. Note: defcon 0.4's built-in `trusted` default holds the real home IP; scrub it before it enters this repo |
 | R3 | License | Apache-2.0 OR MIT | release track (before going public) |
 | R4 | CMS admin access path for WireGuard clients: split-horizon DNS in ns, or hosts entries | split-horizon view in BIND for 10.20.0.0/24 | M3 |
 | R5 | Default passive FTP range size | 50 ports | M2e ftp role |

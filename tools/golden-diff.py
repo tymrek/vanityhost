@@ -44,11 +44,11 @@ ACCEPTED = [
 # Paths are <target>/<install path>.
 RENDER_ONLY = {
     "host/etc/apt/apt.conf.d/20auto-upgrades": "new in 01-base: unattended-upgrades (ROADMAP 1b)",
-    "host/etc/modules-load.d/vanityhost.conf": "new in 02-firewall: bridge conntrack for the isolate table",
+    "host/etc/modules-load.d/vanityhost.conf": "new in 03-firewall: bridge conntrack for the isolate table",
     "host/etc/systemd/system/nftables.service.d/vanityhost.conf":
-        "new in 02-firewall: no `flush ruleset` when nftables.service stops",
+        "new in 03-firewall: no `flush ruleset` when nftables.service stops",
     "host/etc/systemd/system/wg-quick@wg0.service.d/vanityhost.conf":
-        "new in 03-wireguard: no reload (wg syncconf + wg-quick strip drops the PostUp key)",
+        "new in 04-wireguard: no reload (wg syncconf + wg-quick strip drops the PostUp key)",
 }
 
 

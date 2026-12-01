@@ -427,7 +427,16 @@ vm_restore() { # [NAME]
   VBoxManage snapshot "$VM" restore "$name" >/dev/null
   VBoxManage startvm "$VM" --type headless >/dev/null
   wait_ssh
-  say "restored '$name' and started $VM (SSH up)"
+  # A restored VM resumes with the snapshot's wall clock until timesyncd steps it (minutes
+  # or hours later): set it from crash now, so logs and tests see the right time.
+  printf '%s\n' "$(cat "$BUILD/credentials")" |
+    vm_ssh "sudo -S -p '' date -u -s @$(date -u +%s) >/dev/null" || say "warning: could not set the VM clock"
+  # The jump fires timers systemd now thinks it missed (Persistent=, OnCalendar=: dpkg-db-backup,
+  # apt-listchanges, ...). Let them finish before anyone measures anything.
+  # shellcheck disable=SC2016  # runs in the VM
+  vm_ssh 'sleep 3; for i in $(seq 1 60); do [ -z "$(systemctl list-jobs --no-legend 2>/dev/null)" ] && exit 0; sleep 2; done; exit 1' ||
+    say "warning: systemd jobs still queued in the VM after 120 s"
+  say "restored '$name' and started $VM (SSH up, clock set from crash)"
 }
 
 vm_snapshot() { # NAME

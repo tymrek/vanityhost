@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# test-02-firewall.sh: the 02-firewall lab cases, each starting from snapshot 01-base.
+# test-03-firewall.sh: the 03-firewall lab cases, each starting from snapshot 02-uplink.
 #
-# usage: lab/test-02-firewall.sh [CASE...]      CASE = 1, 2 or 3 (default: all three)
+# usage: lab/test-03-firewall.sh [CASE...]      CASE = 1, 2 or 3 (default: all three)
 #   1  normal run: apply; a confirm in the same SSH connection is refused; confirm from a
 #      second login; checks the tables, /etc/nftables.conf, nftables.service (enabled,
 #      active, no ExecStop), new SSH from crash works, 80/tcp is dropped, and the rules are
 #      still there after the confirm timeout (the rollback timer is really cancelled)
-#   2  idempotent second run: apply + confirm, then lab/idempotency-check.sh 02-firewall
+#   2  idempotent second run: apply + confirm, then lab/idempotency-check.sh 03-firewall
 #   3  deliberate lockout: a ruleset without crash's address (break-glass off), never
 #      confirmed. New SSH connections must fail, then succeed on their own after
 #      [firewall].confirm_timeout_s, with the tables rolled back.
@@ -32,7 +32,7 @@ bad() { printf 'FAIL  %s\n' "$*"; FAILED+=("$CASE: $*"); }
 tcp() { timeout "${3:-3}" bash -c "</dev/tcp/$1/$2" 2>/dev/null; }
 run() { "${LAB[@]}" run "$@"; }
 fresh() {
-  "${LAB[@]}" restore 01-base 2>&1 | grep -v '%' || true
+  "${LAB[@]}" restore 02-uplink 2>&1 | grep -v '%' || true
   "${LAB[@]}" push >/dev/null
 }
 
@@ -40,14 +40,14 @@ case1() {
   hr "case 1: normal run, confirmed from a second login"
   fresh
   local out rc
-  out=$(run bash -c "phases/02-firewall.sh -c $CFG apply && phases/02-firewall.sh -c $CFG confirm" 2>&1) && rc=0 || rc=$?
+  out=$(run bash -c "phases/03-firewall.sh -c $CFG apply && phases/03-firewall.sh -c $CFG confirm" 2>&1) && rc=0 || rc=$?
   printf '%s\n' "$out" | sed 's/^/    /'
   if [[ $rc -ne 0 ]] && grep -q "this is the SSH connection that applied" <<<"$out"; then
     ok "confirm in the applying SSH connection was refused"
   else
     bad "confirm in the applying SSH connection was not refused (rc=$rc)"
   fi
-  out=$(run phases/02-firewall.sh -c "$CFG" confirm 2>&1) && rc=0 || rc=$?
+  out=$(run phases/03-firewall.sh -c "$CFG" confirm 2>&1) && rc=0 || rc=$?
   printf '%s\n' "$out" | sed 's/^/    /'
   [[ $rc -eq 0 ]] && grep -q "changed    confirmed" <<<"$out" && ok "confirmed from a second login" ||
     bad "confirm from a second login failed (rc=$rc)"
@@ -75,9 +75,9 @@ case1() {
 case2() {
   hr "case 2: idempotent second run"
   fresh
-  run phases/02-firewall.sh -c "$CFG" apply | sed 's/^/    /'
-  run phases/02-firewall.sh -c "$CFG" confirm | sed 's/^/    /'
-  if "$HERE/idempotency-check.sh" 02-firewall | sed 's/^/    /'; then
+  run phases/03-firewall.sh -c "$CFG" apply | sed 's/^/    /'
+  run phases/03-firewall.sh -c "$CFG" confirm | sed 's/^/    /'
+  if "$HERE/idempotency-check.sh" 03-firewall | sed 's/^/    /'; then
     ok "second run changed nothing"
   else
     bad "second run changed something"
@@ -92,7 +92,7 @@ case3() {
   run bash -c 'grep "^home_ssh_fallback" lab/lockout.toml' | sed 's/^/    lockout.toml: /'
   local t0 out first_ok="" fails=0 now
   t0=$(date +%s)
-  out=$(run phases/02-firewall.sh -c lab/lockout.toml apply 2>&1) || true
+  out=$(run phases/03-firewall.sh -c lab/lockout.toml apply 2>&1) || true
   printf '%s\n' "$out" | sed 's/^/    /'
   grep -q "WARNING: new SSH connections from" <<<"$out" && ok "apply warned that this session's address won't be admitted" ||
     bad "no lockout warning"
@@ -117,7 +117,7 @@ case3() {
   fi
   out=$(run bash -c 'echo "tables: [$(nft list tables | tr "\n" " ")]"; ls /var/lib/vanityhost/firewall
     journalctl -t vanityhost-firewall -o cat --no-pager | tail -n 2
-    echo "phase state: $(grep -c "^02-firewall" /var/lib/vanityhost/state || true) line(s); /etc/nftables.conf: $(grep -c "table inet edge" /etc/nftables.conf || true) edge table(s)"' 2>&1) || true
+    echo "phase state: $(grep -c "^03-firewall" /var/lib/vanityhost/state || true) line(s); /etc/nftables.conf: $(grep -c "table inet edge" /etc/nftables.conf || true) edge table(s)"' 2>&1) || true
   printf '%s\n' "$out" | sed 's/^/    /'
   grep -q "^tables: \[\]" <<<"$out" && ok "tables rolled back to the previous state (none)" || bad "tables not rolled back"
   grep -q "rolled-back.env" <<<"$out" && ok "pending marked rolled back" || bad "no rolled-back marker"

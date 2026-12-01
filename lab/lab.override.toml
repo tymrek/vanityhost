@@ -29,3 +29,12 @@ address = "10.120.0.1/24"           # production 10.20.0.1/24
 [admin]
 home_ip = "198.51.100.217"          # crash on the lab bridge = the lab /29 gateway
 home_ssh_fallback = true
+
+# 4. The lab VM's wg0 trusts the lab tunnel, not production keys: this list replaces the
+#    peers from private.toml. crash's end is the interface wg-lab (lab/wg-lab.sh); its
+#    public key is read from the file `sudo lab/wg-lab.sh up` writes. Without that file the
+#    peer is left out and the base peers stay (lab/mkconfig.py prints a warning).
+[[wireguard.peers]]
+name = "crash-lab"
+public_key_file = "lab/vbox/build/wg-lab.pub"
+address = "10.120.0.2/32"

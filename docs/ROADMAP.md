@@ -51,20 +51,21 @@ Idempotent, `set -euo pipefail`, shellcheck-clean, each safe to re-run.
 
 | Phase | Does | Lockout guard |
 |---|---|---|
-| 01-base | packages, sshd hardening, sysctl, unattended-upgrades, admin user/key | refuses if no authorized key for `admin_user` |
-| 02-firewall | nftables `inet edge`, `ip edge_nat`, `bridge isolate` | apply with auto-revert: load, then restore previous ruleset after 120 s unless `--confirm` is run from a new session |
-| 03-wireguard | wg0, PostUp key load, peers | same auto-revert pattern; never `syncconf` with `wg-quick strip` |
-| 04-incus | storage pool, backnet, honeynet (`ipv4.nat=false`), profiles, snapshot schedule | — |
-| 05-logmon | container, rsyslog receiver, `srchost.json`, quarantine ruleset, logrotate, perms | — |
-| 06-roles | www, ns, znc, honey containers; forwards; per-container forwarding, caps, heartbeat | — |
-| 07-defcon | build or fetch binary, explicit `defcon.toml`, unit with resource caps | — |
-| 08-viewers | weblog (-w)/scopelog/honeylog/attackcheck/defconlog/dnscheck, dnscheck timer, sudoers drop-in | — |
-| 09-selftest | runs `tests/` | — |
+| 01-base | hostname, packages, sshd hardening, sysctl, unattended-upgrades, admin user/key, time sync | refuses if no authorized key for `admin_user`, or if the SSH session isn't `admin_user` |
+| 02-uplink | secondary public addresses on the uplink NIC (`ip addr add`, live); `/etc/network/interfaces` written only on confirm, its primary stanza identical to what's running | same auto-revert pattern; never takes the primary NIC down or changes its address/gateway |
+| 03-firewall | nftables `inet edge`, `ip edge_nat`, `bridge isolate` | apply with auto-revert: load, then restore the previous tables after 120 s unless `confirm` is run from a new SSH session |
+| 04-wireguard | wg0, PostUp key load, peers | same auto-revert pattern; never `syncconf` with `wg-quick strip` |
+| 05-incus | storage pool, backnet, honeynet (`ipv4.nat=false`), profiles, snapshot schedule | — |
+| 06-logmon | container, rsyslog receiver, `srchost.json`, quarantine ruleset, logrotate, perms | — |
+| 07-roles | www, ns, znc, honey containers; forwards; per-container forwarding, caps, heartbeat | — |
+| 08-defcon | build or fetch binary, explicit `defcon.toml`, unit with resource caps | — |
+| 09-viewers | weblog (-w)/scopelog/honeylog/attackcheck/defconlog/dnscheck, dnscheck timer, sudoers drop-in | — |
+| 10-selftest | runs `tests/` | — |
 
 `install.sh -c config.toml [--from NN] [--only NN]` runs them in order and records
 completed phases in `/var/lib/vanityhost/state`.
 
-### 1c. Tests (`tests/`, run by 09-selftest and from the lab host via route-guard)
+### 1c. Tests (`tests/`, run by 10-selftest and from the lab host via route-guard)
 
 The 2026-11-29 red-team set, automated:
 
@@ -119,7 +120,7 @@ serves from the new server after DNS cutover; the old host is still there for ro
 
 The pilot customer sees their own cluster (traffic, attacks, DNS health, status) from
 their own PC, read-only, with nothing that could change the host or reach beyond it.
-Builds on P1; the viewer scripts from 08-viewers exist already.
+Builds on P1; the viewer scripts from 09-viewers exist already.
 
 | Item | What | Why |
 |---|---|---|
@@ -127,13 +128,13 @@ Builds on P1; the viewer scripts from 08-viewers exist already.
 | `vh-view` dispatcher | Reads `SSH_ORIGINAL_COMMAND` and allows exactly: `weblog -w -n N`, `attackcheck N`, `dnscheck`, `status`. Arguments are validated (integers in fixed ranges, e.g. N 0–1000, minutes 1–1440; nothing else, no extra words). It runs the script via `sudo -n` with an argv it built itself, never through a shell. Anything else is refused, and logged with `logger -t vh-view` so defcon can count it | The allowlist lives in one small, testable script |
 | `status` | New read-only summary as JSON: DEFCON level, per-host heartbeat age, disk, certificate expiry, site up/down, and the client `profile` (see clusterwatch) | One call gives the console everything it needs for its home tab |
 | sudoers | `/etc/sudoers.d/vh-view`: the viewer user may run only `weblog`, `attackcheck`, `dnscheck` and the status script, as root, with `NOPASSWD`. Nothing else, no `ALL` | The viewer scripts read root-only logs; the scripts still reject anything but numbers |
-| WireGuard viewer peers | `[[wireguard.peers]]` gain `role = "admin"` (default) or `"viewer"`. 02-firewall admits viewer peers to host:22/tcp only: no ZNC, no logmon SSH, no ping, nothing forwarded to containers. sshd: `AllowUsers` admits the viewer user only from viewer-peer addresses | A leaked viewer config gets a read-only menu, not a network |
+| WireGuard viewer peers | `[[wireguard.peers]]` gain `role = "admin"` (default) or `"viewer"`. 03-firewall admits viewer peers to host:22/tcp only: no ZNC, no logmon SSH, no ping, nothing forwarded to containers. sshd: `AllowUsers` admits the viewer user only from viewer-peer addresses | A leaked viewer config gets a read-only menu, not a network |
 | clusterwatch profiles | `operator` (every tab, several clusters, as today) and `customer` (Web, Attacks, DNS, Status for one cluster). The customer profile is set by the server: the client takes it from `status` and doesn't let local config widen it. The server enforces the allowlist regardless | No client build or config file decides what a customer may see |
 | Heartbeat over SSH | clusterwatch and the dead-man read the heartbeat over SSH (`status`, or `cat` on the operator side) instead of rsync, on every platform | Windows has an OpenSSH client but no rsync; one code path everywhere |
 | Windows build | clusterwatch for `x86_64-pc-windows-*`, cross-compiled on crash (mingw-w64 or cargo-xwin) or built on a GitHub Actions Windows runner. A WireGuard button that only opens the installed WireGuard app (download link if it's missing): no tunnel management, no keys, no admin rights | The customer uses Windows; tunnel handling stays in the official app |
 | Distribution | GitHub Releases: zip with the `.exe`, `SHA256SUMS`, and a short install note (WireGuard app, import the viewer tunnel, add the SSH key). Code signing is open (R10) | One public place, verifiable downloads |
 
-Depends on R2 (where clusterwatch lives) and on 02-firewall / 08-viewers from M1.
+Depends on R2 (where clusterwatch lives) and on 03-firewall / 09-viewers from M1.
 
 **P2 acceptance:** on a Windows PC, the customer installs clusterwatch from a GitHub
 release, imports their viewer tunnel and sees the customer profile for their cluster.

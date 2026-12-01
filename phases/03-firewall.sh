@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# 02-firewall: nftables tables inet edge, ip edge_nat and bridge isolate, with auto-revert.
+# 03-firewall: nftables tables inet edge, ip edge_nat and bridge isolate, with auto-revert.
 #
-# usage: phases/02-firewall.sh [-c CONFIG] [apply|confirm|status]     (as root)
+# usage: phases/03-firewall.sh [-c CONFIG] [apply|confirm|status]     (as root)
 #
 # apply (default)
 #   1. Render; build one transaction from nftables.conf with nftables-isolate.nft inlined;
@@ -29,7 +29,7 @@
 # Exit: 0 ok (apply: tables loaded and pending, or nothing to do) · 1 failed or refused ·
 # 2 usage or config error.
 
-PHASE=02-firewall
+PHASE=03-firewall
 # shellcheck source=phases/lib.sh
 . "$(dirname -- "${BASH_SOURCE[0]}")/lib.sh"
 # shellcheck source=lib/session.sh
