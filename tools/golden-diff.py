@@ -49,6 +49,8 @@ RENDER_ONLY = {
         "new in 03-firewall: no `flush ruleset` when nftables.service stops",
     "host/etc/systemd/system/wg-quick@wg0.service.d/vanityhost.conf":
         "new in 04-wireguard: no reload (wg syncconf + wg-quick strip drops the PostUp key)",
+    "logmon/etc/systemd/system/rsyslog.service.d/vanityhost.conf":
+        "new in 06-logmon: rsyslog after network-online (else no listener after a reboot)",
 }
 
 

@@ -1,0 +1,102 @@
+# shellcheck shell=bash
+# phases/ct.sh: Incus container helpers for the phases that build containers (06-logmon,
+# 07-roles). Sourced after phases/lib.sh; uses its say/changed/unchanged/fail and $RENDER.
+#
+#   ct_ensure NAME NETWORK IP   create the container from [incus].image (default profile)
+#                               with eth0 on NETWORK at IP (static DHCP lease), start it,
+#                               wait for its network. An existing container on another
+#                               network or address is refused, never renumbered.
+#   ct_pkg NAME PKG...          apt-get install --no-install-recommends what's missing
+#   ct_install_file NAME TARGET PATH [MODE]
+#                               $RENDER/TARGET/PATH -> NAME:PATH (root:root, MODE, default
+#                               0644) when content, mode or owner differ. The previous file
+#                               is kept in $WORK/ct-prev/NAME/PATH (or noted as absent) so
+#                               ct_restore can put it back. Returns 0 changed, 1 unchanged.
+#   ct_restore NAME PATH        put back what ct_install_file replaced
+#   ct_unit_enable_now NAME UNIT
+#   ct_x NAME CMD...            incus exec NAME -- CMD...
+
+ct_x() { local c=$1; shift; incus exec "$c" -- "$@"; }
+
+ct_ensure() {
+  local c=$1 net=$2 ip=$3 cur_net cur_ip i
+  if ! incus info "$c" >/dev/null 2>&1; then
+    incus init "$VH_INCUS_IMAGE" "$c" >/dev/null || fail "incus init $VH_INCUS_IMAGE $c"
+    incus config device override "$c" eth0 "network=$net" "ipv4.address=$ip" >/dev/null ||
+      fail "eth0 for $c ($net, $ip)"
+    changed "container $c created from $VH_INCUS_IMAGE: eth0 $net $ip"
+  else
+    cur_net=$(incus config device get "$c" eth0 network 2>/dev/null || true)
+    cur_ip=$(incus config device get "$c" eth0 ipv4.address 2>/dev/null || true)
+    [[ $cur_net == "$net" && $cur_ip == "$ip" ]] ||
+      fail "container $c exists with eth0 '${cur_net:-?}' '${cur_ip:-?}', not $net $ip: refusing to renumber it"
+    unchanged "container $c: eth0 $net $ip"
+  fi
+  if [[ $(incus list "$c" -f csv -c s) != RUNNING ]]; then
+    incus start "$c" || fail "incus start $c"
+    changed "container $c started"
+  fi
+  for ((i = 0; i < 60; i++)); do
+    ct_x "$c" sh -c "ip -4 -o addr show dev eth0 | grep -q ' $ip/' && ip -4 route | grep -q '^default'" 2>/dev/null && break
+    sleep 1
+  done
+  ct_x "$c" sh -c "ip -4 -o addr show dev eth0 | grep -q ' $ip/'" 2>/dev/null ||
+    fail "container $c has no $ip on eth0 after 60 s"
+  ct_x "$c" systemctl is-system-running --wait >/dev/null 2>&1 || true
+}
+
+ct_pkg() {
+  local c=$1; shift
+  local p missing=()
+  for p in "$@"; do
+    # shellcheck disable=SC2016  # ${Status} is dpkg-query's format, not a shell variable
+    ct_x "$c" dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'install ok installed' || missing+=("$p")
+  done
+  if [[ ${#missing[@]} -eq 0 ]]; then unchanged "$c: packages: $*"; return 1; fi
+  ct_x "$c" env DEBIAN_FRONTEND=noninteractive apt-get update -qq >/dev/null || fail "$c: apt-get update"
+  ct_x "$c" env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+    -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "${missing[@]}" >/dev/null ||
+    fail "$c: apt-get install ${missing[*]}"
+  changed "$c: packages installed: ${missing[*]}"
+  return 0
+}
+
+ct_install_file() {
+  local c=$1 t=$2 path=$3 mode=${4:-0644} src have want prev
+  src=$RENDER/$t$path
+  [[ -f $src ]] || fail "not rendered: $t$path"
+  want="$(sha256sum < "$src" | cut -d' ' -f1) ${mode#0} root root"
+  have=$(ct_x "$c" sh -c "[ -f '$path' ] && echo \"\$(sha256sum < '$path' | cut -d' ' -f1) \$(stat -c '%a %U %G' '$path')\"" 2>/dev/null || true)
+  if [[ $have == "$want" ]]; then unchanged "$c:$path"; return 1; fi
+  prev=$WORK/ct-prev/$c$path
+  mkdir -p "$(dirname "$prev")"
+  if [[ -n $have ]]; then
+    incus file pull "$c$path" "$prev" >/dev/null && echo "${have#* }" > "$prev.meta"
+  else
+    : > "$prev.absent"
+  fi
+  incus file push --create-dirs --uid 0 --gid 0 --mode "$mode" "$src" "$c$path" >/dev/null ||
+    fail "push $c:$path"
+  changed "$c:$path"
+  return 0
+}
+
+ct_restore() {
+  local c=$1 path=$2 prev=$WORK/ct-prev/$1$2
+  if [[ -f $prev.absent ]]; then ct_x "$c" rm -f "$path"
+  elif [[ -f $prev ]]; then
+    local mode own grp
+    read -r mode own grp < "$prev.meta"
+    incus file push --mode "0$mode" "$prev" "$c$path" >/dev/null && ct_x "$c" chown "$own:$grp" "$path"
+  fi
+}
+
+ct_unit_enable_now() {
+  local c=$1 u=$2 en ac
+  en=$(ct_x "$c" systemctl is-enabled "$u" 2>/dev/null || true)
+  ac=$(ct_x "$c" systemctl is-active "$u" 2>/dev/null || true)
+  if [[ $en == enabled && $ac == active ]]; then unchanged "$c: $u enabled and active"; return 1; fi
+  ct_x "$c" systemctl enable --now "$u" >/dev/null 2>&1 || fail "$c: systemctl enable --now $u"
+  changed "$c: $u enabled and started (was: $en/$ac)"
+  return 0
+}

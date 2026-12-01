@@ -56,7 +56,7 @@ Idempotent, `set -euo pipefail`, shellcheck-clean, each safe to re-run.
 | 03-firewall | nftables `inet edge`, `ip edge_nat`, `bridge isolate` | apply with auto-revert: load, then restore the previous tables after 120 s unless `confirm` is run from a new SSH session |
 | 04-wireguard | wg0, PostUp key load, peers | same auto-revert pattern; confirm only over the tunnel (session source inside the WireGuard net); never `syncconf` with `wg-quick strip` |
 | 05-incus | incus-base (no QEMU), storage pool, backnet, honeynet (`ipv4.nat=false`), default profile, snapshot schedule | refuses an existing pool with another driver, a bridge address held by another interface, a different root subuid range |
-| 06-logmon | container, rsyslog receiver, `srchost.json`, quarantine ruleset, logrotate, perms | — |
+| 06-logmon | container, rsyslog receiver, `srchost.json`, quarantine ruleset, logrotate, perms, rsyslog after network-online | `rsyslogd -N1` before any restart; previous files restored on failure |
 | 07-roles | www, ns, znc, honey containers; forwards; per-container forwarding, caps, heartbeat | — |
 | 08-defcon | build or fetch binary, explicit `defcon.toml`, unit with resource caps | — |
 | 09-viewers | weblog (-w)/scopelog/honeylog/attackcheck/defconlog/dnscheck, dnscheck timer, sudoers drop-in | — |

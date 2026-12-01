@@ -532,6 +532,8 @@ def manifest(cfg, ctx, roles):
     lm = "logmon"
     add(lm, "/etc/rsyslog.d/10-receive.conf", "logmon/etc/rsyslog.d/10-receive.conf")
     add(lm, "/etc/rsyslog.d/srchost.json", "logmon/etc/rsyslog.d/srchost.json")
+    add(lm, "/etc/systemd/system/rsyslog.service.d/vanityhost.conf",
+        "logmon/etc/systemd/system/rsyslog.service.d/vanityhost.conf")
     add(lm, "/etc/logrotate.d/remote", "logmon/etc/logrotate.d/remote")
     add(lm, "/etc/defcon/defcon.toml", "logmon/etc/defcon/defcon.toml")
     add(lm, "/etc/systemd/system/defcon.service", "logmon/etc/systemd/system/defcon.service")

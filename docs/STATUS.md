@@ -383,8 +383,31 @@ VM on crash, which stays on 23.10 for now.
    - Accepted state difference (tools/golden-diff.py `STATE_ACCEPTED`, printed as a NOTE
      until STATE.txt is compared): snapshots.schedule/expiry on the default profile, not
      in each container's own config as in production.
-8. Plan step 4 onward: 06-logmon next.
-9. After P1: **P2, customer console** (added to `docs/ROADMAP.md` 2026-11-30). A restricted
+8. **Phase 06-logmon: done in the lab (2026-12-01), not committed yet.**
+   - `phases/ct.sh` (shared with 07-roles): container create with eth0 on a bridge at a
+     static address (an existing one elsewhere is refused, never renumbered), packages,
+     file push compared by content/mode/owner with the previous file kept for restore,
+     unit enable.
+   - 06-logmon: container `logmon` on the backnet; rsyslog + logrotate; 10-receive.conf,
+     srchost.json, logrotate for remote_dir, the local caps; remote_dir root:adm 0750.
+     `rsyslogd -N1` before any restart (on failure the previous files go back); restarts
+     only what changed (HUP for srchost.json alone). defcon stays in 08.
+   - **Bug found by the reboot case, fixed here:** at boot rsyslog started before eth0 had
+     its address, the bind to the receiver address failed, and rsyslog ran on
+     without a listener (active, receiving nothing). New drop-in
+     `rsyslog.service.d/vanityhost.conf` (After/Wants network-online.target; the image
+     enables systemd-networkd-wait-online). golden-diff: rendered only. **Production's
+     logmon has no such drop-in in the snapshot (the collector doesn't capture
+     rsyslog.service.d), so it may have the same latent fault after an irc reboot.**
+   - `lab/test-06-logmon.sh`, from snapshot `05-incus`: 1. apply; listener on the
+     backnet address only; perms; raw lines whose header claims host www: from the host
+     filed under its hostname, from an unlisted container under unknown/, from a
+     honeynet container at the honey address opencanary -> honey/opencanary.log and a
+     forged sshd line -> honey/untrusted.log (program honey-untrusted); files root:adm
+     0640. 2. second run 0 changed, nothing restarted on the host or in logmon. 3. reboot:
+     logmon back and receiving. All pass. Snapshot `06-logmon` taken.
+9. Plan step 4 onward: 07-roles next.
+10. After P1: **P2, customer console** (added to `docs/ROADMAP.md` 2026-11-30). A restricted
    viewer user (`restrict,command="vh-view"`; the dispatcher allows only
    `weblog -w -n N`, `attackcheck N`, `dnscheck`, `status`, with validated arguments;
    sudoers limited to those scripts), WireGuard viewer peers firewalled to host SSH only,
