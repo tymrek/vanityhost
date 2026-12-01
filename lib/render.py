@@ -225,6 +225,9 @@ def build(cfg, serial):
         inp_honey = [f'iifname "{honey_bridge}" udp dport {{ 53, 67 }} accept',
                      f'iifname "{honey_bridge}" tcp dport 53 accept']
         fwd_honey = [f'iifname "{honey_bridge}" ip daddr $LOGMON tcp dport {log_port} accept',
+                     # stale honeypot replies (no SYN, or SYN+ACK to a gone session) are not
+                     # egress attempts: drop them unlogged so they don't page honeypot-egress
+                     f'iifname "{honey_bridge}" tcp flags & (syn|ack) != syn drop   # honeypot stale TCP replies: no page',
                      f'iifname "{honey_bridge}" limit rate {fw("honey_out_log_per_sec")}/second '
                      f'log prefix "HONEY-OUT: " level info',
                      f'iifname "{honey_bridge}" drop']

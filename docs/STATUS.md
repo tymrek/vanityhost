@@ -350,8 +350,41 @@ VM on crash, which stays on 23.10 for now.
      Case 3's timing is now two checks on the VM's monotonic journal: the rollback unit
      starts 120-125 s after apply (systemd's timer), and the rollback completes within
      180 s (the restore itself). Re-run: started 120 s, complete 121 s (restore 1 s).
-6. Plan step 4 onward: 05-incus next.
-7. After P1: **P2, customer console** (added to `docs/ROADMAP.md` 2026-11-30). A restricted
+6. **Firewall: stale honeypot replies dropped unlogged (2026-12-01).** Production fix
+   2026-12-01 (stale honeypot replies were paging honeypot-egress), now in the template:
+   `iifname "honeynet" tcp flags & (syn|ack) != syn drop` just before the HONEY-OUT log
+   rule, with production's comment. Golden diff against the fresh 2026-12-01 snapshot:
+   67 identical, 4 accepted (rendered only), 3 differ: the same three as before
+   (honeycreds placeholder, the HOME comment, defcon.toml explicit keys); the new rule
+   matches.
+7. **Phase 05-incus: done in the lab (2026-12-01).**
+   - Packages `incus-base` (not `incus`: that one pulls QEMU, swtpm and virtiofsd for
+     VMs), `incus-client`, `dnsmasq-base` (the bridges' DHCP/DNS; only a Recommends) and
+     `apparmor`. Units: `incus.socket` and `incus-startup.service` enabled (Debian's
+     incus.service is socket-activated, "indirect"). /etc/subuid and /etc/subgid get
+     `root:1000000:1000000000` (production's map); a different root range is refused.
+   - Storage pool (dir; another driver refused), `incusbr0` (address, NAT per config, no
+     IPv6), `honeynet` (NAT always off), default profile (autostart, snapshot
+     schedule/expiry, root disk, eth0 on the backnet). Each key compared, only differing
+     ones set. Snapshot schedule lives on the default profile (production has it per
+     container; same effect).
+   - `lab/test-05-incus.sh`, from snapshot `04-wireguard`: 1. apply + checks + a smoke
+     container per bridge: DHCP in the right net; unprivileged (idmap Hostid 1000000,
+     init runs as uid 1000000 on the host; files on disk stay uid 0 because Incus uses
+     idmapped mounts); backnet reaches the internet via NAT; honeynet has no egress.
+     2. second run 0 changed, incus not restarted (idempotency-check now watches incus).
+     3. reboot: an autostart container is running again, bridges and the 3 vanityhost
+     tables + `inet incus` back. All pass (re-run with the masks). Snapshot `05-incus`
+     taken (with the masks).
+   - `incus-user.socket` and `incus-user.service` (Debian's per-user daemon for the
+     `incus` group) are stopped and masked: admin access is root via sudo only. Checked by
+     test case 1 and by lab/idempotency-check.sh (masked and inactive before and after
+     the second run).
+   - Accepted state difference (tools/golden-diff.py `STATE_ACCEPTED`, printed as a NOTE
+     until STATE.txt is compared): snapshots.schedule/expiry on the default profile, not
+     in each container's own config as in production.
+8. Plan step 4 onward: 06-logmon next.
+9. After P1: **P2, customer console** (added to `docs/ROADMAP.md` 2026-11-30). A restricted
    viewer user (`restrict,command="vh-view"`; the dispatcher allows only
    `weblog -w -n N`, `attackcheck N`, `dnscheck`, `status`, with validated arguments;
    sudoers limited to those scripts), WireGuard viewer peers firewalled to host SSH only,

@@ -52,6 +52,17 @@ RENDER_ONLY = {
 }
 
 
+# Accepted differences in Incus state (STATE.txt), not in config files. golden-diff
+# doesn't compare STATE.txt yet; this records the decisions for when 07-roles creates the
+# containers and the state comparison is added. Printed with every run.
+STATE_ACCEPTED = {
+    "snapshots.schedule / snapshots.expiry on the default profile":
+        "05-incus sets them (and boot.autostart) on the default profile; production has "
+        "them in each container's own config. Same effective schedule; a container's "
+        "`incus config show` won't list them, `--expanded` does",
+}
+
+
 def snapshot_serial(snapdir):
     for zf in sorted(glob.glob(os.path.join(snapdir, "ns", "db.*"))):
         m = re.search(r"^\s*(\d{10})\s*;\s*serial", open(zf, encoding="utf-8").read(), re.M)
@@ -159,6 +170,8 @@ def main(argv):
         print(f"OK     {p}: accepted, rendered only ({RENDER_ONLY[p]})")
     for p in extra:
         print(f"EXTRA  {p} (rendered, not in the snapshot)")
+    for what, why in STATE_ACCEPTED.items():
+        print(f"NOTE   STATE.txt (not compared yet): accepted: {what} ({why})")
     print(f"\ngolden-diff: {len(same)} identical, {len(accepted) + len(new)} accepted "
           f"({len(new)} rendered only), {len(differ)} differ, {len(missing)} not rendered, "
           f"{len(extra)} rendered but not in the snapshot")
