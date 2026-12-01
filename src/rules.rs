@@ -36,6 +36,7 @@ pub struct Rules {
     cfg: Config,
     trusted: NetList,
     internal: NetList,
+    containers: NetList,
     windows: HashMap<(&'static str, String), VecDeque<u64>>,
     honey_seen: HashMap<String, u64>,
     probe_seen: HashMap<String, u64>,
@@ -44,13 +45,12 @@ pub struct Rules {
 
 impl Rules {
     pub fn new(cfg: &Config) -> Self {
-        let trusted = NetList(cfg.trusted.iter().filter_map(|s| Net::parse(s)).collect());
-        let internal =
-            NetList(["10.10.10.0/24", "10.10.20.0/24"].iter().filter_map(|s| Net::parse(s)).collect());
+        let list = |v: &[String]| NetList(v.iter().filter_map(|s| Net::parse(s)).collect());
         Rules {
             cfg: cfg.clone(),
-            trusted,
-            internal,
+            trusted: list(&cfg.trusted),
+            internal: list(&cfg.internal),
+            containers: list(&cfg.containers),
             windows: HashMap::new(),
             honey_seen: HashMap::new(),
             probe_seen: HashMap::new(),
@@ -106,7 +106,7 @@ impl Rules {
                 }
                 "dnscheck" => Self::dnscheck(l.msg, &mut push),
                 "caddy-access" => self.caddy(l.msg, now, &mut push),
-                "opencanary" => self.canary(l.msg, now, &mut push),
+                "opencanary" => self.canary(l.host, l.msg, now, &mut push),
                 _ => {}
             }
         }
@@ -129,13 +129,19 @@ impl Rules {
             if self.crosses("telescope-surge", "", now, 60, t.telescope_global_1m) {
                 push(3, "telescope-surge", "", "telescope log limiter saturated (≥1000 hits/min): heavy scanning or a flood".into());
             }
+        } else if msg.starts_with("CANARY-OUT:") {
+            // the internal canary has no legitimate egress at all (only logmon:514, allowed)
+            push(2, "canary-egress", dst, format!("the internal canary tried to connect OUT to {dst} {proto}/{dpt} — possible canary compromise"));
         } else if msg.starts_with("HONEY-OUT:") {
             let port: u16 = dpt.parse().unwrap_or(0);
             if !self.cfg.honey_out_ignore_ports.contains(&port) {
                 push(2, "honeypot-egress", dst, format!("honeypot container tried to connect OUT to {dst} {proto}/{dpt} — possible honeypot compromise"));
             }
         } else if msg.starts_with("FWD-DROP:") {
-            if self.internal.contains(&src) {
+            let unicast = is_unicast(dst, kv(msg, "MAC").unwrap_or(""));
+            if self.containers.contains(&src) && unicast {
+                push(2, "internal-blocked", &src, format!("container {src} blocked going to {dst} {proto}/{dpt}: lateral movement? investigate now"));
+            } else if self.internal.contains(&src) {
                 push(3, "internal-blocked", &src, format!("internal host {src} blocked going to {dst} {proto}/{dpt} (lateral movement?)"));
             } else {
                 push(5, "fwd-drop", &src, format!("{proto}/{dpt} → {dst}"));
@@ -246,7 +252,9 @@ impl Rules {
         }
     }
 
-    fn canary(&mut self, msg: &str, now: u64, push: &mut impl FnMut(u8, &'static str, &str, String)) {
+    /// OpenCanary events. Host "canary" is the internal canary (nothing legitimate talks to
+    /// it: any hit is DEFCON 1); any other host is the public honeypot.
+    fn canary(&mut self, host: &str, msg: &str, now: u64, push: &mut impl FnMut(u8, &'static str, &str, String)) {
         let Ok(v) = serde_json::from_str::<Value>(msg) else { return };
         let ip = v["src_host"].as_str().unwrap_or("").to_string();
         let logtype = v["logtype"].as_u64().unwrap_or(0);
@@ -255,9 +263,26 @@ impl Rules {
         }
         let port = v["dst_port"].as_u64().unwrap_or(0);
         let svc = match port {
-            21 => "ftp", 22 => "ssh", 23 => "telnet", 80 => "http", 1433 => "mssql",
+            21 => "ftp", 22 => "ssh", 23 => "telnet", 80 => "http", 445 => "smb", 1433 => "mssql",
             3306 => "mysql", 3389 => "rdp", 6379 => "redis", _ => "?",
         };
+        if host == "canary" {
+            // Never forward passwords; the user name only.
+            let ld = &v["logdata"];
+            let user = ld["USERNAME"].as_str().or(ld["username"].as_str()).map(|u| format!(" as '{}'", sanitize(u))).unwrap_or_default();
+            if self.internal.contains(&ip) {
+                push(1, "canary-hit", &ip, format!("INTERNAL CANARY hit from {ip} ({svc}{user}): something inside is exploring the network — treat as compromise, rebuild on a clean server"));
+            } else {
+                push(1, "canary-hit", &ip, format!("INTERNAL CANARY hit from non-internal {ip} ({svc}{user}): the canary has no public path — treat as compromise"));
+            }
+            return;
+        }
+        if self.containers.contains(&ip) {
+            // a container touching the public honeypot: nothing inside has a reason to,
+            // trusted range or not. DEFCON 1, like the internal canary.
+            push(1, "honey-internal", &ip, format!("public HONEYPOT {svc} hit from container {ip}: something inside is exploring — treat as compromise, rebuild on a clean server"));
+            return;
+        }
         if self.trusted.contains(&ip) {
             push(5, "honey-test", &ip, format!("trusted {ip} touched honeypot {svc}"));
             return;
@@ -281,6 +306,19 @@ impl Rules {
     }
 }
 
+/// A FWD-DROP to a unicast destination: not multicast (224/4), not the limited broadcast,
+/// not to a broadcast/multicast MAC (the log's MAC= starts with the destination MAC).
+fn is_unicast(dst: &str, mac: &str) -> bool {
+    let m = mac.to_ascii_lowercase();
+    if m.starts_with("ff:ff:ff:ff:ff:ff") || m.starts_with("01:00:5e") || m.starts_with("33:33") {
+        return false;
+    }
+    match dst.parse::<std::net::Ipv4Addr>() {
+        Ok(a) => !(a.is_multicast() || a.is_broadcast()),
+        Err(_) => !dst.to_ascii_lowercase().starts_with("ff"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -299,13 +337,76 @@ mod tests {
         assert_eq!(e[0].key, "45.1.2.3");
         assert!(e[0].text.contains("TCP/23"));
     }
+    fn cfg_lab() -> Config {
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect();
+        Config {
+            trusted: s(&["10.20.0.0/24"]),
+            internal: s(&["10.10.10.0/24", "10.10.20.0/24", "10.20.0.0/24"]),
+            containers: s(&["10.10.10.0/24", "10.10.20.0/24"]),
+            ..Config::default()
+        }
+    }
+    fn run_cfg(cfg: Config, lines: &[&str]) -> Vec<Ev> {
+        let mut r = Rules::new(&cfg);
+        let mut out = Vec::new();
+        for l in lines {
+            r.process(l, 1000, &mut out);
+        }
+        out
+    }
+    #[test]
+    fn no_builtin_trusted() {
+        // 0.4.1: nothing is trusted unless defcon.toml says so
+        let e = run(&["2026-11-29T16:00:00+00:00 irc sshd: Accepted publickey for admin from 10.20.0.2 port 5555 ssh2: ED25519 SHA256:x"]);
+        assert_eq!((e[0].rule, e[0].level), ("ssh-login-untrusted", 1));
+        assert!(Config::default().trusted.is_empty() && Config::default().internal.is_empty());
+    }
+    #[test]
+    fn canary_doctrine() {
+        let e = run_cfg(cfg_lab(), &[
+            r#"2026-12-01T20:00:00+00:00 canary opencanary: {"dst_port":80,"logtype":3001,"src_host":"10.10.10.219","logdata":{"USERNAME":"admin","PASSWORD":"secret1"}}"#,
+            r#"2026-12-01T20:00:00+00:00 canary opencanary: {"dst_port":22,"logtype":4002,"src_host":"10.20.0.2","logdata":{}}"#,
+            r#"2026-12-01T20:00:00+00:00 canary opencanary: {"dst_port":445,"logtype":1001,"src_host":"","logdata":{}}"#,
+        ]);
+        assert_eq!(e.len(), 2);
+        assert!(e.iter().all(|x| x.rule == "canary-hit" && x.level == 1));
+        assert!(e[0].text.contains("admin") && !e[0].text.contains("secret1"));
+    }
+    #[test]
+    fn internal_blocked_levels() {
+        let e = run_cfg(cfg_lab(), &[
+            // container unicast -> 2
+            "2026-12-01T20:00:00+00:00 irc kernel: FWD-DROP: IN=veth1 OUT=veth2 MAC=10:66:6a:00:00:01:10:66:6a:00:00:02:08:00 SRC=10.10.10.219 DST=10.10.10.221 PROTO=TCP SPT=1 DPT=22",
+            // WireGuard source -> 3
+            "2026-12-01T20:00:00+00:00 irc kernel: FWD-DROP: IN=wg0 OUT=incusbr0 SRC=10.20.0.2 DST=10.10.10.221 PROTO=TCP SPT=1 DPT=22",
+            // container multicast / broadcast -> not 2 (the firewall should drop them unlogged anyway)
+            "2026-12-01T20:00:00+00:00 irc kernel: FWD-DROP: IN=veth1 OUT=veth2 MAC=01:00:5e:00:00:16:10:66:6a:00:00:02:08:00 SRC=10.10.10.219 DST=224.0.0.22 PROTO=2",
+            "2026-12-01T20:00:00+00:00 irc kernel: FWD-DROP: IN=veth1 OUT=veth2 MAC=ff:ff:ff:ff:ff:ff:10:66:6a:00:00:02:08:00 SRC=10.10.10.219 DST=255.255.255.255 PROTO=UDP SPT=68 DPT=67",
+        ]);
+        assert_eq!((e[0].rule, e[0].level), ("internal-blocked", 2));
+        assert_eq!((e[1].rule, e[1].level), ("internal-blocked", 3));
+        assert!(e[2..].iter().all(|x| x.level >= 3));
+    }
+    #[test]
+    fn canary_egress_and_honey_internal() {
+        let e = run_cfg(cfg_lab(), &[
+            "2026-12-01T20:00:00+00:00 irc kernel: CANARY-OUT: IN=incusbr0 OUT=enp5s0f0 SRC=10.10.10.230 DST=1.1.1.1 PROTO=TCP SPT=1 DPT=443",
+            r#"2026-12-01T20:00:00+00:00 honey opencanary: {"dst_port":21,"logtype":2000,"src_host":"10.10.10.219","logdata":{}}"#,
+        ]);
+        assert_eq!((e[0].rule, e[0].level), ("canary-egress", 2));
+        assert!(e.iter().any(|x| x.rule == "honey-internal" && x.level == 1));
+    }
     #[test]
     fn ssh() {
-        let e = run(&[
+        let mut r = Rules::new(&cfg_lab());
+        let mut e = Vec::new();
+        for l in &[
             "2026-11-29T16:00:00+00:00 irc sshd: Accepted publickey for admin from 10.20.0.2 port 5555 ssh2: ED25519 SHA256:x",
             "2026-11-29T16:00:00+00:00 irc sshd: Accepted publickey for admin from 8.8.8.8 port 5555 ssh2: ED25519 SHA256:x",
             "2026-11-29T16:00:00+00:00 irc sshd: Invalid user admin from 9.9.9.9 port 4",
-        ]);
+        ] {
+            r.process(l, 1000, &mut e);
+        }
         assert_eq!((e[0].level, e[1].level, e[2].level), (5, 1, 2));
     }
     #[test]

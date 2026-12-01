@@ -12,8 +12,13 @@ pub struct Config {
     /// Small state files (current level).
     pub state_dir: String,
     pub secrets: String,
-    /// Sources treated as "us": home IP, WireGuard net, backnet.
+    /// Sources treated as "us" (home IP, WireGuard net, backnet). No built-in list since
+    /// 0.4.1: only what defcon.toml says is trusted.
     pub trusted: Vec<String>,
+    /// Internal ranges (backnet, honeynet, WireGuard): a canary hit from one is DEFCON 1.
+    pub internal: Vec<String>,
+    /// Container ranges (backnet, honeynet): a unicast FWD-DROP from one is DEFCON 2.
+    pub containers: Vec<String>,
     pub silence_minutes: u64,
     pub batch_minutes: u64,
     pub suppress_hours: u64,
@@ -73,7 +78,9 @@ impl Default for Config {
             out_dir: "/var/spool/logmon/defcon".into(),
             state_dir: "/var/lib/defcon".into(),
             secrets: "/etc/defcon/secrets.toml".into(),
-            trusted: s(&["203.0.113.10", "10.20.0.0/24", "10.10.10.0/24", "127.0.0.0/8"]),
+            trusted: Vec::new(),
+            internal: Vec::new(),
+            containers: Vec::new(),
             silence_minutes: 15,
             batch_minutes: 15,
             suppress_hours: 6,
