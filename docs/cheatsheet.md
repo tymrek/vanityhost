@@ -39,6 +39,9 @@ only these, through vh-view).
 
 | Command | What it does |
 |---|---|
+| `sudo ./install.sh -c config.toml` | install or re-apply everything (validates the config first; stops at 02/03/04 for a confirm: keep the session open, run it again from a new one — 04 over the tunnel) |
+| `sudo ./install.sh -c config.toml --from 05` · `--only 07` | from a phase on · one phase |
+| `tail -f /var/log/vanityhost-install.log` | install.sh's log |
 | `sudo phases/NN-name.sh -c config.toml apply` | run a phase (idempotent) |
 | `sudo phases/NN-name.sh -c config.toml confirm` | 02/03/04: keep the change (from a new SSH session; 04: over the tunnel) |
 | `sudo phases/NN-name.sh -c config.toml status` | what the phase manages, pending/confirmed |

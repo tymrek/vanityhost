@@ -566,9 +566,24 @@ VM on crash, which stays on 23.10 for now.
     changed zone gets a serial above the installed one (07 case 9).
     Not automated yet (ROADMAP 1c): F3 host silence (needs 15 min), F4 the dead-man switch
     (runs on crash), DNS secondaries in sync (the lab has no second BIND standing in for HE).
-17. Plan: M1 acceptance (fresh VM → `install.sh` → all tests pass; second run changes
-    nothing): `install.sh` itself is next.
-18. After P1: **P2, customer console** (added to `docs/ROADMAP.md` 2026-11-30). A restricted
+17. **install.sh and the M1 acceptance: passed (2026-12-03).** `install.sh -c CONFIG [--from NN]
+    [--only NN] [--no-preflight]` validates the config first (`config.py check`: no FAIL rows;
+    a full render), runs preflight on a fresh host, then 01 … 10. The confirms of 02/03/04 are
+    never automatic: install.sh stops (exit 3); the operator keeps that session open and runs
+    the same command from a NEW session over the path the phase switched to (04: the tunnel).
+    That run confirms only if it is that new session (the phase checks; 04: from the tunnel
+    net) and the applying session (its sshd pid from pending.env) is still open; otherwise
+    nothing is confirmed and the rollback timer fires. `lab/test-install.sh`: a config with a
+    FAIL row stops before anything runs; with the applying session closed, no confirm and the
+    rollback restores the addresses. **`lab/test-m1-acceptance.sh` from snapshot `clean`:
+    ACCEPTED** — install.sh finished in 4 runs (each confirm from a new session with the
+    applying one open; 04 over the tunnel), all ten phases recorded, 10-selftest 85/85 inside
+    install.sh, the red-team round 14/14, and a second install.sh changed nothing (every phase
+    0 changed, no file newer than the marker, no unit restarted, no ssh reload). Snapshot
+    `m1-accepted`. install.md now starts with "run install.sh"; the phase sections stay as
+    reference.
+18. Next: P1 (the pilot customer) per docs/ROADMAP.md; the production fix sets are waiting to be applied.
+19. After P1: **P2, customer console** (added to `docs/ROADMAP.md` 2026-11-30). A restricted
    viewer user (`restrict,command="vh-view"`; the dispatcher allows only
    `weblog -w -n N`, `attackcheck N`, `dnscheck`, `status`, with validated arguments;
    sudoers limited to those scripts), WireGuard viewer peers firewalled to host SSH only,

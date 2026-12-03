@@ -84,7 +84,8 @@ The 2026-11-29 red-team set, automated:
 
 **M1 acceptance:** fresh lab VM + `lab/lab.toml` → `install.sh` → all tests pass; second
 run of `install.sh` changes nothing (idempotency check: no file mtimes change, no unit
-restarts).
+restarts). **Passed 2026-12-03** (`lab/test-m1-acceptance.sh`, from snapshot `clean`; the 02/03/04
+confirms from new SSH sessions with the applying session open, 04 over the tunnel).
 
 ---
 

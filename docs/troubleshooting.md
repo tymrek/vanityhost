@@ -43,6 +43,29 @@ stalled, wrong `ssh_host`, key not accepted: see above), or `viewer error (exit 
 required` = sudoers.d/viewers missing: re-run 09). `QUIET` tabs are not a failure: they
 connected and had nothing new to show.
 
+## install.sh
+
+**`the config has FAIL rows: nothing was run`** — `lib/config.py check` found a problem (the
+FAIL rows name the key); nothing on the host was touched. Fix the config, run it again.
+
+**`the config doesn't render`** — a template needs a key that's missing or malformed (the
+message names it).
+
+**`preflight reported a FAIL`** — only on a fresh host; the preflight table says what. Use
+`--no-preflight` only if you know the FAIL doesn't matter.
+
+**Exit 3, `… is applied but NOT confirmed`** — expected: keep that session open and run the same
+command from a new SSH session within the timeout (04: over the tunnel). See
+[install.md](install.md#run-installsh).
+
+**`the SSH session that applied it is gone … NOT confirming`** — you closed the session that ran
+the apply (or it dropped) before confirming. install.sh won't confirm without your way back
+open; the rollback timer restores the previous state. Run install.sh again and keep the first
+session open while you confirm from a second one.
+
+**`confirm refused or failed`** — the phase's own check refused: not a new session, or (04) the
+session didn't come over the tunnel. Nothing is confirmed; the timer still runs.
+
 ## The phases
 
 **A phase stops with `FAIL …`** — it says what and why; nothing after that step ran, and

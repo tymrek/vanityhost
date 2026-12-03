@@ -2,6 +2,7 @@
 # idempotency-check.sh: run a phase in the lab VM and prove the run changed nothing.
 #
 # usage: lab/idempotency-check.sh PHASE [ARGS...]     e.g. lab/idempotency-check.sh 01-base
+#        lab/idempotency-check.sh install [ARGS...]   the whole ./install.sh (every phase)
 #
 # Runs (as root, in the VM, via lab/vbox-lab.sh run):
 #   before: a marker file, the InvocationID and start timestamps of ssh, systemd-timesyncd,
@@ -37,7 +38,11 @@ masks() {
 masks_before=$(masks)
 before=$(units)
 sleep 2
-out=$("${LAB[@]}" run "phases/$P.sh" -c lab/lab.toml "$@") || { echo "$out"; echo "idempotency: $P failed" >&2; exit 1; }
+if [[ $P == install ]]; then   # the whole install: ./install.sh, every phase must report "done: 0 changed"
+  out=$("${LAB[@]}" run ./install.sh -c lab/lab.toml "$@") || { echo "$out"; echo "idempotency: install.sh failed" >&2; exit 1; }
+else
+  out=$("${LAB[@]}" run "phases/$P.sh" -c lab/lab.toml "$@") || { echo "$out"; echo "idempotency: $P failed" >&2; exit 1; }
+fi
 echo "$out"
 after=$(units)
 masks_after=$(masks)
@@ -46,7 +51,10 @@ reloads=$("${LAB[@]}" run bash -c 'journalctl -u ssh --since "@$(cat /run/vh-mar
 
 ok=1
 echo; echo "--- idempotency evidence for $P"
-if grep -qE "done: 0 changed" <<<"$out"; then echo "phase summary:      0 changed"; else echo "phase summary:      CHANGES REPORTED"; ok=0; fi
+if grep -E "  done: " <<<"$out" | grep -qvE "done: 0 changed"; then
+  echo "phase summary:      CHANGES REPORTED"; grep -E "  done: " <<<"$out" | grep -vE "done: 0 changed" | sed 's/^/  /'; ok=0
+elif grep -qE "done: 0 changed" <<<"$out"; then echo "phase summary:      0 changed$([[ $P == install ]] && echo " (every phase)")"
+else echo "phase summary:      no summary line"; ok=0; fi
 if [[ -z $newer ]]; then echo "files newer than marker under /etc /var/lib/vanityhost /usr/local: none"
 else echo "files newer than marker:"; sed 's/^/  /' <<<"$newer"; ok=0; fi
 if [[ $before == "$after" ]]; then echo "units (InvocationID, main start): unchanged"; sed 's/^/  /' <<<"$after"

@@ -1,18 +1,60 @@
 # Installing a vanityhost host
 
-One config file (`config.toml`, see [config-reference.md](config-reference.md)) drives
-every phase. Phases run in order, as root, from a checkout of this repository on the host:
+## Run install.sh
 
-    sudo phases/NN-name.sh -c config.toml apply
+On a fresh Debian 13 server, as the admin user (`[host].admin_user`, with your SSH key in its
+`authorized_keys`), from a checkout of this repository:
 
-Every phase is idempotent: a second run reports `0 changed` and restarts nothing. Each
-records itself in `/var/lib/vanityhost/state`. `sudo phases/NN-name.sh -c config.toml status`
-shows what a phase manages. Before the first phase, run `preflight.sh -c config.toml`
-(read-only: a pass/fail table).
+    sudo ./install.sh -c config.toml
 
-Phases 02, 03 and 04 can lock you out, so they apply under a rollback timer: run `apply`,
-then **from a new SSH session** run `confirm` within `[firewall].confirm_timeout_s`
-(default 120 s). Without the confirm, PID 1 restores the previous state on its own.
+**Before the first run, put in place** (the installer never invents these):
+
+- the host config (`config.toml`; every key in [config-reference.md](config-reference.md)
+  and `config.example.toml`);
+- `[secrets].znc_config_file` if the znc role is on, `[secrets].honey_creds_file` if you want
+  your own honeycreds (otherwise one is generated), `[viewers].authorized_keys_file` with your
+  clusterwatch key;
+- the defcon binary at `[defcon].binary_file`, with its sha256 in `[defcon].binary_sha256`
+  (`tools/build-defcon.sh` on your workstation builds it and writes the pin).
+
+**What it does:** validates the config (`lib/config.py check` must have no FAIL rows, and the
+whole config must render) before anything runs; on a fresh host runs `preflight.sh` (read-only;
+a FAIL stops it); then runs the phases 01 … 10 in order, each idempotent, and ends with
+10-selftest. Everything is also logged to `/var/log/vanityhost-install.log`.
+
+**The three confirms.** 02-uplink, 03-firewall and 04-wireguard can lock you out, so each one
+applies under a rollback timer and install.sh **stops** (exit 3) and tells you to confirm. It
+never confirms on a timer or a keypress; the proof is a login:
+
+1. **Keep the session you ran install.sh in open** — it is your way back.
+2. Within `[firewall].confirm_timeout_s` (120 s by default), from your side, open a **new**
+   SSH session over the path the phase just switched to — for 02 and 03 as usual, for **04
+   over the WireGuard tunnel** (to the host's tunnel address) — and run the same command again.
+3. That run confirms the pending phase only if it is a new session (04: one that came over the
+   tunnel) **and** the session that applied is still open, then carries on. If you can't log
+   in that way, do nothing: the rollback timer restores the previous state by itself. Fix the
+   cause and run install.sh again.
+
+A fresh install therefore takes four runs (stops after 02, 03 and 04). On an installed host a
+run changes nothing and stops nowhere — use it after changing the config.
+
+**Options:** `--from NN` starts at phase NN, `--only NN` runs one phase, `--no-preflight`
+skips preflight on a fresh host. Exit: 0 done (10-selftest passed), 1 a phase failed or a
+confirm was refused, 2 usage, 3 stopped for a confirm.
+
+**Afterwards:** `sudo phases/10-selftest.sh -c config.toml apply --report-only` is the health
+check any time ([sysop.md](sysop.md)).
+
+---
+
+## The phases (reference)
+
+install.sh runs these; each can also be run on its own:
+
+    sudo phases/NN-name.sh -c config.toml apply      # (02/03/04: then `confirm` from a new session)
+    sudo phases/NN-name.sh -c config.toml status
+
+Every phase is idempotent and records itself in `/var/lib/vanityhost/state`.
 
 | Phase | Does | Needs |
 |---|---|---|
