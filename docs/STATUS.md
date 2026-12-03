@@ -597,7 +597,12 @@ VM on crash, which stays on 23.10 for now.
       kept the template's ssh/mysql/redis on and refused to start (httpproxy, disabled, also
       on 8080). render.py: the config's honey service list is now the whole set, and a
       disabled module is moved off any port in use. test-new-config checks both over every
-      pair. gen-a to be re-run.
+      pair. Run 2: 07 passed; 10-selftest failed twice, both fixed: 60-services required
+      HSTS and no Server header regardless of the config (gen-a drew `Server: Caddy`, a stock
+      Caddy host): it now checks what the config asks for; 70-fingerprint found "Thinkst
+      Canary" in pip's download cache in both decoys: 07 installs with --no-cache-dir and
+      removes /root/.cache/pip. On that VM, install.sh --from 07: 97 passed, 0 failed.
+      Run 3 (fresh VM) next.
     - **The digest: written, offline test passing, lab test pending (2026-12-03).**
       `components/digest/vh-digest` (stdlib Python, runs on the operator's workstation like
       production's logmon-digest): `[llm].provider = none | ollama | openai-compatible |

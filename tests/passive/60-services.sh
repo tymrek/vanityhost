@@ -5,8 +5,18 @@
 . "$(dirname "$0")/../lib.sh"
 if on www; then
   h=$(curl -sk -o /dev/null -D - --max-time 8 --resolve "www.$VH_SITE_DOMAIN:443:$VH_ROLES_WWW_BACKNET_IP" "https://www.$VH_SITE_DOMAIN/selftest-$$" 2>/dev/null)
-  grep -qi '^strict-transport-security:' <<<"$h" && ! grep -qi '^server:' <<<"$h" &&
-    ok "www: https answers (a 404 too) with HSTS and no Server header" || bad "www: https or its headers"
+  # what the config asks for: HSTS when [site.headers] has it; the Server header stripped
+  # ([site].strip_server_header) or Caddy's own, as on any stock Caddy host
+  if [[ -n ${VH_SITE_HEADERS_STRICT_TRANSPORT_SECURITY:-} ]]; then
+    hsts=yes; grep -qi '^strict-transport-security:' <<<"$h" || hsts=no
+  else hsts=n/a; fi
+  if [[ ${VH_SITE_STRIP_SERVER_HEADER:-0} == 1 ]]; then
+    want="no Server header"; ! grep -qi '^server:' <<<"$h" && srv=ok || srv=no
+  else
+    want="Server: Caddy"; grep -qi '^server: *caddy' <<<"$h" && srv=ok || srv=no
+  fi
+  [[ -n $h && $hsts != no && $srv == ok ]] &&
+    ok "www: https answers (a 404 too); HSTS $hsts; $want" || bad "www: https or its headers (HSTS $hsts; want $want: $srv)"
   [[ $(ct www caddy version 2>/dev/null | awk '{print $1}' | sed 's/^v//') == 2.6.* ]] && ok "www: Debian's caddy 2.6" || bad "www: caddy isn't 2.6"
 else skip "www not enabled"; fi
 if on ns; then

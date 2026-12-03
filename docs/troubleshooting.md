@@ -157,3 +157,5 @@ messages of the timer runs.
   `opencanary.conf` share a port. The renderer prevents this since 2026-12-03 (a disabled
   module is moved off a port in use); if you see it, the file was edited by hand or rendered
   by an older checkout: re-run 07 from a current checkout.
+- **70-fingerprint: `<decoy> gives itself away: /root/.cache/pip/…`** — pip's download cache
+  holds OpenCanary's package description. 07 removes it since 2026-12-03; re-run 07.

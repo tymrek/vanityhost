@@ -201,6 +201,15 @@ oc_python() { # NAME: the venv's interpreter is Python 3.13
 # Production's OpenCanary environment, exactly. The constraints file is production's
 # `pip freeze` from 2026-12-01 (opencanary 0.9.10, Python 3.13). Upgrades: install and
 # test a new freeze in the lab, then replace roles/honey/constraints.txt.
+# pip's download cache holds the packages' descriptions ("Thinkst Canary"): readable by
+# anyone with a shell in the decoy. Installs use --no-cache-dir; an old cache is removed.
+no_pip_cache() { # NAME
+  if ct_x "$1" test -e /root/.cache/pip; then
+    ct_x "$1" rm -rf /root/.cache/pip
+    changed "$1: /root/.cache/pip removed (it names the decoy's software)"
+  fi
+}
+
 oc_venv() { # NAME
   local c=$1 dir=$VH_HONEY_INSTALL_DIR
   ct_x "$c" sh -c 'command -v python3.13' >/dev/null 2>&1 ||
@@ -209,7 +218,7 @@ oc_venv() { # NAME
   ct_x "$c" rm -rf "$dir"
   ct_x "$c" python3.13 -m venv "$dir" || fail "$c: python3.13 -m venv $dir"
   incus file push -q --uid 0 --gid 0 --mode 0644 "$CONSTRAINTS" "$c$dir/constraints.txt" || fail "$c: push constraints.txt"
-  ct_x "$c" sh -c "cd '$dir' && '$dir/bin/pip' install -q -c constraints.txt 'opencanary==$VH_HONEY_VERSION'" ||
+  ct_x "$c" sh -c "cd '$dir' && '$dir/bin/pip' install -q --no-cache-dir -c constraints.txt 'opencanary==$VH_HONEY_VERSION'" ||
     fail "$c: pip install -c constraints.txt opencanary==$VH_HONEY_VERSION failed"
   changed "$c: OpenCanary $VH_HONEY_VERSION installed in $dir (Python 3.13, constraints $VH_HONEY_CONSTRAINTS)"
 }
@@ -302,6 +311,7 @@ role_honey() {
   else
     unchanged "honey: OpenCanary $VH_HONEY_VERSION venv = $VH_HONEY_CONSTRAINTS (Python 3.13)"
   fi
+  no_pip_cache "$c"
   [[ $(incus config device get "$c" eth0 network) == "$VH_HONEYNET_BRIDGE" &&
      $(incus config device get "$c" eth0 ipv4.address) == "$ip" ]] ||
     fail "honey: eth0 is not on $VH_HONEYNET_BRIDGE at $ip"
@@ -390,6 +400,7 @@ role_canary() {
   else
     unchanged "canary: OpenCanary $VH_HONEY_VERSION venv = $VH_HONEY_CONSTRAINTS (Python 3.13)"
   fi
+  no_pip_cache "$c"
   [[ $(incus config device get "$c" eth0 network) == "$VH_BACKNET_BRIDGE" &&
      $(incus config device get "$c" eth0 ipv4.address) == "$ip" ]] || fail "canary: eth0 is not on $VH_BACKNET_BRIDGE at $ip"
   unchanged "container $c: eth0 $VH_BACKNET_BRIDGE $ip"
