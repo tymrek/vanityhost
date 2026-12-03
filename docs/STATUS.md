@@ -617,8 +617,10 @@ VM on crash, which stays on 23.10 for now.
       test-new-config.py fails a Windows-only service or banner in the pool or in any of the
       40 draws (shown to fail with the old pool). gen-a regenerated from the same input
       (--avoid gen-b): edge-device / it-admin, all 35 drawn items differ from gen-b; the old
-      file kept as gen-a.windows-sql.toml.old (git-ignored). gen-a's lab run is next: needs
-      crash's tunnel for its new range (10.182.8.0/24).
+      file kept as gen-a.windows-sql.toml.old (git-ignored). **gen-a re-run passed
+      (2026-12-03, defcon 0.4.3):** install.sh, 10-selftest, red team, idempotent second run;
+      outside: honeypot ftp/21, http/8080 mini_httpd, ssh/22 dropbear, telnet/23; www with
+      Server. **compare passed** against gen-b. Randomisation item: lab-complete.
     - **Tests never pass by not looking (2026-12-03):** tests/lib.sh (done_, mark/expect, EXIT
       trap), lab/testlib.sh (case_begin/end, expect, remote_absent, nonempty, finish), exact
       totals in the Python tests; 10-selftest's runner FAILs silent tests. Silent passes found
