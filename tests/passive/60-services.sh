@@ -19,12 +19,11 @@ oc_ports() { # CONTAINER PORT...: OpenCanary listening on each
   for p in "$@"; do ct "$c" ss -Hltn "sport = :$p" | grep -q . || miss+=" $p"; done
   [[ -z $miss ]] && ok "$c: listening on $*" || bad "$c: not listening on$miss"
 }
-oc_ports canary "$VH_CANARY_SERVICES_SSH_PORT" "$VH_CANARY_SERVICES_HTTP_PORT" 445 "$VH_CANARY_SERVICES_MYSQL_PORT"
+# shellcheck disable=SC2086  # one port per word
+oc_ports canary $VH_CANARY_PORTS
 if on honey; then
-  # shellcheck disable=SC2046  # one port per word
-  oc_ports honey $(python3 -I -c 'import sys, tomllib
-c = tomllib.load(open(sys.argv[1], "rb"))
-print(" ".join(str(s["port"]) for s in c["honey"]["services"].values() if s.get("enabled")))' "$CONFIG")
+  # shellcheck disable=SC2086
+  oc_ports honey $VH_HONEY_PORTS
 else skip "honey not enabled"; fi
 if on znc; then
   ct znc ss -Hltn "sport = :$VH_ROLES_ZNC_PORT" | grep -q . && ok "znc listening on $VH_ROLES_ZNC_PORT" || bad "znc not listening"

@@ -4,4 +4,4 @@
 [ "$(id -u)" -ne 0 ] && exec sudo "$0" "$@"
 N=@@{default_lines}; [ "$1" = "-n" ] && N="$2"
 [[ "$N" =~ ^[0-9]+$ ]] || { echo "usage: $(basename "$0") [-n COUNT]" >&2; exit 2; }
-exec incus exec --mode=non-interactive logmon -- journalctl -u defcon -f -n "$N" -o short-iso --no-pager
+exec incus exec --mode=non-interactive @@{ct_logmon} -- journalctl -u defcon -f -n "$N" -o short-iso --no-pager

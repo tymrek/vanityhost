@@ -43,6 +43,30 @@ stalled, wrong `ssh_host`, key not accepted: see above), or `viewer error (exit 
 required` = sudoers.d/viewers missing: re-run 09). `QUIET` tabs are not a failure: they
 connected and had nothing new to show.
 
+## tools/new-config and neutral configs
+
+**`… exists: a config is randomised once`** — by design: regenerating would change the host's
+names, ranges, ports and decoys under a running install. Move the file away only for a host
+that doesn't exist yet.
+
+**`no free /24 in 10.0.0.0/8`** — `[admin].routed_networks` covers nearly all of 10/8; list
+only what you really route.
+
+**`… need N` (too few public addresses)** — www, ns, the honeypot and the WireGuard endpoint
+each need a free address of `[uplink].block` besides the gateway and the host's own.
+
+**check: `config.neutral … gives itself away` / `still the shipped default`** — a value of a
+generated config was edited by hand to a role name, a giveaway word or an example default.
+Put back a neutral value (any name without honey/canary/logmon/vanityhost).
+
+**render: `neutral config: <role>:<path> … still says '<word>'`** — a template (or a value it
+uses) puts a giveaway word into a container file. Fix the template or the value; comments are
+already stripped.
+
+**check: `config.routed`** — a drawn range overlaps a network you added to
+`[admin].routed_networks` after generating. Generate the config anew only if the host isn't
+installed yet; otherwise remove the overlap on your side.
+
 ## install.sh
 
 **`the config has FAIL rows: nothing was run`** — `lib/config.py check` found a problem (the

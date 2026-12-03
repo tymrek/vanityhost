@@ -73,6 +73,16 @@ def enabled_roles(cfg):
     return [r for r in ROLES if opt(cfg, f"roles.{r}.enabled", False)]
 
 
+def ct_name(cfg, role):
+    """The role's Incus container name, also its hostname (default: the role name)."""
+    return opt(cfg, f"roles.{role}.name", role)
+
+
+def canary_ports(cfg):
+    """The canary's listening TCP ports: every listed [canary.services] entry (smb is Samba, 445)."""
+    return sorted(445 if n == "smb" else v.get("port") for n, v in opt(cfg, "canary.services", {}).items())
+
+
 def minutes(spec):
     """systemd-style '5min', '2min', '90s', '1h' -> minutes (float)."""
     m = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*(s|sec|min|m|h)?\s*", str(spec))
@@ -138,6 +148,21 @@ def check(cfg):
         row("PASS", "config.admin_user", user)
     else:
         row("FAIL", "config.admin_user", f"{user!r} is not a valid non-root user name")
+
+    # ---- names: container names (= their hostnames) and the host name
+    hostname = req(cfg, "host.hostname")
+    names = {r: ct_name(cfg, r) for r in roles}
+    badn = [f"roles.{r}.name = {n!r}" for r, n in names.items()
+            if not re.fullmatch(r"[a-z][a-z0-9-]{0,30}[a-z0-9]", str(n))]
+    if not re.fullmatch(r"[a-z]([a-z0-9-]{0,61}[a-z0-9])?", str(hostname)):
+        badn.append(f"host.hostname = {hostname!r}")
+    allnames = list(names.values()) + [hostname]
+    if badn:
+        row("FAIL", "config.names", "not a valid host/container name: " + "; ".join(badn))
+    elif len(set(allnames)) != len(allnames):
+        row("FAIL", "config.names", "two containers (or a container and the host) share a name")
+    else:
+        row("PASS", "config.names", ", ".join(f"{r}={n}" for r, n in names.items()))
 
     # ---- public block
     block = net("uplink.block")
@@ -250,6 +275,16 @@ def check(cfg):
         row("FAIL", "config.overlap", "; ".join(over))
     else:
         row("PASS", "config.overlap", "uplink, bridges and WireGuard ranges are disjoint")
+    routed = []
+    for v in opt(cfg, "admin.routed_networks", []):
+        n = net("admin.routed_networks", v)
+        if n:
+            routed.append(n)
+    hit = [f"{k} {n} / {r}" for k, n in nets.items() for r in routed if n.overlaps(r)]
+    if hit:
+        row("FAIL", "config.routed", "overlaps a network the operator already routes: " + "; ".join(hit))
+    elif routed:
+        row("PASS", "config.routed", f"clear of [admin].routed_networks ({len(routed)})")
 
     # ---- admin access
     home = opt(cfg, "admin.home_ip", "")
@@ -311,6 +346,17 @@ def check(cfg):
         else:
             row("PASS", "config.honey.ports", " ".join(str(p) for _, p in sorted(ports, key=lambda x: x[1])))
 
+    # ---- the canary: Samba (the share) and an HTTP login page are what it is built around
+    cs = opt(cfg, "canary.services", {})
+    miss = [x for x in ("smb", "http") if x not in cs]
+    if miss:
+        row("FAIL", "config.canary", "[canary.services] must list " + " and ".join(miss))
+    else:
+        row("PASS", "config.canary", "services " + ", ".join(cs) + f"; ports {' '.join(map(str, canary_ports(cfg)))}")
+
+    # ---- fingerprint: what an attacker inside a container or outside could read
+    neutral_rows(cfg, roles, row)
+
     # ---- heartbeat vs dead-man
     try:
         hb = minutes(req(cfg, "logging.heartbeat.interval"))
@@ -341,6 +387,59 @@ def check(cfg):
 
 
 # ---------------------------------------------------------------------------
+# neutral: a config made by tools/new-config ([generated]) must not give itself away
+# ---------------------------------------------------------------------------
+GIVEAWAY = re.compile(r"honey|canary|logmon|vanityhost|opencanary|honeypot", re.I)
+# values that every install would share if left as shipped (config.example.toml)
+SHIPPED = {
+    "backnet.cidr": "10.10.10.0/24", "honeynet.cidr": "10.10.20.0/24",
+    "wireguard.address": "10.20.0.1/24", "wireguard.listen_port": 51820,
+    "honey.node_id": "sql01", "canary.node_id": "fs01", "canary.smb_netbios_name": "FILESRV01",
+    "roles.canary.backnet_ip": "10.10.10.230",
+}
+
+
+def visible(cfg, roles):
+    """(key, value) pairs an attacker can read: names, decoy identities, banners, headers"""
+    out = [("host.hostname", opt(cfg, "host.hostname"))]
+    out += [(f"roles.{r}.name", ct_name(cfg, r)) for r in roles]
+    for k in ("honey.node_id", "canary.node_id", "canary.smb_share", "canary.smb_workgroup",
+              "canary.smb_netbios_name", "canary.smb_server_string", "roles.honey.dns_name", "dns.host_name"):
+        if opt(cfg, k) not in (None, ""):
+            out.append((k, opt(cfg, k)))
+    for k in ("canary.decoy_files", "honey.cred_usernames"):
+        out += [(k, v) for v in opt(cfg, k, [])]
+    for sec in ("honey", "canary"):
+        for n, sv in opt(cfg, f"{sec}.services", {}).items():
+            out += [(f"{sec}.services.{n}.{k}", sv[k]) for k in ("banner", "version", "skin") if k in sv]
+    out += [(f"site.headers.{k}", v) for k, v in opt(cfg, "site.headers", {}).items()]
+    return out
+
+
+def neutral_rows(cfg, roles, row):
+    gen = opt(cfg, "generated")
+    words = [f"{k} = {v!r}" for k, v in visible(cfg, roles) if GIVEAWAY.search(str(v))]
+    if not isinstance(gen, dict):
+        named = [r for r in roles if ct_name(cfg, r) == r]
+        row("WARN", "config.neutral", "not made by tools/new-config: "
+            + (f"containers named after their roles ({', '.join(named)}), " if named else "")
+            + "shipped defaults and fixed decoys can identify the install (fine for an as-built "
+            "config; a new host starts from tools/new-config)")
+        return
+    if opt(cfg, "generated.by") != "tools/new-config":
+        row("FAIL", "config.neutral", "[generated] is present but not from tools/new-config")
+    if words:
+        row("FAIL", "config.neutral", "gives itself away where an attacker can read it: " + "; ".join(words))
+    same = [f"{k} = {v!r}" for k, v in SHIPPED.items() if opt(cfg, k) == v]
+    same += [f"roles.{r}.name = {r!r}" for r in roles if ct_name(cfg, r) == r]
+    if same:
+        row("FAIL", "config.neutral", "still the shipped default (identical on every install): " + "; ".join(same))
+    if not words and not same:
+        row("PASS", "config.neutral", f"generated {opt(cfg, 'generated.date', '?')}: no giveaway word, "
+            "no shipped default in what an attacker can read")
+
+
+# ---------------------------------------------------------------------------
 # env
 # ---------------------------------------------------------------------------
 def env(cfg):
@@ -366,6 +465,15 @@ def env(cfg):
 
     roles = enabled_roles(cfg)
     out["VH_ROLES"] = " ".join(roles)
+    for r in ROLES:
+        out[f"VH_CT_{r.upper()}"] = ct_name(cfg, r)
+    # keys added for tools/new-config; a hand-written config gets the values that were fixed before
+    for k, d in (("honey.cred_usernames", ["admin"]),
+                 ("canary.decoy_files", ["payroll-2026.xlsx", "vpn-accounts.kdbx", "README.txt"])):
+        out["VH_" + k.replace(".", "_").upper()] = " ".join(opt(cfg, k, d))
+    hs = opt(cfg, "honey.services", {})
+    out["VH_HONEY_PORTS"] = " ".join(str(p) for p in sorted(v["port"] for v in hs.values() if v.get("enabled")))
+    out["VH_CANARY_PORTS"] = " ".join(str(p) for p in canary_ports(cfg))
     pub = [opt(cfg, "uplink.host_ip"), opt(cfg, "wireguard.endpoint_ip")]
     pub += [opt(cfg, f"roles.{r}.public_ip") for r in PUBLIC_ROLES if r in roles]
     out["VH_PUBLIC_IPS"] = " ".join(p for p in pub if p)

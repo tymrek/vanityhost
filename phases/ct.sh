@@ -16,9 +16,10 @@
 #                               the same from a prepared local file (e.g. one with a secret
 #                               filled in; its content is never printed)
 #   ct_restore NAME PATH        put back what ct_install_file/ct_install_src replaced
-#   ct_baseline NAME            what every container gets whatever its role: the resolved
-#                               drop-in (LLMNR=no, MulticastDNS=no). Restarts
-#                               systemd-resolved only when the drop-in changed.
+#   ct_baseline NAME TARGET     what every container gets whatever its role: the resolved
+#                               drop-in (LLMNR=no, MulticastDNS=no; a neutral file name, the
+#                               old vanityhost.conf is removed). Restarts systemd-resolved
+#                               only when the drop-in changed.
 #   ct_unit_enable_now NAME UNIT
 #   ct_x NAME CMD...            incus exec NAME -- CMD...
 
@@ -112,8 +113,13 @@ ct_unit_enable_now() {
 }
 
 ct_baseline() {
-  local c=$1
-  if ct_install_file "$c" "$c" /etc/systemd/resolved.conf.d/vanityhost.conf; then
+  local c=$1 t=$2 ch=0
+  ct_install_file "$c" "$t" /etc/systemd/resolved.conf.d/50-local.conf && ch=1
+  if ct_x "$c" test -e /etc/systemd/resolved.conf.d/vanityhost.conf; then
+    ct_x "$c" rm -f /etc/systemd/resolved.conf.d/vanityhost.conf
+    changed "$c: old resolved drop-in vanityhost.conf removed (now 50-local.conf)"; ch=1
+  fi
+  if [[ $ch -eq 1 ]]; then
     ct_x "$c" systemctl try-restart systemd-resolved.service
     changed "$c: systemd-resolved restarted (LLMNR and mDNS off)"
   fi

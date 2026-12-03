@@ -11,6 +11,59 @@ yet written here are documented by the comments in `config.example.toml`.
 
 ---
 
+## Generated configs (tools/new-config)
+
+A new host's config is made once, by `tools/new-config -i INPUT -o config.toml`. INPUT is
+`config.example.toml` with the operator's facts filled in. new-config draws everything that
+would otherwise be identical on every install, writes the result (0600), and refuses to
+overwrite an existing config: a host is randomised once, at creation; install.sh never draws
+anything. `--avoid OTHER.toml` (e.g. your other host) makes every drawn value differ from
+that config's where the pool allows. The pools are in `lib/profiles.toml`.
+
+| Drawn | Keys |
+|---|---|
+| Names (one naming scheme per install; none says what the machine does) | `[host].hostname`, `[roles.<r>].name` (container name = its hostname), `[dns].host_name` (if set) |
+| Ranges: random /24s in 10.0.0.0/8, clear of the uplink, each other, `[admin].routed_networks` and common defaults | `[backnet].cidr`, `[honeynet].cidr`, the net of `[wireguard].address` |
+| Every address in them | `[backnet].host_ip`, `[honeynet].host_ip`, `[roles.<r>].backnet_ip` (the canary's too), `[roles.honey].honeynet_ip`, `[wireguard].address`, each `[[wireguard.peers]].address` |
+| Ports and public addresses | `[wireguard].listen_port`; which free address of `[uplink].block` carries `[roles.www]`, `[roles.ns]`, `[roles.honey]` `.public_ip` and `[wireguard].endpoint_ip` |
+| The public honeypot: a profile (a coherent machine: services, ports, banners/versions) | `[honey.services.*]`, `[honey].node_id`, `[honey].cred_usernames`, `[roles.honey].dns_name` |
+| The internal canary: a profile | `[canary.services.*]` (smb and http always), `[canary].node_id`, `smb_share`, `smb_workgroup`, `smb_netbios_name` (its container name), `smb_server_string`, `decoy_files` |
+| The web front (an ordinary Caddy on Debian; TLS and error pages stay Caddy's defaults) | `[site.headers]`, `[site].strip_server_header`, `[site].encode`, `[roles.www].ping_limit_per_sec` |
+| Follows the names | `[defcon.expect_hosts]` (the new host name + the roles) |
+
+It prints what you set on your side: each peer's tunnel address, the endpoint and port, and
+the hidden primary's address for the DNS secondaries.
+
+### `[generated]`
+
+Written by new-config, never by hand: `by`, `date`, `naming`, `honey_profile`,
+`canary_profile`. Its presence makes the config **neutral**:
+
+- `lib/render.py` writes the files of every container except logmon without comment lines,
+  and refuses to render one whose path or content still says honey, canary, logmon or
+  vanityhost (the two decoys may name their own software, OpenCanary);
+- `config.py check` (install.sh runs it first) FAILs a config that names a role or carries a
+  shipped default (`10.10.10.0/24`, port 51820, node ids `sql01`/`fs01`, ...) where an
+  attacker could read it: names, decoy identities, banners, headers;
+- 10-selftest's `70-fingerprint` checks the installed containers (hostnames, every readable
+  file); `lab/test-new-config.sh` checks the outside view.
+
+A hand-written config (production's as-built `private.toml`) has no `[generated]`: it renders
+exactly as before, and check WARNs that role names and shipped defaults are visible.
+
+### New keys
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `[roles.<r>].name` | string | the role name | The role's container name, also its hostname. Lowercase letters, digits, `-`. On logmon, logs are still filed under the role name (keyed to the source address): only logmon sees role names. |
+| `[admin].routed_networks` | list of CIDRs | `[]` | Networks you already route elsewhere; new-config draws clear of them, check FAILs an overlap (`config.routed`). |
+| `[honey].cred_usernames` | list | `["admin"]` | Users of the telnet honeycreds file 07 creates when it's missing (random passwords; the file is never printed). |
+| `[canary].smb_server_string` | string | `"File Server"` | Samba's `server string`. |
+| `[canary].decoy_files` | list | `["payroll-2026.xlsx", "vpn-accounts.kdbx", "README.txt"]` | Files 07 puts in the share once (random bytes; a `.txt` says "see" another file). Existing files are never rewritten. |
+| `[canary.services.<svc>]` | tables | ssh, smb, mysql, http | The canary's services (each listed one is on); `smb` (Samba, 445) and `http` are required (`config.canary`). |
+
+---
+
 ## clusterwatch
 
 File: `--config FILE`, else `$XDG_CONFIG_HOME/clusterwatch/config.toml`

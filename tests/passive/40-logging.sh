@@ -28,6 +28,6 @@ grep -qs '^SystemMaxUse=' /etc/systemd/journald.conf.d/size.conf && ok "host: jo
 for c in $(containers); do
   ct "$c" grep -qs '^SystemMaxUse=' /etc/systemd/journald.conf.d/size.conf && ok "$c: journald capped" || bad "$c: no journald cap"
   ct "$c" test -f /etc/systemd/system/logrotate.timer.d/hourly.conf && ok "$c: logrotate hourly" || bad "$c: logrotate not hourly"
-  ct "$c" grep -qs '^LLMNR=no' /etc/systemd/resolved.conf.d/vanityhost.conf && ok "$c: no LLMNR/mDNS" || bad "$c: LLMNR/mDNS not off"
+  ct "$c" grep -qs '^LLMNR=no' /etc/systemd/resolved.conf.d/50-local.conf && ok "$c: no LLMNR/mDNS" || bad "$c: LLMNR/mDNS not off"
 done
 done_

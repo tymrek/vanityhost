@@ -7,7 +7,7 @@
 # Runs (as root, in the VM, via lab/vbox-lab.sh run):
 #   before: a marker file, the InvocationID and start timestamps of ssh, systemd-timesyncd,
 #           rsyslog, nftables, wg-quick@wg0 and incus
-#   then:   phases/PHASE.sh -c lab/lab.toml ARGS...
+#   then:   phases/PHASE.sh -c lab/lab.toml ARGS...   (VH_LAB_CFG=lab/gen-a.toml: another config in the VM)
 #   after:  every file under /etc, /var/lib/vanityhost and /usr/local newer than the
 #           marker; the same unit data; ssh's journal since the marker
 # Passes when the phase reports "0 changed", no file is newer than the marker, no unit
@@ -39,9 +39,9 @@ masks_before=$(masks)
 before=$(units)
 sleep 2
 if [[ $P == install ]]; then   # the whole install: ./install.sh, every phase must report "done: 0 changed"
-  out=$("${LAB[@]}" run ./install.sh -c lab/lab.toml "$@") || { echo "$out"; echo "idempotency: install.sh failed" >&2; exit 1; }
+  out=$("${LAB[@]}" run ./install.sh -c "${VH_LAB_CFG:-lab/lab.toml}" "$@") || { echo "$out"; echo "idempotency: install.sh failed" >&2; exit 1; }
 else
-  out=$("${LAB[@]}" run "phases/$P.sh" -c lab/lab.toml "$@") || { echo "$out"; echo "idempotency: $P failed" >&2; exit 1; }
+  out=$("${LAB[@]}" run "phases/$P.sh" -c "${VH_LAB_CFG:-lab/lab.toml}" "$@") || { echo "$out"; echo "idempotency: $P failed" >&2; exit 1; }
 fi
 echo "$out"
 after=$(units)

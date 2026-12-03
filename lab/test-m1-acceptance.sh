@@ -2,7 +2,9 @@
 # test-m1-acceptance.sh: M1 acceptance (docs/ROADMAP.md): a fresh lab VM + lab/lab.toml →
 # install.sh → every test passes; a second install.sh changes nothing.
 #
-# usage: lab/test-m1-acceptance.sh
+# usage: lab/test-m1-acceptance.sh [-c CONFIG]
+#   CONFIG  default lab/lab.toml; or a generated one in lab/vbox/build/gen-*.toml (it's pushed
+#           to lab/ in the VM; crash's wg-lab must be up for it: sudo lab/wg-lab.sh -c CONFIG up)
 #
 #   1. From snapshot `clean` (Debian 13 as the installer left it). What an operator places
 #      before installing: the secrets files (lab/lab-secrets.sh: znc.conf, the viewer key),
@@ -23,11 +25,16 @@ set -euo pipefail
 HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(dirname -- "$HERE")
 LAB=("$HERE/vbox-lab.sh")
-CFG=lab/lab.toml
+LCFG=lab/lab.toml
+if [[ ${1:-} == -c && -n ${2:-} ]]; then LCFG=$2; shift 2; fi
+[[ $# -eq 0 ]] || { sed -n '2,/^# Takes/s/^# \{0,1\}//p' "$0" >&2; exit 2; }
 cd "$ROOT"
+[[ -r $LCFG ]] || { echo "no $LCFG" >&2; exit 2; }
+case $LCFG in */gen-*.toml) CFG=lab/$(basename "$LCFG") ;; *) CFG=lab/lab.toml ;; esac   # the path in the VM
+export VH_LAB_CFG=$CFG
 read -r IP ADMIN VM_WG < <(python3 -I -c '
-import ipaddress, tomllib; c = tomllib.load(open("lab/lab.toml", "rb"))
-print(c["uplink"]["host_ip"], c["host"]["admin_user"], ipaddress.ip_interface(c["wireguard"]["address"]).ip)')
+import ipaddress, sys, tomllib; c = tomllib.load(open(sys.argv[1], "rb"))
+print(c["uplink"]["host_ip"], c["host"]["admin_user"], ipaddress.ip_interface(c["wireguard"]["address"]).ip)' "$LCFG")
 SSH=(ssh -o BatchMode=yes -o ConnectTimeout=10 -o UserKnownHostsFile="$HERE/vbox/build/known_hosts" "$ADMIN@$IP")
 FAILED=()
 hr() { printf '\n======== %s\n' "$*"; }
@@ -68,7 +75,7 @@ for n in 1 2 3 4 5 6; do
   fi
   log=$B/m1-run$n.log
   : > "$log"
-  VH_LAB_VIA=$via "${LAB[@]}" run bash -c './install.sh -c lab/lab.toml; echo "INSTALL_RC=$?"; sleep 900' > "$log" 2>&1 &
+  VH_LAB_VIA=$via "${LAB[@]}" run bash -c "./install.sh -c $CFG; echo INSTALL_RC=\$?; sleep 900" > "$log" 2>&1 &
   cur=$!
   for _ in $(seq 900); do grep -q '^INSTALL_RC=' "$log" && break; kill -0 "$cur" 2>/dev/null || break; sleep 2; done
   rc=$(sed -n 's/^INSTALL_RC=//p' "$log"); rc=${rc:-1}

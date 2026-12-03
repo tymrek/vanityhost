@@ -39,6 +39,9 @@ only these, through vh-view).
 
 | Command | What it does |
 |---|---|
+| `tools/new-config -i input.toml -o config.toml` | a new host's config: names, ranges, ports, decoys, web fingerprint drawn once (prints your peers' addresses, endpoint:port); never overwrites |
+| `tools/new-config -i input.toml -o host2.toml --avoid config.toml` | a second host that shares no drawn value with the first |
+| `grep -A6 '^\[generated\]' config.toml` | what was drawn from which profile |
 | `sudo ./install.sh -c config.toml` | install or re-apply everything (validates the config first; stops at 02/03/04 for a confirm: keep the session open, run it again from a new one — 04 over the tunnel) |
 | `sudo ./install.sh -c config.toml --from 05` · `--only 07` | from a phase on · one phase |
 | `tail -f /var/log/vanityhost-install.log` | install.sh's log |

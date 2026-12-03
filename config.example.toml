@@ -11,6 +11,13 @@
 #
 # Secrets are never written in this file. Settings ending in `_file` give the path to a
 # root-only file that holds the secret. See [secrets].
+#
+# A NEW HOST starts from tools/new-config: fill in your facts here (domain, uplink, admin,
+# [admin].routed_networks, peers and their keys, DNS secondaries, roles, alerts, secrets),
+# then `tools/new-config -i this-file -o config.toml`. It draws, once, everything that would
+# make installs look alike (names, ranges, addresses, ports, decoys, the web fingerprint) and
+# marks the result [generated]; the values shown below for those keys are only examples.
+# See docs/config-reference.md#generated-configs-toolsnew-config.
 
 schema_version = 1
 
@@ -77,10 +84,12 @@ snapshot_expiry   = "7d"            # snapshots.expiry
 # Roles (one Incus container each). enabled = false removes the container, its forwards,
 # its firewall rules, its srchost.json entry and its [defcon.expect_hosts] entry.
 #   (STATE.txt incus list/forwards, nftables.conf, srchost.json, db.*)
-# Role names are fixed identifiers (see FIXED at the end). Only the addresses are settings.
+# Role names are fixed identifiers (see FIXED at the end). Each role's `name` is its container
+# name and hostname (default: the role name; tools/new-config draws a neutral one).
 # ---------------------------------------------------------------------------
 [roles.www]                         # Caddy static site
 enabled    = true
+# name     = "www"                  # container name = its hostname (drawn by tools/new-config)
 public_ip  = "198.51.100.219"
 backnet_ip = "10.10.10.219"
 tcp_ports  = [80, 443]              # Incus forward + inet edge forward accept
@@ -123,6 +132,9 @@ home_ip = "203.0.113.10"            # trusted by defcon; break-glass SSH source
 # Break-glass: direct SSH from home_ip to [uplink].host_ip:22, for when WireGuard is down.
 # Off by default; private.toml and the lab turn it on.
 home_ssh_fallback = false
+# Networks you already route somewhere (home LAN, other clusters, VPNs): tools/new-config
+# draws the backnet, honeynet and tunnel ranges clear of them; config.py check fails an overlap.
+routed_networks = []
 # The tunnel interface on the operator's workstation that leads to this host
 # (wg-quick@<name>). lab/route-guard.sh refuses lab targets routed through it.
 workstation_wg_interface = "wg0"
@@ -382,6 +394,7 @@ install_dir = "/opt/opencanary"
 version     = "0.9.10"                       # opencanary==, pip-installed into install_dir
 constraints = "roles/honey/constraints.txt"  # production's pip freeze, 2026-12-01 (repo-relative)
 log_file    = "/var/log/opencanary.log"
+cred_usernames = ["admin"]          # telnet honeycreds users (the file with passwords is made at install)
 
 [honey.services.ftp]
 enabled = true
@@ -439,6 +452,9 @@ log_file    = "/var/log/opencanary.log"
 smb_share   = "finance"             # the fake share (Samba, read-only, a few decoy files)
 smb_workgroup = "OFFICE"
 smb_netbios_name = "FILESRV01"
+smb_server_string = "File Server"   # Samba's server string
+decoy_files = ["payroll-2026.xlsx", "vpn-accounts.kdbx", "README.txt"]   # in the share; a .txt names another file
+# The listed [canary.services] are the canary's services; smb and http are required.
 
 [canary.services.ssh]
 port    = 22
@@ -511,9 +527,15 @@ reachability_urls = [
 ]
 
 # ---------------------------------------------------------------------------
+# [generated] (written by tools/new-config, never by hand): when it was drawn and from which
+# profiles (lib/profiles.toml). Its presence makes the config "neutral": container files are
+# rendered without comments or giveaway words, and config.py check fails a config that names
+# a role, or keeps a shipped default, where an attacker could read it.
+# ---------------------------------------------------------------------------
 # FIXED: values the installer hard-codes on purpose. They are not settings.
-#  - Role names (irc, www, ns, logmon, znc, honey): log source names in srchost.json,
-#    defcon's expect_hosts, and the rsyslog honeypot quarantine rule.
+#  - Role names (www, ns, logmon, canary, znc, honey): the log source names on logmon
+#    (srchost.json, defcon's expect_hosts and rules, the honeypot quarantine rule), keyed
+#    to source addresses. Only logmon sees them; containers get [roles.<r>].name.
 #  - Log prefixes TELESCOPE / FWD-DROP / HONEY-OUT, program tags caddy-access /
 #    opencanary / heartbeat / dnscheck (and dnscheck's STALE / XFER-FAIL / PRIMARY-DOWN /
 #    UNREACHABLE message prefixes), facilities local5 (BIND) / local6 (imfile, heartbeat,

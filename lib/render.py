@@ -171,6 +171,9 @@ def build(cfg, serial):
 
     ctx = {
         "hostname": hostname, "domain": domain, "admin_user": r("host.admin_user"),
+        **{f"ct_{x}": g(f"roles.{x}.name", x) for x in ("www", "ns", "logmon", "canary", "znc", "honey")},
+        # a config made by tools/new-config is "neutral": nothing an attacker can read names a role
+        "oc_description": "OpenCanary" if neutral(cfg) else "OpenCanary honeypot",
         "wg_if": wg_if, "uplink_if": pubif, "pool": pool,
         "logmon_ip": logmon_ip, "log_port": log_port, "remote_dir": remote_dir,
         "max_message_size": r("logging.max_message_size"),
@@ -456,7 +459,8 @@ def build(cfg, serial):
     cs = lambda k: r(f"canary.{k}")          # noqa: E731
     ctx.update(honey_dir=r("honey.install_dir"),   # the OpenCanary install, shared with honey
                canary_node_id=cs("node_id"), canary_log=cs("log_file"), canary_share=cs("smb_share"),
-               canary_workgroup=cs("smb_workgroup"), canary_netbios=cs("smb_netbios_name"))
+               canary_workgroup=cs("smb_workgroup"), canary_netbios=cs("smb_netbios_name"),
+               canary_server_string=g("canary.smb_server_string", "File Server"))
 
     # ---- viewers
     if viewers:
@@ -465,8 +469,8 @@ def build(cfg, serial):
             ac_web_tail=vw("attackcheck_web_tail_lines"), ac_honey_tail=vw("attackcheck_honey_tail_lines"),
             ac_sample=vw("attackcheck_bandwidth_sample"), weblog_uri_width=vw("weblog_uri_width"),
             weblog_ua_width=vw("weblog_ua_width"),
-            www_access_log=rootfs("www") + r("site.access_log.path") if on("www") else "",
-            honey_log_path=rootfs("honey") + r("honey.log_file") if on("honey") else "",
+            www_access_log=rootfs(g("roles.www.name", "www")) + r("site.access_log.path") if on("www") else "",
+            honey_log_path=rootfs(g("roles.honey.name", "honey")) + r("honey.log_file") if on("honey") else "",
         )
         if on("ns") and g("viewers.dnscheck.enabled", True):
             ctx.update(ns_ip=r("roles.ns.backnet_ip"), dns_stale_min=vw("dnscheck.stale_minutes"),
@@ -512,8 +516,8 @@ def manifest(cfg, ctx, roles):
             add(t, "/etc/systemd/system/heartbeat.timer", "common/etc/systemd/system/heartbeat.timer")
         add(t, "/etc/systemd/journald.conf.d/size.conf", "common/etc/systemd/journald.conf.d/size.conf")
         if t != "host":   # containers: no LLMNR/mDNS probes between them (FWD-DROP noise)
-            add(t, "/etc/systemd/resolved.conf.d/vanityhost.conf",
-                "common/etc/systemd/resolved.conf.d/vanityhost.conf")
+            add(t, "/etc/systemd/resolved.conf.d/50-local.conf",
+                "common/etc/systemd/resolved.conf.d/50-local.conf")
         add(t, "/etc/logrotate.d/rsyslog", "common/etc/logrotate.d/rsyslog")
         add(t, "/etc/systemd/system/logrotate.timer.d/hourly.conf",
             "common/etc/systemd/system/logrotate.timer.d/hourly.conf")
@@ -627,6 +631,34 @@ def opencanary_services(text, cfg, section="honey"):
     return text
 
 
+# ---------------------------------------------------------------------------
+# neutral mode (configs made by tools/new-config, marked by a [generated] table): files for
+# the containers an attacker might reach carry no comments, and no word that gives a role or
+# the product away. logmon (the trust anchor) and the host keep theirs.
+# ---------------------------------------------------------------------------
+GIVEAWAY = re.compile(r"honey|canary|logmon|vanityhost", re.I)
+DECOY_SOFTWARE = re.compile(r"opencanaryd?|honeycreds", re.I)   # the decoys' own software and its keys, inside them only
+COMMENT = re.compile(r"^\s*(#(?!!)|;|//)")
+
+
+def neutral(cfg):
+    return isinstance(cfg.get("generated"), dict)
+
+
+def neutralise(target, path, text):
+    """Strip full-line comments (keeping a #! line) from a container file; then refuse any
+    giveaway word left in its path or content (the decoys may name their own software)."""
+    lines = [l for i, l in enumerate(text.split("\n")) if not COMMENT.match(l) or (i == 0 and l.startswith("#!"))]
+    text = "\n".join(lines)
+    for where, s in (("path", path), ("content", text)):
+        if target in ("honey", "canary"):
+            s = DECOY_SOFTWARE.sub("", s)
+        m = GIVEAWAY.search(s)
+        if m:
+            raise RenderError(f"neutral config: {target}:{path} {where} still says {m.group(0)!r}")
+    return text
+
+
 def validate(path, text):
     if path.endswith(".json") or path.endswith("/opencanary.conf"):
         json.loads(text)
@@ -656,6 +688,8 @@ def main(argv):
             text = fill(tpl(src), ctx, src)
             if src.endswith("/opencanary.conf"):
                 text = opencanary_services(text, cfg, "canary" if src.startswith("canary/") else "honey")
+            if neutral(cfg) and target not in ("host", "logmon"):
+                text = neutralise(target, path, text)
             validate(path, text)
             leftover = re.search(r"@@\{?[a-z_]*\}?", text)
             if leftover:

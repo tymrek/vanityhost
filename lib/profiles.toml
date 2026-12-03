@@ -1,0 +1,200 @@
+# lib/profiles.toml: what tools/new-config draws from, once per install. Each profile is a
+# coherent machine (versions that ship together), so a decoy looks like a real, slightly
+# neglected server, and two installs rarely look alike. Nothing here may contain a word that
+# gives a role or the product away (honey, canary, logmon, vanityhost): config.py check fails
+# a generated config that does, and lib/test-new-config.py checks this file.
+#
+# A service's `port` may be a list: one is drawn. `banner`/`version` lists likewise.
+
+# ---------------------------------------------------------------------------
+# Names: one scheme per install, applied to the host and every container (their hostnames).
+# ---------------------------------------------------------------------------
+[names]
+schemes  = ["word", "word-nn", "prefix-word", "wordnn"]
+prefixes = ["srv", "node", "vm", "box", "app", "host", "sys"]
+words = [
+  "alder", "aspen", "birch", "cedar", "elm", "fir", "hazel", "larch", "maple", "oak",
+  "pine", "rowan", "spruce", "willow", "yew", "juniper", "linden", "poplar", "sorrel",
+  "basalt", "cobalt", "flint", "garnet", "jasper", "marble", "onyx", "pyrite", "quartz",
+  "shale", "slate", "topaz", "zircon", "agate", "beryl", "galena", "mica",
+  "avon", "clyde", "derwent", "eden", "kennet", "medway", "orwell", "severn",
+  "tamar", "tees", "trent", "tweed", "wye", "dee", "esk", "ure", "lune",
+  "altair", "antares", "deneb", "lyra", "mira", "rigel", "sirius", "vega", "castor",
+  "pollux", "electra", "maia", "merope", "nova", "orion", "atlas",
+  "heron", "kestrel", "merlin", "osprey", "plover", "raven", "swift", "tern", "wren",
+  "curlew", "dunlin", "egret", "finch", "linnet", "martin", "petrel", "robin", "siskin",
+]
+
+# ---------------------------------------------------------------------------
+# The public honeypot ([honey], roles.honey.dns_name): a forgotten machine on the internet.
+# ---------------------------------------------------------------------------
+[honey.legacy-lamp]
+dns_names = ["db", "mysql", "old", "legacy", "intranet", "dev-old"]
+cred_usernames = [["admin"], ["root"], ["ubuntu"], ["webadmin"], ["admin", "backup"]]
+[honey.legacy-lamp.services.ssh]
+port = [22, 2222]
+version = ["SSH-2.0-OpenSSH_5.9p1 Debian-5ubuntu1.10", "SSH-2.0-OpenSSH_6.6.1p1 Ubuntu-2ubuntu2.13"]
+[honey.legacy-lamp.services.ftp]
+port = 21
+banner = ["(vsFTPd 2.3.5)", "(vsFTPd 3.0.2)"]
+[honey.legacy-lamp.services.http]
+port = [80, 8080]
+banner = ["Apache/2.2.22 (Ubuntu)", "Apache/2.4.7 (Ubuntu)"]
+skin = ["basicLogin", "nasLogin"]
+[honey.legacy-lamp.services.mysql]
+port = 3306
+banner = ["5.5.62-0ubuntu0.14.04.1", "5.5.47-0ubuntu0.12.04.1"]
+[honey.legacy-lamp.services.telnet]
+port = 23
+banner = [""]
+
+[honey.windows-sql]
+dns_names = ["sql", "mssql", "erp", "crm", "reports", "accounts"]
+cred_usernames = [["sa"], ["administrator"], ["admin"], ["sqladmin"]]
+[honey.windows-sql.services.mssql]
+port = 1433
+version = ["2012", "2014"]
+[honey.windows-sql.services.rdp]
+port = 3389
+[honey.windows-sql.services.http]
+port = [80, 8080]
+banner = ["Microsoft-IIS/8.5", "Microsoft-IIS/10.0"]
+skin = ["basicLogin"]
+[honey.windows-sql.services.ftp]
+port = 21
+banner = ["Microsoft FTP Service"]
+[honey.windows-sql.services.telnet]
+port = 23
+banner = [""]
+
+[honey.nas]
+dns_names = ["nas", "files", "backup", "storage", "media", "share"]
+cred_usernames = [["admin"], ["admin", "guest"], ["root"]]
+[honey.nas.services.http]
+port = [80, 5000, 8080]
+banner = ["lighttpd/1.4.35", "lighttpd/1.4.45", "nginx/1.10.3"]
+skin = ["nasLogin"]
+[honey.nas.services.ftp]
+port = 21
+banner = ["ProFTPD 1.3.5 Server", "ProFTPD 1.3.5e Server"]
+[honey.nas.services.ssh]
+port = [22, 2222]
+version = ["SSH-2.0-dropbear_2014.63", "SSH-2.0-dropbear_2016.74"]
+[honey.nas.services.telnet]
+port = 23
+banner = ["", "NAS login: "]
+
+[honey.dev-box]
+dns_names = ["dev", "staging", "build", "ci", "test", "git"]
+cred_usernames = [["dev"], ["deploy"], ["jenkins"], ["admin", "deploy"]]
+[honey.dev-box.services.ssh]
+port = [22, 2222]
+version = ["SSH-2.0-OpenSSH_7.4p1 Debian-10+deb9u7", "SSH-2.0-OpenSSH_7.6p1 Ubuntu-4ubuntu0.7"]
+[honey.dev-box.services.redis]
+port = 6379
+[honey.dev-box.services.mysql]
+port = 3306
+banner = ["5.7.33-0ubuntu0.16.04.1", "5.7.40-0ubuntu0.18.04.1"]
+[honey.dev-box.services.http]
+port = [8080, 8000, 80]
+banner = ["Apache/2.4.29 (Ubuntu)", "nginx/1.14.0 (Ubuntu)"]
+skin = ["basicLogin"]
+
+[honey.edge-device]
+dns_names = ["vpn", "gw", "remote", "router", "fw", "access"]
+cred_usernames = [["admin"], ["root"], ["support"], ["admin", "user"]]
+[honey.edge-device.services.telnet]
+port = 23
+banner = ["", "login: "]
+[honey.edge-device.services.http]
+port = [80, 8080, 8000]
+banner = ["mini_httpd/1.19 19dec2003", "GoAhead-Webs", "lighttpd/1.4.28"]
+skin = ["basicLogin", "nasLogin"]
+[honey.edge-device.services.ssh]
+port = 22
+version = ["SSH-2.0-dropbear_2012.55", "SSH-2.0-dropbear_2015.67"]
+[honey.edge-device.services.ftp]
+port = 21
+banner = ["FTP server ready", "BusyBox FTP server ready"]
+
+# ---------------------------------------------------------------------------
+# The internal canary ([canary]): an internal server worth a look. Always Samba (the share)
+# and an HTTP login page; the rest varies.
+# ---------------------------------------------------------------------------
+[canary.fileserver]
+shares = ["finance", "accounts", "hr", "scans", "shared", "office"]
+workgroups = ["OFFICE", "WORKGROUP", "CORP", "STAFF"]
+server_strings = ["File Server", "Samba %v", "Office files"]
+decoy_sets = [
+  ["payroll-2026.xlsx", "invoices-q3.pdf", "vpn-accounts.kdbx", "README.txt"],
+  ["salaries-2026.xlsx", "contracts.zip", "passwords.kdbx", "notes.txt"],
+  ["budget-2027.xlsx", "bank-details.pdf", "staff-list.csv", "README.txt"],
+]
+[canary.fileserver.services.ssh]
+port = 22
+version = ["SSH-2.0-OpenSSH_8.4p1 Debian-5+deb11u3", "SSH-2.0-OpenSSH_9.2p1 Debian-2+deb12u3"]
+[canary.fileserver.services.smb]
+port = 445
+[canary.fileserver.services.http]
+port = [80, 8080]
+banner = ["Apache/2.4.56 (Debian)", "Apache/2.4.62 (Debian)"]
+skin = ["basicLogin", "nasLogin"]
+
+[canary.db-admin]
+shares = ["backups", "dumps", "db", "exports", "archive"]
+workgroups = ["WORKGROUP", "OFFICE", "IT"]
+server_strings = ["Samba %v", "backup share"]
+decoy_sets = [
+  ["db-dump-2026-11.sql.gz", "root-pw.kdbx", "restore.txt"],
+  ["customers-export.csv", "mysql-backup.tar.gz", "README.txt"],
+  ["nightly-2026-11-30.sql.gz", "credentials.kdbx", "notes.txt"],
+]
+[canary.db-admin.services.mysql]
+port = 3306
+banner = ["5.7.42-0ubuntu0.18.04.1-log", "8.0.35-0ubuntu0.22.04.1", "10.11.6-MariaDB-0+deb12u1"]
+[canary.db-admin.services.smb]
+port = 445
+[canary.db-admin.services.http]
+port = [80, 8080, 8000]
+banner = ["Apache/2.4.57 (Debian)", "nginx/1.22.1"]
+skin = ["basicLogin"]
+[canary.db-admin.services.ssh]
+port = 22
+version = ["SSH-2.0-OpenSSH_9.2p1 Debian-2+deb12u2", "SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.6"]
+
+[canary.it-admin]
+shares = ["it", "install", "software", "admin", "deploy"]
+workgroups = ["IT", "CORP", "WORKGROUP"]
+server_strings = ["IT share", "File Server", "Samba %v"]
+decoy_sets = [
+  ["network-diagram.vsdx", "vpn-config.ovpn", "admin-passwords.kdbx", "README.txt"],
+  ["wifi-keys.txt", "firewall-backup.cfg", "domain-admins.xlsx"],
+  ["licenses.xlsx", "remote-access.ovpn", "keepass.kdbx", "readme.txt"],
+]
+[canary.it-admin.services.http]
+port = [80, 8080]
+banner = ["Apache/2.4.62 (Debian)", "nginx/1.26.3"]
+skin = ["basicLogin", "nasLogin"]
+[canary.it-admin.services.smb]
+port = 445
+[canary.it-admin.services.ssh]
+port = [22, 2222]
+version = ["SSH-2.0-OpenSSH_9.2p1 Debian-2+deb12u3", "SSH-2.0-OpenSSH_10.0p2 Debian-7"]
+
+# ---------------------------------------------------------------------------
+# The public web front ([site], roles.www): an ordinary Caddy on Debian. Every install draws
+# its own header set, Server token and compression order; TLS and error pages stay Caddy's
+# defaults (no custom ciphers, no custom pages: those would be the quirk).
+# ---------------------------------------------------------------------------
+[web]
+strip_server_header = [true, false]
+encode = [["zstd", "gzip"], ["gzip", "zstd"], ["gzip"]]
+ping_limit_per_sec = [2, 3, 4, 5, 6, 8, 10]
+# each header: a list of values to draw from; "" = the header is not sent
+"Strict-Transport-Security" = ["max-age=31536000", "max-age=63072000", "max-age=15552000",
+                               "max-age=31536000; includeSubDomains", "max-age=63072000; includeSubDomains"]
+"X-Content-Type-Options" = ["nosniff", "nosniff", ""]
+"Referrer-Policy" = ["strict-origin-when-cross-origin", "no-referrer-when-downgrade", "same-origin",
+                     "strict-origin", ""]
+"X-Frame-Options" = ["SAMEORIGIN", "DENY", ""]
+"Permissions-Policy" = ["", "", "interest-cohort=()", "camera=(), microphone=(), geolocation=()"]

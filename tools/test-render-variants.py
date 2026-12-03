@@ -72,7 +72,7 @@ def render(name, off, tmp):
 
 def canary_present(name, out):
     need = ["canary/etc/opencanaryd/opencanary.conf", "canary/etc/samba/smb.conf",
-            "canary/etc/rsyslog.d/40-opencanary.conf", "canary/etc/systemd/resolved.conf.d/vanityhost.conf"]
+            "canary/etc/rsyslog.d/40-opencanary.conf", "canary/etc/systemd/resolved.conf.d/50-local.conf"]
     missing = [p for p in need if not os.path.exists(os.path.join(out, p))]
     nft = open(os.path.join(out, "host/etc/nftables.conf")).read()
     iso = open(os.path.join(out, "host/etc/nftables-isolate.nft")).read()

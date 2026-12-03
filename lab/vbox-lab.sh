@@ -12,6 +12,7 @@
 #   restore [NAME]   power off, restore snapshot NAME (default "clean"), start, wait for SSH
 #   snapshot NAME    take snapshot NAME of the VM's current state (refuses an existing NAME)
 #   push        copy install.sh, preflight.sh, lib/, phases/, templates/, roles/, tests/ and lab/lab.toml to ~/vanityhost
+#               (and generated lab configs, lab/vbox/build/gen-*.toml, to ~/vanityhost/lab/)
 #               in the VM (replaces the previous copy)
 #   run CMD...  run CMD as root in the VM's ~/vanityhost (sudo; the password comes from
 #               lab/vbox/build/credentials on stdin and is never printed); exit status is CMD's.
@@ -468,13 +469,17 @@ vm_push() {
   for p in install.sh preflight.sh lib phases templates roles tests lab/lab.toml; do
     [[ -e $ROOT/$p ]] && paths+=("$p")
   done
+  # generated lab configs (lab/test-new-config.sh): lab/vbox/build/gen-*.toml -> ~/vanityhost/lab/
+  for p in "$BUILD"/gen-*.toml; do [[ -e $p ]] && paths+=("lab/vbox/build/$(basename "$p")"); done
   # Root may have left files in the old copy (phases run there under sudo): remove it as root.
   [[ -s $BUILD/credentials ]] || die "no $BUILD/credentials"
   vm_ssh 'sudo -S -p "" rm -rf ~/vanityhost ~/vanityhost.new' < "$BUILD/credentials"
   # The VM's clock lags after a snapshot restore until timesyncd catches up: no mtime noise.
+  # shellcheck disable=SC2016  # $f expands on the VM
   tar -C "$ROOT" --exclude=__pycache__ -cf - "${paths[@]}" |
     vm_ssh 'mkdir ~/vanityhost.new && tar xf - --warning=no-timestamp -C ~/vanityhost.new &&
-            mv ~/vanityhost.new ~/vanityhost'
+            mv ~/vanityhost.new ~/vanityhost &&
+            for f in ~/vanityhost/lab/vbox/build/gen-*.toml; do [ -e "$f" ] && mv "$f" ~/vanityhost/lab/; done; true'
   say "pushed ${paths[*]} to $ADMIN@$IP:~/vanityhost"
 }
 

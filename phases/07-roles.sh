@@ -95,12 +95,12 @@ common_host() {
   unit_enable_now heartbeat.timer || true
 }
 
-common_ct() { # NAME (the render target has the same name)
-  local c=$1 f fwd=0 units=0 journal=0
-  ct_baseline "$c"
+common_ct() { # NAME TARGET (the container; its render target = the role)
+  local c=$1 t=$2 f fwd=0 units=0 journal=0
+  ct_baseline "$c" "$t"
   ct_pkg "$c" rsyslog logrotate || true
   for f in "${COMMON[@]}"; do
-    if ct_install_file "$c" "$c" "$f"; then
+    if ct_install_file "$c" "$t" "$f"; then
       case $f in
         */50-forward.conf) fwd=1 ;;
         */size.conf) journal=1 ;;
@@ -135,7 +135,7 @@ HONEY_PKGS=(python3.13 python3.13-venv rsyslog logrotate)
 # eth0 of honey: "provision" = the backnet by DHCP (apt/pip can reach the internet),
 # "live" = the honeynet at [roles.honey].honeynet_ip (no egress). Restarts the container.
 honey_net() {
-  local mode=$1 c=honey
+  local mode=$1 c=$VH_CT_HONEY
   [[ $(incus list "$c" -f csv -c s) != RUNNING ]] || incus stop "$c" >/dev/null
   if [[ -z $(incus config device get "$c" eth0 type 2>/dev/null || true) ]]; then
     incus config device override "$c" eth0 >/dev/null   # an instance-local copy of the profile's eth0
@@ -219,7 +219,8 @@ honey_conf() {
   local secret=$VH_SECRETS_HONEY_CREDS_FILE
   if [[ ! -f $secret ]]; then
     install -d -m 0700 "$(dirname "$secret")"
-    (umask 077; python3 -I -c 'import json, secrets; print(json.dumps([{"username": "admin", "password": secrets.token_urlsafe(12)}]))' > "$secret")
+    # shellcheck disable=SC2086  # one user name per word
+    (umask 077; python3 -I -c 'import json, secrets; import sys; print(json.dumps([{"username": u, "password": secrets.token_urlsafe(12)} for u in sys.argv[1:]]))' $VH_HONEY_CRED_USERNAMES > "$secret")
     changed "$secret created (0600; a random telnet honeycred; edit it to choose your own; not printed)"
   fi
   [[ $(stat -c '%a %U' "$secret") == "600 root" ]] || { chmod 0600 "$secret"; chown root:root "$secret"; changed "$secret mode 0600 root"; }
@@ -263,7 +264,7 @@ oc_listening() {
 }
 
 role_honey() {
-  local c=honey ip=$VH_ROLES_HONEY_HONEYNET_IP need=0 why=""
+  local c=$VH_CT_HONEY ip=$VH_ROLES_HONEY_HONEYNET_IP need=0 why=""
   oc_constraints
   incus network show "$VH_HONEYNET_BRIDGE" >/dev/null 2>&1 || fail "no Incus network $VH_HONEYNET_BRIDGE (05-incus first)"
 
@@ -306,7 +307,7 @@ role_honey() {
     fail "honey: eth0 is not on $VH_HONEYNET_BRIDGE at $ip"
   unchanged "container $c: eth0 $VH_HONEYNET_BRIDGE $ip"
 
-  common_ct "$c"
+  common_ct "$c" honey
   local rsy=$RSYSLOG_CHANGED oc=0 unit=0
   ct_install_file "$c" honey /etc/rsyslog.d/40-opencanary.conf && rsy=1
   [[ $rsy -eq 0 ]] || ct_rsyslog_apply "$c" /etc/rsyslog.d/40-opencanary.conf /etc/rsyslog.d/50-forward.conf
@@ -336,7 +337,7 @@ role_honey() {
 CANARY_PKGS=(python3.13 python3.13-venv rsyslog logrotate samba)
 
 canary_net() { # provision | live
-  local c=canary
+  local c=$VH_CT_CANARY
   [[ $(incus list "$c" -f csv -c s) != RUNNING ]] || incus stop "$c" >/dev/null
   [[ -n $(incus config device get "$c" eth0 type 2>/dev/null || true) ]] || incus config device override "$c" eth0 >/dev/null
   if [[ $1 == provision ]]; then
@@ -355,7 +356,7 @@ canary_net() { # provision | live
 }
 
 role_canary() {
-  local c=canary ip=$VH_ROLES_CANARY_BACKNET_IP need=0 why="" share=/srv/samba/$VH_CANARY_SMB_SHARE
+  local c=$VH_CT_CANARY ip=$VH_ROLES_CANARY_BACKNET_IP need=0 why="" share=/srv/samba/$VH_CANARY_SMB_SHARE
   oc_constraints
   if ! incus info "$c" >/dev/null 2>&1; then
     incus init "$VH_INCUS_IMAGE" "$c" >/dev/null || fail "incus init $VH_INCUS_IMAGE $c"
@@ -398,21 +399,30 @@ role_canary() {
     if [[ $(ct_x "$c" systemctl is-enabled "$t" 2>/dev/null || true) == masked ]]; then unchanged "$c: $t masked"
     else ct_x "$c" systemctl mask --now "$t" >/dev/null 2>&1; changed "$c: $t masked (no egress: it would only log CANARY-OUT)"; fi
   done
-  common_ct "$c"
+  common_ct "$c" canary
   local rsy=$RSYSLOG_CHANGED oc=0 smb=0 unit=0
   ct_install_file "$c" canary /etc/rsyslog.d/40-opencanary.conf && rsy=1
   ct_install_file "$c" canary /etc/rsyslog.d/30-samba-audit.conf && rsy=1
   [[ $rsy -eq 0 ]] || ct_rsyslog_apply "$c" /etc/rsyslog.d/40-opencanary.conf /etc/rsyslog.d/30-samba-audit.conf /etc/rsyslog.d/50-forward.conf
 
   # the share: read-only, a few decoy files (their content is meaningless on purpose)
-  if ct_x "$c" test -f "$share/payroll-2026.xlsx"; then
-    unchanged "$c:$share (decoy files)"
-  else
-    ct_x "$c" sh -c "install -d -m 0755 '$share' && cd '$share' &&
-      head -c 18432 /dev/urandom > payroll-2026.xlsx && head -c 9216 /dev/urandom > vpn-accounts.kdbx &&
-      printf 'see vpn-accounts.kdbx\n' > README.txt && chmod 0444 *"
-    changed "$c:$share with decoy files"
-  fi
+  # ([canary].decoy_files: a .txt names the last other file; the rest are random bytes, sizes
+  # derived from the names so they're stable; existing files are never rewritten)
+  local f made="" size other=""
+  for f in $VH_CANARY_DECOY_FILES; do [[ $f == *.txt ]] || other=$f; done
+  ct_x "$c" install -d -m 0755 "$share"
+  for f in $VH_CANARY_DECOY_FILES; do
+    ct_x "$c" test -f "$share/$f" && continue
+    if [[ $f == *.txt ]]; then
+      printf 'see %s\n' "${other:-the other files}" | ct_x "$c" sh -c "cat > '$share/$f'"
+    else
+      size=$(( 4096 + $(printf '%s' "$f" | cksum | cut -d' ' -f1) % 61440 ))
+      ct_x "$c" sh -c "head -c $size /dev/urandom > '$share/$f'"
+    fi
+    ct_x "$c" chmod 0444 "$share/$f"
+    made+=" $f"
+  done
+  if [[ -n $made ]]; then changed "$c:$share decoy files:$made"; else unchanged "$c:$share (decoy files)"; fi
   ct_install_file "$c" canary /etc/samba/smb.conf && smb=1
   if [[ $smb -eq 1 ]]; then
     ct_x "$c" testparm -s >/dev/null 2>"$WORK/testparm" || { sed 's/^/    /' "$WORK/testparm" >&2; ct_restore "$c" /etc/samba/smb.conf; fail "canary: testparm rejected smb.conf (previous file put back)"; }
@@ -430,8 +440,9 @@ role_canary() {
     ct_x "$c" systemctl restart opencanary.service
     changed "$c: opencanary restarted (configuration changed)"
   fi
-  oc_listening "$c" "$VH_CANARY_SERVICES_SSH_PORT" "$VH_CANARY_SERVICES_MYSQL_PORT" "$VH_CANARY_SERVICES_HTTP_PORT" 445
-  say "canary: listening (ssh $VH_CANARY_SERVICES_SSH_PORT, smb 445, mysql $VH_CANARY_SERVICES_MYSQL_PORT, http $VH_CANARY_SERVICES_HTTP_PORT)"
+  # shellcheck disable=SC2086  # one port per word
+  oc_listening "$c" $VH_CANARY_PORTS
+  say "canary: listening ($VH_CANARY_PORTS)"
 }
 
 # Monthly (docs/STATUS.md decision 32): security updates for the canary. Its apt timers are
@@ -439,7 +450,7 @@ role_canary() {
 # (OpenCanary stopped), apt full-upgrade, back to its address, then the normal role run
 # (venv still = the constraints, files, services, listening).
 do_refresh_canary() {
-  local c=canary
+  local c=$VH_CT_CANARY
   incus info "$c" >/dev/null 2>&1 || fail "no canary container: run apply first"
   oc_constraints
   ct_x "$c" systemctl stop opencanary.service >/dev/null 2>&1 || true
@@ -487,12 +498,12 @@ PY
 }
 
 role_ns() {
-  local c=ns zone domain
+  local c=$VH_CT_NS zone domain
   domain=$VH_SITE_DOMAIN
   zone=/var/lib/bind/db.$domain
   ct_ensure "$c" "$VH_BACKNET_BRIDGE" "$VH_ROLES_NS_BACKNET_IP"
   ct_pkg "$c" bind9 bind9-utils || true
-  common_ct "$c"
+  common_ct "$c" ns
   [[ $RSYSLOG_CHANGED -eq 0 ]] || ct_rsyslog_apply "$c" /etc/rsyslog.d/50-forward.conf
   local conf=0 zch=0
   ct_install_file "$c" ns /etc/bind/named.conf.local && conf=1
@@ -536,7 +547,7 @@ role_ns() {
 CADDY_SERIES=2.6.
 
 role_www() {
-  local c=www v
+  local c=$VH_CT_WWW v
   ct_ensure "$c" "$VH_BACKNET_BRIDGE" "$VH_ROLES_WWW_BACKNET_IP"
   ct_pkg "$c" caddy || true
   v=$(ct_x "$c" caddy version 2>/dev/null | awk '{print $1; exit}')
@@ -544,7 +555,7 @@ role_www() {
   [[ $v == "$CADDY_SERIES"* ]] ||
     fail "www: caddy version is '${v:-unknown}', expected $CADDY_SERIES* (Debian trixie's package, as production): refusing"
   say "www: caddy $v (Debian package)"
-  common_ct "$c"
+  common_ct "$c" www
   local rsy=$RSYSLOG_CHANGED cf=0
   ct_install_file "$c" www /etc/rsyslog.d/40-caddy.conf && rsy=1
   [[ $rsy -eq 0 ]] || ct_rsyslog_apply "$c" /etc/rsyslog.d/40-caddy.conf /etc/rsyslog.d/50-forward.conf
@@ -579,7 +590,7 @@ role_www() {
 # the secret's sha256 when it installs it and installs again only when the secret changes
 # (or the container's copy is missing). Changes made inside ZNC last until then.
 role_znc() {
-  local c=znc dir=$VH_ROLES_ZNC_DATADIR secret=$VH_SECRETS_ZNC_CONFIG_FILE conf want rec=$STATE_DIR/znc.conf.sha256
+  local c=$VH_CT_ZNC dir=$VH_ROLES_ZNC_DATADIR secret=$VH_SECRETS_ZNC_CONFIG_FILE conf want rec=$STATE_DIR/znc.conf.sha256
   conf=$dir/configs/znc.conf
   [[ -f $secret ]] ||
     fail "znc: $secret is missing: create it (e.g. \`znc --makeconf\` anywhere, then copy its znc.conf there, 0600 root)"
@@ -587,7 +598,7 @@ role_znc() {
   grep -q '^[[:space:]]*<User ' "$secret" || fail "znc: $secret has no <User> block: not a znc.conf"
   ct_ensure "$c" "$VH_BACKNET_BRIDGE" "$VH_ROLES_ZNC_BACKNET_IP"
   ct_pkg "$c" znc || true
-  common_ct "$c"
+  common_ct "$c" znc
   [[ $RSYSLOG_CHANGED -eq 0 ]] || ct_rsyslog_apply "$c" /etc/rsyslog.d/50-forward.conf
   if ct_x "$c" id -u znc >/dev/null 2>&1; then
     unchanged "$c: user znc"
@@ -681,12 +692,7 @@ print(json.dumps(d, sort_keys=True))' "$want")
   fi
 }
 
-honey_ports() { # the enabled [honey.services] ports, sorted, comma-separated
-  python3 -I -c '
-import sys, tomllib
-c = tomllib.load(open(sys.argv[1], "rb"))
-print(",".join(str(s["port"]) for s in sorted(c["honey"]["services"].values(), key=lambda s: s["port"]) if s.get("enabled")))' "$CONFIG"
-}
+honey_ports() { echo "${VH_HONEY_PORTS// /,}"; }   # the enabled [honey.services] ports, sorted, comma-separated
 
 forwards() {
   if on honey; then
@@ -707,7 +713,7 @@ forwards() {
 # ---------------------------------------------------------------------------
 do_apply() {
   { command -v incus >/dev/null && incus info >/dev/null 2>&1; } || fail "Incus is not running (05-incus first)"
-  [[ $(incus list logmon -f csv -c s 2>/dev/null) == RUNNING ]] || fail "logmon is not running (06-logmon first)"
+  [[ $(incus list "$VH_CT_LOGMON" -f csv -c s 2>/dev/null) == RUNNING ]] || fail "logmon is not running (06-logmon first)"
   common_host
   role_canary
   on honey && role_honey
@@ -724,17 +730,17 @@ do_status() {
   for b in "$VH_BACKNET_BRIDGE" "$VH_HONEYNET_BRIDGE"; do
     incus network forward list "$b" -f csv 2>/dev/null | sed "s/^/$PHASE  forward $b: /"
   done
-  say "canary: OpenCanary $(ct_x canary "$VH_HONEY_INSTALL_DIR/bin/pip" show opencanary 2>/dev/null | awk '/^Version:/ {print $2}'), $(ct_x canary systemctl is-active opencanary.service 2>/dev/null || true)"
-  if incus info honey >/dev/null 2>&1; then
-    say "honey: OpenCanary $(ct_x honey "$VH_HONEY_INSTALL_DIR/bin/pip" show opencanary 2>/dev/null | awk '/^Version:/ {print $2}'), $(ct_x honey systemctl is-active opencanary.service 2>/dev/null || true)"
+  say "canary: OpenCanary $(ct_x "$VH_CT_CANARY" "$VH_HONEY_INSTALL_DIR/bin/pip" show opencanary 2>/dev/null | awk '/^Version:/ {print $2}'), $(ct_x "$VH_CT_CANARY" systemctl is-active opencanary.service 2>/dev/null || true)"
+  if incus info "$VH_CT_HONEY" >/dev/null 2>&1; then
+    say "honey: OpenCanary $(ct_x "$VH_CT_HONEY" "$VH_HONEY_INSTALL_DIR/bin/pip" show opencanary 2>/dev/null | awk '/^Version:/ {print $2}'), $(ct_x "$VH_CT_HONEY" systemctl is-active opencanary.service 2>/dev/null || true)"
   fi
-  if incus info www >/dev/null 2>&1; then
-    say "www: caddy $(ct_x www caddy version 2>/dev/null | awk '{print $1}'), $(ct_x www systemctl is-active caddy.service 2>/dev/null || true)"
+  if incus info "$VH_CT_WWW" >/dev/null 2>&1; then
+    say "www: caddy $(ct_x "$VH_CT_WWW" caddy version 2>/dev/null | awk '{print $1}'), $(ct_x "$VH_CT_WWW" systemctl is-active caddy.service 2>/dev/null || true)"
   fi
-  if incus info znc >/dev/null 2>&1; then
-    say "znc: $(ct_x znc systemctl is-active znc.service 2>/dev/null || true)"
+  if incus info "$VH_CT_ZNC" >/dev/null 2>&1; then
+    say "znc: $(ct_x "$VH_CT_ZNC" systemctl is-active znc.service 2>/dev/null || true)"
   fi
-  if incus info ns >/dev/null 2>&1; then
+  if incus info "$VH_CT_NS" >/dev/null 2>&1; then
     say "ns: serial $(dig +short @"$VH_ROLES_NS_BACKNET_IP" "$VH_SITE_DOMAIN" SOA 2>/dev/null | awk '{print $3}')"
   fi
 }

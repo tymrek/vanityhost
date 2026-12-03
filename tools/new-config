@@ -1,0 +1,435 @@
+#!/usr/bin/env python3
+"""new-config: make a host's config from the operator's input, with everything that would
+fingerprint an install drawn at random, once.
+
+usage: tools/new-config -i INPUT -o OUTPUT [--avoid CONFIG]...
+
+  INPUT    a config in the config.example.toml format with the operator's facts filled in
+           (domain, uplink block/gateway/host_ip/interface, admin user and home_ip,
+           [admin].routed_networks, WireGuard peers and their keys, DNS secondaries, mail,
+           roles on/off, alerts, secrets paths). Values new-config draws are replaced.
+  OUTPUT   the host's config (0600). It must not exist: a config is randomised once, at
+           creation, and never again (install.sh never draws anything). Keep it with the
+           host's other private files; it's the one config install.sh -c reads.
+  --avoid  another generated config (e.g. the operator's other host): every drawn value
+           differs from that config's, where the choice allows.
+
+Drawn (see lib/profiles.toml for the pools):
+  - names: host.hostname and roles.<r>.name (the container names, also their hostnames) in
+    one naming scheme; none says what the machine does
+  - ranges: [backnet].cidr, [honeynet].cidr and the [wireguard].address net, random /24s in
+    10.0.0.0/8 that overlap nothing (uplink, each other, [admin].routed_networks); every
+    address inside them (bridge, containers incl. the canary, the host's tunnel address,
+    each peer's) random too
+  - [wireguard].listen_port; which public address carries www, ns, the honeypot and the
+    WireGuard endpoint
+  - the public honeypot: a profile (services, ports, banners/versions), node_id, the lure
+    DNS name, the honeycreds user names
+  - the internal canary: a profile (services, ports, banners), node_id, SMB share, workgroup,
+    NetBIOS name, server string, decoy file names
+  - the web front: the header set, the Server token, the compression order, the ping limit
+  - [defcon.expect_hosts] follows the new host name; [dns].host_name too (if it was set)
+A [generated] table records what was drawn from which profile. A config with that table is
+"neutral": render.py strips comments from the container files and refuses any giveaway word
+in them, and config.py check fails one that names a role where an attacker could read it.
+
+Prints what the operator has to set on their side (peer addresses, the endpoint and port,
+which address the secondaries must pull from); no secrets.
+Exit: 0 written · 1 refused (OUTPUT exists, a check FAILed, too few public addresses) · 2 usage.
+"""
+import argparse
+import datetime
+import ipaddress
+import os
+import re
+import secrets
+import subprocess
+import sys
+import tomllib
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "lib"))
+import config as C  # noqa: E402
+
+RNG = secrets.SystemRandom()
+PROFILES = os.path.join(ROOT, "lib", "profiles.toml")
+TEN = ipaddress.ip_network("10.0.0.0/8")
+# commonly used 10.x ranges (default LANs, VPNs, cloud and container defaults): never drawn
+COMMON = [ipaddress.ip_network(n) for n in ("10.0.0.0/16", "10.1.0.0/16", "10.8.0.0/16",
+                                            "10.10.0.0/16", "10.255.0.0/16", "10.96.0.0/12",
+                                            "10.244.0.0/16")]
+
+
+def die(msg, code=1):
+    print(f"new-config: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+# ---------------------------------------------------------------------------
+# text-level TOML editing (comments and layout of the input survive)
+# ---------------------------------------------------------------------------
+def fmt(v):
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, int):
+        return str(v)
+    if isinstance(v, str):
+        return '"' + v.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    if isinstance(v, list):
+        return "[" + ", ".join(fmt(x) for x in v) + "]"
+    raise TypeError(type(v))
+
+
+def fkey(k):
+    return k if re.fullmatch(r"[A-Za-z0-9_-]+", k) else fmt(k)
+
+
+HEADER = re.compile(r"^\s*(\[\[?)\s*([^\]]+?)\s*(\]\]?)\s*(#.*)?$")
+
+
+def headers(lines):
+    """[(index, name, is_array)] of every table header"""
+    out = []
+    for i, l in enumerate(lines):
+        m = HEADER.match(l)
+        if m and not l.lstrip().startswith("#"):
+            out.append((i, m.group(2).replace('"', ""), m.group(1) == "[["))
+    return out
+
+
+def span(lines, name, array=False, nth=0):
+    """(start, end) of a table's lines: its header .. before the next header; None if absent"""
+    hs = headers(lines)
+    hits = [k for k, (i, n, a) in enumerate(hs) if n == name and a == array]
+    if len(hits) <= nth:
+        return None
+    k = hits[nth]
+    end = hs[k + 1][0] if k + 1 < len(hs) else len(lines)
+    return hs[k][0], end
+
+
+def value_end(lines, i):
+    """index after the last line of the key/value starting on line i (lists may span lines)"""
+    depth, j = 0, i
+    while j < len(lines):
+        s = re.sub(r"#.*$", "", re.sub(r'"(?:\\.|[^"\\])*"', '""', lines[j]))
+        depth += s.count("[") - s.count("]")
+        j += 1
+        if depth <= 0:
+            return j
+    return j
+
+
+def set_key(lines, table, key, value, array=False, nth=0):
+    sp = span(lines, table, array, nth)
+    if sp is None:
+        if array:
+            die(f"[[{table}]] #{nth} not in the input")
+        lines += ["", f"[{table}]"]
+        sp = (len(lines) - 1, len(lines))
+    start, end = sp
+    pat = re.compile(r"^\s*(" + re.escape(key) + "|" + re.escape(fmt(key)) + r")\s*=")
+    for i in range(start + 1, end):
+        if pat.match(lines[i]):
+            j = value_end(lines, i)
+            tail = ""
+            if j == i + 1:
+                m = re.search(r"\s+#.*$", re.sub(r'"(?:\\.|[^"\\])*"', lambda x: "x" * len(x.group(0)), lines[i]))
+                tail = lines[i][m.start():] if m else ""
+            lines[i:j] = [f"{fkey(key)} = {fmt(value)}{tail}"]
+            return
+    # absent: after the table's last key line
+    last = start
+    for i in range(start + 1, end):
+        if re.match(r"^\s*[A-Za-z0-9_\"-]+\s*=", lines[i]):
+            last = value_end(lines, i) - 1
+    lines.insert(last + 1, f"{fkey(key)} = {fmt(value)}")
+
+
+def replace_tables(lines, prefix, block):
+    """remove [prefix] and every [prefix.*] (keeping trailing comments), insert block there"""
+    pos = None
+    while True:
+        hs = headers(lines)
+        hit = next(((k, i) for k, (i, n, a) in enumerate(hs)
+                    if not a and (n == prefix or n.startswith(prefix + "."))), None)
+        if hit is None:
+            break
+        k, i = hit
+        end = hs[k + 1][0] if k + 1 < len(hs) else len(lines)
+        while end > i + 1 and (not lines[end - 1].strip() or lines[end - 1].lstrip().startswith("#")):
+            end -= 1
+        del lines[i:end]
+        pos = i if pos is None else min(pos, i)
+    new = block.rstrip("\n").split("\n") + [""]
+    if pos is None:
+        lines += [""] + new
+    else:
+        lines[pos:pos] = new
+
+
+def table_block(name, d):
+    out = [f"[{name}]"]
+    out += [f"{fkey(k)} = {fmt(v)}" for k, v in d.items()]
+    return "\n".join(out)
+
+
+# ---------------------------------------------------------------------------
+# drawing
+# ---------------------------------------------------------------------------
+def pick(xs):
+    return RNG.choice(xs) if isinstance(xs, list) else xs
+
+
+def pick_avoiding(choices, avoid, tries=200):
+    """a choice not in avoid, if the pool allows; else any"""
+    pool = [c for c in choices if c not in avoid]
+    return RNG.choice(pool or choices)
+
+
+def draw_names(prof, n, avoid_names):
+    scheme = RNG.choice(prof["schemes"])
+    prefix = RNG.choice(prof["prefixes"])
+    words = [w for w in prof["words"] if w not in avoid_names]
+    RNG.shuffle(words)
+    names, used = [], set(avoid_names)
+    for w in words:
+        nn = RNG.randint(1, 49)
+        name = {"word": w, "word-nn": f"{w}-{nn:02d}", "wordnn": f"{w}{nn:02d}",
+                "prefix-word": f"{prefix}-{w}"}[scheme]
+        if name not in used and not any(x.startswith(w) or w in x for x in used):
+            names.append(name)
+            used.add(name)
+        if len(names) == n:
+            return scheme, names
+    die("not enough distinct names in lib/profiles.toml")
+
+
+def draw_net(taken):
+    for _ in range(10000):
+        n = ipaddress.ip_network(f"10.{RNG.randint(2, 254)}.{RNG.randint(0, 255)}.0/24")
+        if not any(n.overlaps(t) for t in taken + COMMON):
+            return n
+    die("no free /24 in 10.0.0.0/8 (check [admin].routed_networks)")
+
+
+def draw_hosts(net, k):
+    return [str(a) for a in RNG.sample([h for h in net.hosts() if 2 <= int(h) % 256 <= 253], k)]
+
+
+def draw_services(profile, avoid_services):
+    svc = {}
+    for name, s in profile["services"].items():
+        d = {"enabled": True} if "enabled" not in s else {}
+        for k, v in s.items():
+            prev = [a.get(name, {}).get(k) for a in avoid_services]
+            d[k] = pick_avoiding(v, prev) if isinstance(v, list) else v
+        svc[name] = d
+    return svc
+
+
+def main():
+    ap = argparse.ArgumentParser(add_help=False)
+    ap.add_argument("-i", dest="input")
+    ap.add_argument("-o", dest="output")
+    ap.add_argument("--avoid", action="append", default=[])
+    ap.add_argument("-h", "--help", action="store_true")
+    a = ap.parse_args()
+    if a.help:
+        print(__doc__.strip())
+        return 0
+    if not a.input or not a.output:
+        die(__doc__.strip().split("\n\n")[1], 2)
+    if os.path.exists(a.output):
+        die(f"{a.output} exists: a config is randomised once, at creation, never again. "
+            "To start over, move it away first (and know the host's names, ranges and ports change).")
+    text = open(a.input, encoding="utf-8").read()
+    cfg = tomllib.loads(text)
+    prof = tomllib.load(open(PROFILES, "rb"))
+    avoid = [tomllib.load(open(p, "rb")) for p in a.avoid]
+    g = lambda k, d=None, c=cfg: C.opt(c, k, d)  # noqa: E731
+    roles = C.enabled_roles(cfg)
+    lines = text.rstrip("\n").split("\n")
+    drawn = {}   # dotted -> value, verified after writing
+
+    def put(dotted, value):
+        table, key = dotted.rsplit(".", 1)
+        set_key(lines, table, key, value)
+        drawn[dotted] = value
+
+    # ---- names
+    avoid_names = set()
+    for c in avoid:
+        avoid_names |= {C.opt(c, "host.hostname")} | {C.ct_name(c, r) for r in C.ROLES}
+    scheme, names = draw_names(prof["names"], 1 + len(C.ROLES), {x for x in avoid_names if x})
+    hostname = names[0]
+    old_host = g("host.hostname")
+    put("host.hostname", hostname)
+    ct = dict(zip(C.ROLES, names[1:]))
+    for r in C.ROLES:
+        if g(f"roles.{r}") is not None:
+            put(f"roles.{r}.name", ct[r])
+
+    # ---- ranges and addresses
+    routed = []
+    for n in g("admin.routed_networks", []):
+        try:
+            routed.append(ipaddress.ip_network(n, strict=False))
+        except ValueError:
+            die(f"[admin].routed_networks: {n!r} is not a network")
+    taken = list(routed) + [ipaddress.ip_network(g("uplink.block"), strict=False)]
+    for c in avoid:
+        for k in ("backnet.cidr", "honeynet.cidr"):
+            if C.opt(c, k):
+                taken.append(ipaddress.ip_network(C.opt(c, k)))
+        if C.opt(c, "wireguard.address"):
+            taken.append(ipaddress.ip_interface(C.opt(c, "wireguard.address")).network)
+    back = draw_net(taken); taken.append(back)
+    honeyn = draw_net(taken); taken.append(honeyn)
+    wgn = draw_net(taken); taken.append(wgn)
+    put("backnet.cidr", str(back))
+    put("honeynet.cidr", str(honeyn))
+    bl = [r for r in C.ROLES if r != "honey" and g(f"roles.{r}") is not None]
+    addrs = draw_hosts(back, 1 + len(bl))
+    put("backnet.host_ip", addrs[0])
+    for r, ip in zip(bl, addrs[1:]):
+        put(f"roles.{r}.backnet_ip", ip)
+    ha = draw_hosts(honeyn, 2)
+    put("honeynet.host_ip", ha[0])
+    if g("roles.honey") is not None:
+        put("roles.honey.honeynet_ip", ha[1])
+    peers = g("wireguard.peers", [])
+    wa = draw_hosts(wgn, 1 + len(peers))
+    put("wireguard.address", f"{wa[0]}/24")
+    for k, ip in enumerate(wa[1:]):
+        set_key(lines, "wireguard.peers", "address", f"{ip}/32", array=True, nth=k)
+        drawn[f"wireguard.peers.{k}.address"] = f"{ip}/32"
+    avoid_ports = {C.opt(c, "wireguard.listen_port") for c in avoid} | {51820}
+    port = RNG.choice([p for p in range(20000, 60000) if p not in avoid_ports])
+    put("wireguard.listen_port", port)
+
+    # ---- public addresses: which one carries what
+    block = ipaddress.ip_network(g("uplink.block"), strict=False)
+    usable = [str(h) for h in block.hosts() if str(h) not in (g("uplink.gateway"), g("uplink.host_ip"))]
+    pub_roles = [r for r in C.PUBLIC_ROLES if r in roles] + ["wireguard"]
+    if len(usable) < len(pub_roles):
+        die(f"{block} has {len(usable)} free addresses; {', '.join(pub_roles)} need {len(pub_roles)}")
+    key = {r: f"roles.{r}.public_ip" for r in C.PUBLIC_ROLES} | {"wireguard": "wireguard.endpoint_ip"}
+    for _ in range(500):
+        assign = dict(zip(pub_roles, RNG.sample(usable, len(pub_roles))))
+        clash = any(C.opt(c, key[r]) == assign[r] for c in avoid for r in pub_roles if len(usable) > 1)
+        if not clash:
+            break
+    for r, ip in assign.items():
+        put(key[r], ip)
+
+    # ---- the public honeypot
+    gen = {"by": "tools/new-config", "date": datetime.date.today().isoformat(), "naming": scheme}
+    if g("honey") is not None:
+        hp_name = pick_avoiding(list(prof["honey"]), [C.opt(c, "generated.honey_profile") for c in avoid])
+        hp = prof["honey"][hp_name]
+        gen["honey_profile"] = hp_name
+        svc = draw_services(hp, [C.opt(c, "honey.services", {}) for c in avoid])
+        replace_tables(lines, "honey.services", "\n\n".join(table_block(f"honey.services.{n}", d) for n, d in svc.items()))
+        drawn["honey.services"] = svc
+        put("honey.node_id", f"{RNG.choice(prof['names']['words'])}{RNG.randint(1, 9):02d}")
+        put("honey.cred_usernames", pick_avoiding(hp["cred_usernames"], [C.opt(c, "honey.cred_usernames") for c in avoid]))
+        if g("roles.honey") is not None and g("roles.honey.dns_name", ""):
+            put("roles.honey.dns_name", pick_avoiding(hp["dns_names"], [C.opt(c, "roles.honey.dns_name") for c in avoid]))
+
+    # ---- the internal canary
+    cp_name = pick_avoiding(list(prof["canary"]), [C.opt(c, "generated.canary_profile") for c in avoid])
+    cp = prof["canary"][cp_name]
+    gen["canary_profile"] = cp_name
+    svc = draw_services(cp, [C.opt(c, "canary.services", {}) for c in avoid])
+    for d in svc.values():
+        d.pop("enabled", None)   # the canary's listed services are its enabled ones
+    replace_tables(lines, "canary.services", "\n\n".join(table_block(f"canary.services.{n}", d) for n, d in svc.items()))
+    drawn["canary.services"] = svc
+    put("canary.node_id", f"{RNG.choice(prof['names']['words'])}{RNG.randint(1, 9):02d}")
+    put("canary.smb_share", pick_avoiding(cp["shares"], [C.opt(c, "canary.smb_share") for c in avoid]))
+    put("canary.smb_workgroup", pick(cp["workgroups"]))
+    put("canary.smb_netbios_name", re.sub(r"[^A-Z0-9-]", "", ct["canary"].upper())[:15])
+    put("canary.smb_server_string", pick(cp["server_strings"]))
+    put("canary.decoy_files", pick_avoiding(cp["decoy_sets"], [C.opt(c, "canary.decoy_files") for c in avoid]))
+
+    # ---- the web front
+    web = prof["web"]
+    for _ in range(500):
+        hdr = {}
+        for h in ("Strict-Transport-Security", "X-Content-Type-Options", "Referrer-Policy",
+                  "X-Frame-Options", "Permissions-Policy"):
+            v = RNG.choice(web[h])
+            if v:
+                hdr[h] = v
+        if all(C.opt(c, "site.headers") != hdr for c in avoid):
+            break
+    replace_tables(lines, "site.headers", table_block("site.headers", hdr))
+    drawn["site.headers"] = hdr
+    put("site.strip_server_header", pick_avoiding(web["strip_server_header"], [C.opt(c, "site.strip_server_header") for c in avoid]))
+    put("site.encode", pick(web["encode"]))
+    if g("roles.www") is not None:
+        put("roles.www.ping_limit_per_sec", pick_avoiding(web["ping_limit_per_sec"], [C.opt(c, "roles.www.ping_limit_per_sec") for c in avoid]))
+
+    # ---- what follows the names
+    if g("dns.host_name", ""):
+        put("dns.host_name", hostname)
+    exp = dict(g("defcon.expect_hosts", {}) or {})
+    hmin = exp.pop(old_host, 15)
+    newexp = {hostname: hmin} | {r: exp.get(r, 15) for r in roles if r != "logmon"}
+    replace_tables(lines, "defcon.expect_hosts", table_block("defcon.expect_hosts", newexp))
+    drawn["defcon.expect_hosts"] = newexp
+
+    # ---- record, write, verify
+    lines += ["", "# Drawn once by tools/new-config; never re-randomised (install.sh draws nothing).",
+              "# Its presence makes the config neutral (docs/config-reference.md#generated).",
+              table_block("generated", gen), ""]
+    out = "\n".join(lines)
+    try:
+        new = tomllib.loads(out)
+    except tomllib.TOMLDecodeError as e:
+        m = re.search(r"line (\d+)", str(e))
+        ln = int(m.group(1)) if m else 0
+        ctx = "\n".join(f"  {i + 1}: {l}" for i, l in enumerate(out.split("\n")) if abs(i + 1 - ln) <= 2)
+        die(f"internal: the edited config doesn't parse ({e}):\n{ctx}")
+    for dotted, v in drawn.items():
+        parts = dotted.split(".")
+        if parts[:2] == ["wireguard", "peers"]:
+            got = new["wireguard"]["peers"][int(parts[2])]["address"]
+        else:
+            got = C.opt(new, dotted)
+        if got != v:
+            die(f"internal: {dotted} came out as {got!r}, not {v!r}")
+    fd = os.open(a.output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(out)
+    fails = [r for r in C.check(new) if r[0] == "FAIL"]
+    if fails:
+        os.unlink(a.output)
+        for r in fails:
+            print("\t".join(r), file=sys.stderr)
+        die("the generated config FAILs config.py check (above); nothing written")
+    r = subprocess.run([sys.executable, "-I", "-B", os.path.join(ROOT, "lib", "render.py"), a.output,
+                        os.path.join(os.path.dirname(os.path.abspath(a.output)), f".new-config-render-{os.getpid()}")],
+                       capture_output=True, text=True)
+    subprocess.run(["rm", "-rf", os.path.join(os.path.dirname(os.path.abspath(a.output)), f".new-config-render-{os.getpid()}")])
+    if r.returncode != 0:
+        os.unlink(a.output)
+        die(f"the generated config doesn't render: {r.stderr.strip()}; nothing written")
+
+    print(f"new-config: wrote {a.output} (0600). Drawn once; keep it, never regenerate it for this host.")
+    print(f"  host {hostname}; containers " + ", ".join(f"{r}={ct[r]}" for r in roles))
+    print(f"  backnet {back}, honeynet {honeyn}, tunnel {wgn} (host {wa[0]})")
+    print(f"  public: " + ", ".join(f"{r} {ip}" for r, ip in assign.items()))
+    print(f"  honeypot profile {gen.get('honey_profile', '-')}, canary profile {cp_name}")
+    print("On your side:")
+    for k, p in enumerate(peers):
+        print(f"  WireGuard peer {p.get('name')}: Address = {wa[k + 1]}/32, Endpoint = {assign['wireguard']}:{port}, "
+              f"AllowedIPs = {wgn}, {back}")
+    if "ns" in roles:
+        print(f"  DNS secondaries: the hidden primary is now {assign['ns']} (their transfer source)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

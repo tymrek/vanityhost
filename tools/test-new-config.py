@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+"""test-new-config: tools/new-config without the lab (offline, no private values).
+
+usage: python3 -I tools/test-new-config.py [PAIRS]      (default 20 pairs)
+       python3 -I tools/test-new-config.py --compare A B   (lists each drawn item: diff/SAME)
+
+The input is config.example.toml with valid-looking peer keys and [admin].routed_networks set.
+For each pair: A = new-config(input), B = new-config(input, --avoid A). Checks:
+  - A and B differ in every drawn item: host and container names; backnet, honeynet and
+    tunnel ranges; every container address (the canary's too), the host's tunnel address and
+    each peer's; the WireGuard port; which public address carries www, ns, the honeypot and
+    the endpoint; the honeypot's services and ports, banners/versions, node_id, lure name,
+    honeycreds user names; the canary's node_id, share, NetBIOS name, decoy files, banners;
+    the web header set and the Server token
+  - both: no FAIL in config.py check, config.neutral PASS; they render; no rendered container
+    file (logmon aside) has a comment line or a giveaway word; ranges clear of routed_networks
+  - new-config refuses an existing OUTPUT (never re-randomises)
+  - config.py check FAILs a generated config with a giveaway name, a shipped default, or a
+    range overlapping routed_networks; lib/profiles.toml has no giveaway word
+Exit: 0 all passed · 1 a check failed.
+"""
+import ipaddress
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import tomllib
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "lib"))
+import config as C  # noqa: E402
+
+FAILED = []
+GIVE = re.compile(r"honey|canary|logmon|vanityhost", re.I)
+KEY = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+
+
+def ok(m):
+    print(f"PASS  {m}")
+
+
+def bad(m):
+    print(f"FAIL  {m}")
+    FAILED.append(m)
+
+
+def run(*a):
+    return subprocess.run([sys.executable, "-I", "-B", *a], capture_output=True, text=True)
+
+
+def make_input(d):
+    s = open(os.path.join(ROOT, "config.example.toml")).read()
+    s = s.replace("REPLACE_WITH_PEER_PUBLIC_KEY=", KEY)
+    s, n = re.subn(r"^routed_networks = \[\]", 'routed_networks = ["10.0.0.0/9", "192.168.0.0/16"]', s, count=1, flags=re.M)
+    assert n == 1, "config.example.toml has no routed_networks = [] line"
+    p = os.path.join(d, "input.toml")
+    open(p, "w").write(s)
+    return p
+
+
+def drawn(c):
+    """every item that must differ between two installs: name -> value"""
+    roles = C.enabled_roles(c)
+    g = lambda k: C.opt(c, k)  # noqa: E731
+    d = {"host.hostname": g("host.hostname")}
+    d |= {f"name.{r}": C.ct_name(c, r) for r in roles}
+    d |= {"backnet": g("backnet.cidr"), "honeynet": g("honeynet.cidr"),
+          "tunnel": str(ipaddress.ip_interface(g("wireguard.address")).network),
+          "host tunnel address": g("wireguard.address"), "backnet.host_ip": g("backnet.host_ip"),
+          "wireguard.listen_port": g("wireguard.listen_port")}
+    d |= {f"backnet_ip.{r}": g(f"roles.{r}.backnet_ip") for r in roles if r != "honey"}
+    d |= {f"peer.{p['name']}": p["address"] for p in g("wireguard.peers")}
+    d |= {f"public_ip.{r}": g(f"roles.{r}.public_ip") for r in C.PUBLIC_ROLES if r in roles}
+    d["endpoint_ip"] = g("wireguard.endpoint_ip")
+    hs = g("honey.services")
+    d |= {"honey services+ports": sorted((n, s["port"]) for n, s in hs.items() if s.get("enabled")),
+          "honey banners": sorted(str(s.get("banner", s.get("version", ""))) for s in hs.values()),
+          "honey.node_id": g("honey.node_id"), "honey lure": g("roles.honey.dns_name"),
+          "honeycreds users": g("honey.cred_usernames"),
+          "canary.node_id": g("canary.node_id"), "canary.smb_share": g("canary.smb_share"),
+          "canary.netbios": g("canary.smb_netbios_name"), "canary.decoy_files": g("canary.decoy_files"),
+          "canary banners": sorted(str(s.get("banner", s.get("version", ""))) for s in g("canary.services").values()),
+          "web headers": g("site.headers"), "Server token": g("site.strip_server_header")}
+    return d
+
+
+def render_clean(cfg, d, tag):
+    out = os.path.join(d, f"render-{tag}")
+    r = run(os.path.join(ROOT, "lib", "render.py"), cfg, out)
+    if r.returncode:
+        bad(f"{tag}: render failed: {r.stderr.strip()}")
+        return
+    problems = []
+    for line in open(os.path.join(out, "MANIFEST.tsv")):
+        target, path, _mode, _src = line.rstrip("\n").split("\t")
+        if target in ("host", "logmon"):
+            continue
+        text = open(os.path.join(out, target, path.lstrip("/"))).read()
+        for i, l in enumerate(text.split("\n")):
+            if re.match(r"^\s*(#(?!!)|;|//)", l):
+                problems.append(f"{target}:{path}:{i + 1} comment")
+        rest = re.sub(r"opencanaryd?|honeycreds", "", text + path, flags=re.I) if target in ("honey", "canary") else text + path
+        if GIVE.search(rest):
+            problems.append(f"{target}:{path} says {GIVE.search(rest).group(0)}")
+    if problems:
+        bad(f"{tag}: container files not neutral: {'; '.join(problems[:4])}")
+    return not problems
+
+
+def compare(pa, pb):
+    """--compare A B: every drawn item differs (the lab test's offline part)"""
+    da, db = (drawn(tomllib.load(open(p, "rb"))) for p in (pa, pb))
+    same = [i for i in da if da[i] == db.get(i)]
+    for i in da:
+        print(f"{'SAME' if i in same else 'diff'}  {i}")
+    return 1 if same else 0
+
+
+def main():
+    if len(sys.argv) == 4 and sys.argv[1] == "--compare":
+        return compare(sys.argv[2], sys.argv[3])
+    pairs = int(sys.argv[1]) if len(sys.argv) > 1 else 20
+    def values(x):
+        if isinstance(x, dict):
+            for v in x.values():
+                yield from values(v)
+        elif isinstance(x, list):
+            for v in x:
+                yield from values(v)
+        else:
+            yield str(x)
+    prof = tomllib.load(open(os.path.join(ROOT, "lib", "profiles.toml"), "rb"))
+    m = [v for v in values(prof) if GIVE.search(v)]
+    ok("lib/profiles.toml: no value has a giveaway word") if not m else bad(f"lib/profiles.toml values say {m[:3]}")
+    routed = [ipaddress.ip_network(n) for n in ("10.0.0.0/9", "192.168.0.0/16")]
+    same_any = {}
+    with tempfile.TemporaryDirectory() as d:
+        inp = make_input(d)
+        all_ok = True
+        for k in range(pairs):
+            a, b = os.path.join(d, f"a{k}.toml"), os.path.join(d, f"b{k}.toml")
+            for args, out in (([], a), (["--avoid", a], b)):
+                r = run(os.path.join(ROOT, "tools", "new-config"), "-i", inp, "-o", out, *args)
+                if r.returncode:
+                    bad(f"pair {k}: new-config failed: {(r.stderr or r.stdout).strip()[-300:]}")
+                    return 1
+            ca, cb = (tomllib.load(open(p, "rb")) for p in (a, b))
+            for tag, c in (("A", ca), ("B", cb)):
+                rows = C.check(c)
+                fails = [r for r in rows if r[0] == "FAIL"]
+                if fails or not any(r[0] == "PASS" and r[1] == "config.neutral" for r in rows):
+                    bad(f"pair {k} {tag}: check: {fails or 'no config.neutral PASS'}")
+                    all_ok = False
+                for key in ("backnet.cidr", "honeynet.cidr"):
+                    n = ipaddress.ip_network(C.opt(c, key))
+                    if any(n.overlaps(x) for x in routed):
+                        bad(f"pair {k} {tag}: {key} {n} overlaps routed_networks")
+                        all_ok = False
+            da, db = drawn(ca), drawn(cb)
+            for item in da:
+                if da[item] == db.get(item):
+                    same_any.setdefault(item, 0)
+                    same_any[item] += 1
+            if k < 2:
+                all_ok &= bool(render_clean(a, d, f"A{k}")) & bool(render_clean(b, d, f"B{k}"))
+        if all_ok:
+            ok(f"{pairs} pairs: every config passes config.py check (config.neutral PASS), clear of routed_networks; "
+               "renders are comment-free and say nothing")
+        if same_any:
+            bad("A and B shared a drawn value: " + ", ".join(f"{i} ({n}/{pairs})" for i, n in same_any.items()))
+        else:
+            ok(f"{pairs} pairs: A and B differ in all {len(drawn(ca))} drawn items")
+        r = run(os.path.join(ROOT, "tools", "new-config"), "-i", inp, "-o", a)
+        (ok if r.returncode == 1 and "randomised once" in r.stderr else bad)("new-config refuses to overwrite a generated config")
+
+        # check FAILs on a generated config that gives itself away
+        def with_(path, value):
+            c = tomllib.load(open(a, "rb"))
+            *t, k = path.split(".")
+            d = c
+            for x in t:
+                d = d[x]
+            d[k] = value(d.get(k), c) if callable(value) else value
+            return c
+        for what, c, want in (
+            ("a container named after its role", with_("roles.honey.name", "honey"), "config.neutral"),
+            ("a giveaway word in a decoy name", with_("canary.smb_share", "canary-share"), "config.neutral"),
+            ("a shipped default", with_("wireguard.listen_port", 51820), "config.neutral"),
+            ("a range overlapping routed_networks",
+             with_("admin.routed_networks", lambda v, c: (v or []) + [c["backnet"]["cidr"]]), "config.routed"),
+        ):
+            fails = [r[1] for r in C.check(c) if r[0] == "FAIL"]
+            (ok if want in fails else bad)(f"config.py check FAILs {what} ({want})" + ("" if want in fails else f": got {fails}"))
+    if FAILED:
+        print(f"FAILED: {len(FAILED)}")
+        return 1
+    print("all checks passed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

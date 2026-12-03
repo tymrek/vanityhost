@@ -35,7 +35,7 @@ PHASE=06-logmon
 . "$PHASES_DIR/ct.sh"
 phase_init "$@"
 
-C=logmon
+C=$VH_CT_LOGMON
 IP=$VH_ROLES_LOGMON_BACKNET_IP
 PORT=$VH_LOGGING_PORT
 RDIR=$VH_LOGGING_REMOTE_DIR
@@ -52,7 +52,7 @@ preconditions() {
 do_apply() {
   preconditions
   ct_ensure "$C" "$VH_BACKNET_BRIDGE" "$IP"
-  ct_baseline "$C"
+  ct_baseline "$C" logmon
   ct_pkg "$C" rsyslog logrotate || true
 
   local recv=0 table=0 journal=0 timer=0

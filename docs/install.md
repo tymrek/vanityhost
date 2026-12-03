@@ -7,10 +7,22 @@ On a fresh Debian 13 server, as the admin user (`[host].admin_user`, with your S
 
     sudo ./install.sh -c config.toml
 
+**Make the config first**, on your workstation or the host: copy `config.example.toml`,
+fill in your facts (domain, uplink, admin user and `home_ip`, `[admin].routed_networks`,
+WireGuard peers and their public keys, DNS secondaries, roles, alerts, secrets paths), then
+
+    tools/new-config -i my-input.toml -o config.toml
+
+It draws, once, the names, ranges, addresses, ports, decoys and web fingerprint, so this
+install looks like no other ([config-reference.md](config-reference.md#generated-configs-toolsnew-config)),
+and prints what you set on your side: each WireGuard peer's address, the endpoint and port,
+the hidden primary's address for your DNS secondaries. Keep `config.toml`; never regenerate
+it for the same host (new-config refuses to overwrite it).
+
 **Before the first run, put in place** (the installer never invents these):
 
-- the host config (`config.toml`; every key in [config-reference.md](config-reference.md)
-  and `config.example.toml`);
+- the host config (`config.toml` from new-config; every key in
+  [config-reference.md](config-reference.md) and `config.example.toml`);
 - `[secrets].znc_config_file` if the znc role is on, `[secrets].honey_creds_file` if you want
   your own honeycreds (otherwise one is generated), `[viewers].authorized_keys_file` with your
   clusterwatch key;

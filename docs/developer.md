@@ -145,12 +145,15 @@ config files, a validator, a reload, and a public forward:
    reach it (a `ct status dnat … accept` for a public forward, an `fwd_wg` line for
    WireGuard), and nothing else — containers can't reach each other unless
    `bridge isolate` allows it.
-5. **The phase.** In `phases/07-roles.sh` a `role_<name>` function, as `role_ns`:
+5. **The phase.** In `phases/07-roles.sh` a `role_<name>` function, as `role_ns`. The
+   container is `$VH_CT_<NAME>` (`[roles.<name>].name`, drawn by new-config), never the
+   literal role; the render target is the role:
    ```bash
-   ct_ensure ns "$VH_BACKNET_BRIDGE" "$VH_ROLES_NS_BACKNET_IP"   # create/start, static address
-   ct_pkg ns bind9 bind9-utils || true
-   common_ct ns                                                  # forwarding, heartbeat, caps, baseline
-   ct_install_file ns ns /etc/bind/named.conf.options && conf=1
+   local c=$VH_CT_NS
+   ct_ensure "$c" "$VH_BACKNET_BRIDGE" "$VH_ROLES_NS_BACKNET_IP"   # create/start, static address
+   ct_pkg "$c" bind9 bind9-utils || true
+   common_ct "$c" ns                                               # forwarding, heartbeat, caps, baseline
+   ct_install_file "$c" ns /etc/bind/named.conf.options && conf=1
    … validator (named-checkconf / named-checkzone), ct_restore on failure …
    … reload only what changed (rndc reconfig / rndc reload) …
    … a functional check (dig the SOA, expect the rendered serial) …
@@ -162,5 +165,35 @@ config files, a validator, a reload, and a public forward:
    `@@{admin_user}` for real names) — or, better, match production.
 7. **Tests.** Extend `lab/test-07-roles.sh` (behaviour from crash through the route guard;
    idempotency; reboot) and `tools/test-render-variants.py` if it can be switched off.
-8. **Docs** in the same commit: install.md (07 section), config-reference.md (its keys),
+8. **Neutral.** Nothing the role installs in its container may say honey, canary, logmon or
+   vanityhost (comments are stripped in a generated config; any other occurrence makes
+   render.py refuse). Host-side scripts reach it as `@@{ct_<name>}`, tests as `ct <name>`
+   (tests/lib.sh maps role -> container). If it has values that would make installs look
+   alike (banners, names, ports), draw them in `tools/new-config` from `lib/profiles.toml`,
+   add them to `drawn()` in `tools/test-new-config.py`, and to `visible()` in lib/config.py.
+9. **Docs** in the same commit: install.md (07 section), config-reference.md (its keys),
    cheatsheet.md, runbook.md for any new alert.
+
+## Per-install randomisation (neutral configs)
+
+`tools/new-config` turns the operator's input into the host's config, drawing once
+everything that would fingerprint an install (`docs/config-reference.md#generated-configs-toolsnew-config`).
+Three places enforce it:
+
+- **`lib/config.py`**: `neutral_rows()` (only for configs with `[generated]`): `visible()`
+  lists what an attacker can read (names, decoy identities, banners, headers); a giveaway
+  word or a `SHIPPED` default there is a FAIL. `config.routed` and `config.canary` apply to
+  every config.
+- **`lib/render.py`**: `neutralise()` strips comment lines from every container file except
+  logmon's and refuses a path or content with a giveaway word (`DECOY_SOFTWARE` exempts
+  OpenCanary's own names inside the two decoys). Hand-written configs render as before, so
+  the golden diff against production still holds.
+- **The tests**: `tools/test-new-config.py` (offline: 20 pairs differ in every drawn item,
+  checks and renders are clean, the FAIL cases), `tests/passive/70-fingerprint.sh` (in the
+  installed containers), `lab/test-new-config.sh` (two installs from one input; the outside
+  view from crash).
+
+Log source names on logmon stay the role names (srchost.json keys them to source addresses),
+so defcon's rules (`host == "canary"`) and the honeypot quarantine don't change. A profile is
+added in `lib/profiles.toml`; keep it coherent (versions that ship together) and free of the
+giveaway words (the offline test checks every value).

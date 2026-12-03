@@ -1,5 +1,5 @@
 [Unit]
-Description=OpenCanary honeypot
+Description=@@{oc_description}
 After=network-online.target
 Wants=network-online.target
 

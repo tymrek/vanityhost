@@ -77,7 +77,7 @@ do_apply() {
 
 do_redteam() {
   local dry
-  dry=$(incus exec logmon -- systemctl show -p ExecStart --value defcon 2>/dev/null || true)
+  dry=$(incus exec "$VH_CT_LOGMON" -- systemctl show -p ExecStart --value defcon 2>/dev/null || true)
   if [[ $dry != *--dry-run* && ${VH_SELFTEST_PAGES_OK:-0} != 1 ]]; then
     fail "redteam raises real alerts (a canary hit is DEFCON 1) and defcon is not in --dry-run: set VH_SELFTEST_PAGES_OK=1 to run it anyway, and expect pages"
   fi

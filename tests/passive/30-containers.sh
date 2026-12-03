@@ -4,16 +4,16 @@
 # shellcheck source=tests/lib.sh
 . "$(dirname "$0")/../lib.sh"
 for c in $(containers); do
-  [[ $(incus list "$c" -f csv -c s 2>/dev/null) == RUNNING ]] && ok "$c running" || bad "$c not running"
+  [[ $(incus list "$(ctname "$c")" -f csv -c s 2>/dev/null) == RUNNING ]] && ok "$c running" || bad "$c not running"
 done
 [[ $(incus network get "$VH_BACKNET_BRIDGE" ipv6.address) == none ]] && ok "$VH_BACKNET_BRIDGE: no IPv6" || bad "$VH_BACKNET_BRIDGE has IPv6"
 want_nat=$([[ $VH_BACKNET_NAT == 1 ]] && echo true || echo false)
 [[ $(incus network get "$VH_BACKNET_BRIDGE" ipv4.nat) == "$want_nat" ]] && ok "$VH_BACKNET_BRIDGE: NAT $want_nat" || bad "$VH_BACKNET_BRIDGE NAT"
 if on honey; then
   [[ $(incus network get "$VH_HONEYNET_BRIDGE" ipv4.nat) == false ]] && ok "$VH_HONEYNET_BRIDGE: NAT off (source addresses stay real)" || bad "$VH_HONEYNET_BRIDGE has NAT"
-  [[ $(incus config device get honey eth0 network) == "$VH_HONEYNET_BRIDGE" ]] && ok "honey on $VH_HONEYNET_BRIDGE" || bad "honey not on $VH_HONEYNET_BRIDGE"
+  [[ $(incus config device get "$VH_CT_HONEY" eth0 network) == "$VH_HONEYNET_BRIDGE" ]] && ok "honey on $VH_HONEYNET_BRIDGE" || bad "honey not on $VH_HONEYNET_BRIDGE"
 fi
-[[ $(incus config device get canary eth0 ipv4.address) == "$VH_ROLES_CANARY_BACKNET_IP" ]] && ok "canary at $VH_ROLES_CANARY_BACKNET_IP" || bad "canary address"
+[[ $(incus config device get "$VH_CT_CANARY" eth0 ipv4.address) == "$VH_ROLES_CANARY_BACKNET_IP" ]] && ok "canary at $VH_ROLES_CANARY_BACKNET_IP" || bad "canary address"
 for u in incus-user.socket incus-user.service; do
   [[ $(systemctl is-enabled "$u" 2>/dev/null) == masked ]] && ok "$u masked" || bad "$u not masked"
 done

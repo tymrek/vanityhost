@@ -16,7 +16,8 @@ check() { # MESSAGE CMD...: PASS if CMD succeeds
   if "$@" >/dev/null 2>&1; then ok "$m"; else bad "$m"; fi
 }
 on() { [[ " $VH_ROLES " == *" $1 "* ]]; }
-ct() { local c=$1; shift; incus exec "$c" -- "$@"; }
+ctname() { local v="VH_CT_${1^^}"; echo "${!v:-$1}"; }   # role -> its container name (roles.<r>.name)
+ct() { local c; c=$(ctname "$1"); shift; incus exec "$c" -- "$@"; }   # ct ROLE CMD...
 containers() { echo "$VH_ROLES"; }                      # every enabled role is a container
 senders() { local r; for r in $VH_ROLES; do [[ $r == logmon ]] || echo "$r"; done; }   # forward to logmon
 done_() { exit "$FAILED"; }

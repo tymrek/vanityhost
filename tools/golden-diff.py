@@ -162,7 +162,7 @@ RENDER_ONLY = {
         "/etc/rsyslog.d/50-forward.conf", "/etc/systemd/system/heartbeat.service",
         "/etc/systemd/system/heartbeat.timer", "/etc/systemd/journald.conf.d/size.conf",
         "/etc/logrotate.d/rsyslog", "/etc/systemd/system/logrotate.timer.d/hourly.conf")},
-    **{f"{c}/etc/systemd/resolved.conf.d/vanityhost.conf":
+    **{f"{c}/etc/systemd/resolved.conf.d/50-local.conf":
        "new in every container's baseline: LLMNR=no, MulticastDNS=no (FWD-DROP DPT=5355 noise)"
        for c in ("www", "ns", "logmon", "canary", "znc", "honey")},
 }

@@ -23,7 +23,7 @@ echo; echo "--- SSH ---"
 s=$(journalctl -u ssh --since "$M min ago" -o cat 2>/dev/null | grep -cE 'Failed|Invalid')
 echo "failed/invalid logins: $s   (should be 0)"
 echo; echo "--- Disk ---"
-echo "@@{hostname} /: $(df --output=pcent / | tail -n 1 | tr -d ' ') used    logmon archive: $(incus exec --mode=non-interactive logmon -- du -sh /var/log/remote 2>/dev/null | cut -f1)"
+echo "@@{hostname} /: $(df --output=pcent / | tail -n 1 | tr -d ' ') used    logmon archive: $(incus exec --mode=non-interactive @@{ct_logmon} -- du -sh /var/log/remote 2>/dev/null | cut -f1)"
 echo; echo "--- Bandwidth on $IF (@@{ac_sample}-second sample) ---"
 r1=$(cat /sys/class/net/$IF/statistics/rx_bytes); t1=$(cat /sys/class/net/$IF/statistics/tx_bytes)
 sleep @@{ac_sample}

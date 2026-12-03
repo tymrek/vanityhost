@@ -58,12 +58,14 @@ import ipaddress, sys, tomllib
 c = tomllib.load(open(sys.argv[1], "rb"))
 o = tomllib.load(open(sys.argv[3], "rb"))
 w = c["wireguard"]
-mine = [p["address"] for p in o.get("wireguard", {}).get("peers", []) if p.get("name") == sys.argv[2]]
+# crash's address: the config's own crash-lab peer (a generated config draws it), else the override
+mine = [p["address"] for p in w.get("peers", []) if p.get("name") == sys.argv[2]]
+mine = mine or [p["address"] for p in o.get("wireguard", {}).get("peers", []) if p.get("name") == sys.argv[2]]
 print(ipaddress.ip_interface(w["address"]).network, c["backnet"]["cidr"], w["endpoint_ip"],
       w["listen_port"], mine[0] if mine else "-", c["uplink"]["gateway"])
 PY
 )
-[[ $MY_ADDR != - ]] || die "no [[wireguard.peers]] \"$PEER_NAME\" in lab/lab.override.toml"
+[[ $MY_ADDR != - ]] || die "no [[wireguard.peers]] \"$PEER_NAME\" in $CFG or lab/lab.override.toml"
 ALLOWED="$WG_NET, $BACKNET"
 
 conf_text() { # $1 = the VM's public key
