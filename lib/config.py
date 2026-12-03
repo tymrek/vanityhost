@@ -377,6 +377,32 @@ def check(cfg):
     except ValueError as e:
         row("FAIL", "config.heartbeat", f"bad duration {e}")
 
+    # ---- backup (11-backup)
+    if opt(cfg, "backup.enabled", False):
+        bad = []
+        dflt = {"outbox_dir": "/var/backups/vanityhost", "recipients_file": "/etc/vanityhost/backup_recipients",
+                "pull_authorized_keys_file": "/etc/vanityhost/backup_authorized_keys"}
+        for k in ("outbox_dir", "recipients_file", "pull_authorized_keys_file"):
+            v = str(opt(cfg, f"backup.{k}", dflt[k]))
+            if not v.startswith("/"):
+                bad.append(f"backup.{k} must be an absolute path (is {v!r})")
+        pu = str(opt(cfg, "backup.pull_user", "vhbackup"))
+        if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,30}", pu):
+            bad.append(f"backup.pull_user {pu!r} is not a valid user name")
+        elif pu in (opt(cfg, "host.admin_user"), opt(cfg, "viewers.user"), "root"):
+            bad.append(f"backup.pull_user {pu!r} is another account: it must be its own")
+        sched = str(opt(cfg, "backup.schedule", "02:30"))
+        if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", sched):
+            bad.append(f"backup.schedule {sched!r}: HH:MM")
+        oh = opt(cfg, "backup.overdue_hours", 36)
+        if not isinstance(oh, (int, float)) or isinstance(oh, bool) or oh <= 0:
+            bad.append(f"backup.overdue_hours {oh!r}: a positive number of hours")
+        if bad:
+            row("FAIL", "config.backup", "; ".join(bad))
+        else:
+            row("PASS", "config.backup", f"nightly at {sched}, pulled by "
+                f"{pu}, overdue after {oh} h")
+
     # ---- secrets paths
     sec = opt(cfg, "secrets", {})
     rel = [f"{k} = {v}" for k, v in sec.items() if not str(v).startswith("/")]

@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+# vh-backup-export: the nightly backup export (11-backup; docs/design/backup.md).
+#
+# Writes ONE current export to $OUTBOX/current, replacing the previous one atomically
+# (mv --exchange): the puller (vh-backup) fetches it read-only over WireGuard and keeps the
+# history. Settings: /etc/vanityhost/backup.env (written by 11-backup).
+#
+#   manifest.json     every file with size and sha256, versions, parts, export time
+#   config/           the host config and the non-secret files around it
+#   site/ site-meta.tsv   www's web_root, and each path's owner, group and mode
+#   dns/              ns's installed zone
+#   defcon/           logmon's hourly summaries, heartbeat, current level
+#   secrets-*.age     host and container secrets, `tar | age -R recipients`: no plaintext
+#                     secret is ever written here, and no key that decrypts it is on the host
+#
+# Logs to syslog local6 (forwarded to logmon) as vh-backup-export: "ok <bytes> bytes, ..."
+# or "FAILED <part>: <reason>" (defcon backup-export-failed, docs/runbook.md#backup-export-failed).
+# Exit: 0 exported · 1 failed (the previous export stays in place).
+set -euo pipefail
+umask 027
+ENV=/etc/vanityhost/backup.env
+# shellcheck source=/dev/null
+. "$ENV"
+: "${OUTBOX:?}" "${GROUP:?}" "${RECIPIENTS:?}" "${HOSTNAME_:?}"
+
+PART=setup
+LOGGED=0
+log() { logger -p local6.notice -t vh-backup-export -- "$*" || true; echo "vh-backup-export: $*"; }
+die() { LOGGED=1; log "FAILED $PART: $*"; exit 1; }
+NEW=$OUTBOX/.new.$$
+cleanup() {
+  local rc=$?
+  [[ $rc -eq 0 || $LOGGED -eq 1 ]] || log "FAILED $PART: exit $rc"
+  rm -rf -- "$NEW"
+}
+trap cleanup EXIT
+
+[[ -d $OUTBOX ]] || die "$OUTBOX missing (run 11-backup)"
+[[ -s $RECIPIENTS ]] || die "$RECIPIENTS missing or empty"
+command -v age >/dev/null || die "age not installed"
+mkdir -m 0750 -- "$NEW"
+
+ct_running() { [[ $(incus list "$1" -f csv -c s 2>/dev/null) == RUNNING ]]; }
+need_ct() { [[ -z $1 ]] || ct_running "$1" || die "container $1 is not running"; }
+# seal NAME: stdin (a tar stream) -> NEW/secrets-NAME.age, encrypted to every recipient
+seal() {
+  age -R "$RECIPIENTS" -o "$NEW/secrets-$1.age" || die "age failed"
+  [[ $(head -c 21 "$NEW/secrets-$1.age") == "age-encryption.org/v1" ]] || die "secrets-$1.age is not age output"
+}
+
+# ---- config: what install.sh needs again, nothing secret
+PART=config
+mkdir -m 0750 "$NEW/config"
+for f in $CONFIG_FILES; do
+  [[ -f $f ]] || continue
+  install -D -m 0640 -- "$f" "$NEW/config/files$f"
+done
+[[ -f $NEW/config/files$CONFIG_COPY ]] || die "the host config copy $CONFIG_COPY is missing (run 11-backup)"
+
+# ---- site: www's web_root, with owner/group/mode of every path (restore.sh puts them back)
+if [[ -n ${CT_WWW:-} ]]; then
+  PART=site
+  need_ct "$CT_WWW"
+  mkdir -m 0750 "$NEW/site"
+  incus exec "$CT_WWW" -- tar -C "$WEB_ROOT" --numeric-owner -cf - . |
+    tar -C "$NEW/site" --no-same-owner --no-same-permissions -xf - || die "copying $WEB_ROOT from $CT_WWW failed"
+  incus exec "$CT_WWW" -- find "$WEB_ROOT" -mindepth 1 -printf '%P\t%U\t%G\t%m\t%y\n' > "$NEW/site-meta.tsv" ||
+    die "listing $WEB_ROOT in $CT_WWW failed"
+  PART=secrets-www
+  incus exec "$CT_WWW" -- sh -c "test -d '$CADDY_DATA' || exit 0; tar -C / --numeric-owner -cf - '${CADDY_DATA#/}'" |
+    seal www
+fi
+
+# ---- dns: the zone as installed (restore.sh raises its serial)
+if [[ -n ${CT_NS:-} ]]; then
+  PART=dns
+  need_ct "$CT_NS"
+  mkdir -m 0750 "$NEW/dns"
+  incus exec "$CT_NS" -- cat "$ZONE_FILE" > "$NEW/dns/$(basename "$ZONE_FILE")" || die "reading $ZONE_FILE in $CT_NS failed"
+  [[ -s $NEW/dns/$(basename "$ZONE_FILE") ]] || die "$ZONE_FILE in $CT_NS is empty"
+fi
+
+# ---- defcon: summaries, heartbeat, level; the alert secrets sealed
+PART=defcon
+need_ct "$CT_LOGMON"
+mkdir -m 0750 "$NEW/defcon" "$NEW/defcon/out"
+incus exec "$CT_LOGMON" -- tar -C "$DEFCON_OUT" -cf - . | tar -C "$NEW/defcon/out" --no-same-owner --no-same-permissions -xf - ||
+  die "copying $DEFCON_OUT from $CT_LOGMON failed"
+incus exec "$CT_LOGMON" -- sh -c "cat '$DEFCON_STATE/level' 2>/dev/null || true" > "$NEW/defcon/level"
+PART=secrets-logmon
+incus exec "$CT_LOGMON" -- tar -C / --numeric-owner -cf - "${ALERTS_FILE#/}" | seal logmon
+
+# ---- znc: its live config and certificate (sealed)
+if [[ -n ${CT_ZNC:-} ]]; then
+  PART=secrets-znc
+  need_ct "$CT_ZNC"
+  incus exec "$CT_ZNC" -- sh -c "cd / && tar --numeric-owner -cf - \$(for f in '${ZNC_DATADIR#/}/configs/znc.conf' '${ZNC_DATADIR#/}/znc.pem'; do [ -e \"\$f\" ] && echo \"\$f\"; done)" |
+    seal znc
+fi
+
+# ---- the host's secrets (sealed): only those that exist
+PART=secrets-host
+have=()
+for f in $HOST_SECRETS; do [[ -f $f ]] && have+=("${f#/}"); done
+[[ ${#have[@]} -gt 0 ]] || die "none of the host's secrets exist: $HOST_SECRETS"
+tar -C / --numeric-owner -cf - "${have[@]}" | seal host
+
+# ---- manifest: every file, its size and sha256
+PART=manifest
+python3 -I - "$NEW" "$HOSTNAME_" "${VERSION:-?}" "${DEFCON_VERSION:-?}" "${DEFCON_SHA256:-?}" <<'PY' || die "writing manifest.json failed"
+import hashlib, json, os, sys, time
+root, host, version, dv, dsha = sys.argv[1:6]
+files = {}
+for d, dirs, names in os.walk(root):
+    dirs.sort()
+    for n in sorted(names):
+        p = os.path.join(d, n)
+        if os.path.islink(p):
+            files[os.path.relpath(p, root)] = {"link": os.readlink(p)}
+            continue
+        h = hashlib.sha256()
+        with open(p, "rb") as f:
+            for b in iter(lambda: f.read(1 << 20), b""):
+                h.update(b)
+        files[os.path.relpath(p, root)] = {"size": os.path.getsize(p), "sha256": h.hexdigest()}
+parts = sorted({k.split("/")[0].split(".")[0].removesuffix("-meta") for k in files})
+m = {"format": 1, "host": host, "exported": int(time.time()), "vanityhost": version,
+     "defcon": {"version": dv, "sha256": dsha}, "parts": parts,
+     "bytes": sum(v.get("size", 0) for v in files.values()), "files": files}
+with open(os.path.join(root, "manifest.json"), "w") as f:
+    json.dump(m, f, indent=1, sort_keys=True)
+print(m["bytes"], len(files), " ".join(parts))
+PY
+read -r BYTES NFILES PARTS < <(python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1])); print(m["bytes"], len(m["files"]), ",".join(m["parts"]))' "$NEW/manifest.json")
+MSHA=$(sha256sum "$NEW/manifest.json" | cut -c1-16)
+
+# ---- readable by the pull user's group only; then swap it in
+PART=publish
+chgrp -R "$GROUP" "$NEW"
+chmod -R u=rwX,g=rX,o= "$NEW"
+if [[ -d $OUTBOX/current ]]; then
+  mv --exchange -- "$NEW" "$OUTBOX/current" || die "mv --exchange failed"
+else
+  mv -- "$NEW" "$OUTBOX/current" || die "mv failed"
+fi
+log "ok $BYTES bytes, $NFILES files, parts $PARTS, manifest $MSHA"

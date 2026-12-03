@@ -299,10 +299,10 @@ message  = "alive"
 [defcon]
 out_dir   = "/var/spool/logmon/defcon"   # hourly summaries; also holds the heartbeat file
 state_dir = "/var/lib/defcon"
-# The binary (08-defcon): built from defcon's source (0.4.3: the doctrine, runbook anchors, "counted" repeats) and
+# The binary (08-defcon): built from defcon's source (0.4.4: the doctrine, runbook anchors, "counted" repeats, backup rules) and
 # placed on the host at binary_file; 08 refuses any other sha256. dry_run (the lab): alerts
 # go to defcon's journal, never to Discord/ntfy.
-binary_file   = "/usr/local/lib/vanityhost/defcon-0.4.3"
+binary_file   = "/usr/local/lib/vanityhost/defcon-0.4.4"
 binary_sha256 = ""
 dry_run       = false
 # Pull access for the operator's digest (08-defcon; components/digest): a user in logmon
@@ -513,6 +513,29 @@ stale_minutes  = 60                 # a secondary still behind this long after a
 timer_interval = "15min"            # OnUnitActiveSec
 timer_on_boot  = "5min"
 timer_accuracy = "1min"             # AccuracySec
+
+# ---------------------------------------------------------------------------
+# Off-box backup, host side (11-backup; docs/design/backup.md). The host only EXPORTS: every
+# night vh-backup-export writes one current export to outbox_dir (site, zone, defcon state,
+# config; the secrets as age ciphertext to the public recipients below) and a puller (the
+# operator's home box or workstation, `vh-backup`) pulls it read-only over WireGuard into a
+# restic repository. No key that decrypts or writes a backup is ever on the host.
+# ---------------------------------------------------------------------------
+[backup]
+enabled = false
+schedule = "02:30"                  # OnCalendar of vh-backup-export.timer (+ up to 15 min random)
+outbox_dir = "/var/backups/vanityhost"
+# age PUBLIC recipients (age1...), one per line: the operator's YubiKey and the paper
+# recovery key (install.md#backup). 11-backup refuses a file holding a secret key.
+recipients_file = "/etc/vanityhost/backup_recipients"
+pull_user = "vhbackup"              # forced `rrsync -ro outbox_dir`, WireGuard only
+pull_authorized_keys_file = "/etc/vanityhost/backup_authorized_keys"
+overdue_hours = 36                  # defcon backup-overdue: DEFCON 3 after this, DEFCON 2 after 2x
+# A YubiKey recipient (age1yubikey1...) needs age-plugin-yubikey on the host to ENCRYPT (not
+# the YubiKey itself). Place the release binary for the host's architecture here; 11 refuses
+# any other sha256 (install.md#backup lists the pinned ones).
+yubikey_plugin_file   = "/usr/local/lib/vanityhost/age-plugin-yubikey-0.6.0"
+yubikey_plugin_sha256 = ""
 
 # ---------------------------------------------------------------------------
 # preflight.sh thresholds (new: not from the snapshot). Omitted keys use these values.

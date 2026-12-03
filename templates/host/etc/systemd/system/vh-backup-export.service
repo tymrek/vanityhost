@@ -1,0 +1,13 @@
+# 11-backup: the nightly backup export (docs/design/backup.md). Writes one current export
+# to the outbox; the puller fetches it read-only over WireGuard. Logs to local6 (forwarded
+# to logmon): "ok ..." or "FAILED <part>: <reason>" (defcon backup-export-failed).
+[Unit]
+Description=vanityhost backup export
+After=incus.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/vh-backup-export
+Nice=10
+IOSchedulingClass=idle

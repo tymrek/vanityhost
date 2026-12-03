@@ -62,3 +62,14 @@ dmarc = "v=DMARC1; p=none; rua=mailto:dmarc@example.com"
 [defcon]
 dry_run = true
 pull_authorized_keys_file = "/etc/vanityhost/pull_authorized_keys"   # lab-secrets.sh places the key
+
+# 6. Off-box backup (11-backup) on, so install.sh exercises it. lab/lab-secrets.sh puts two
+#    lab-only age identities on crash (stand-ins for the YubiKey and the paper key; they
+#    decrypt in lab/test-backup.sh) plus a YubiKey-form recipient (no device: it only proves
+#    the plugin path encrypts) into the VM's recipients file, the pull key, and the plugin.
+[backup]
+enabled = true
+recipients_file = "/etc/vanityhost/backup_recipients"
+pull_authorized_keys_file = "/etc/vanityhost/backup_authorized_keys"
+yubikey_plugin_file = "/usr/local/lib/vanityhost/age-plugin-yubikey-0.6.0"
+yubikey_plugin_sha256 = "3a89cc6c071b15275cc81696bd27b2edf9fc2be687bf6f55292a4ea98f7164c6"

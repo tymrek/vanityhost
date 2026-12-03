@@ -188,7 +188,8 @@ def build(cfg, serial):
         sshd_x11=yn(r("host.sshd.x11_forwarding")),
         # the restricted viewer user (09-viewers) logs in too; its forced command is vh-view
         sshd_allow_users=" ".join([r("host.admin_user")] + (
-            [g("viewers.user")] if g("viewers.install", True) and g("viewers.user") else [])),
+            [g("viewers.user")] if g("viewers.install", True) and g("viewers.user") else []) + (
+            [g("backup.pull_user", "vhbackup")] if g("backup.enabled", False) else [])),
         sysctl_lines=[f"{k}={v}" for k, v in g("host.sysctl", {}).items()],
         uu_enabled="1" if g("host.unattended_upgrades", True) else "0",
     )
@@ -367,6 +368,12 @@ def build(cfg, serial):
                                          "d2_repeat_minutes", "d2_escalate_minutes",
                                          "d1_repeat_minutes", "ack_poll_seconds", "keep_days")},
         defcon_honey_out_ignore_ports=toml_list(d("honey_out_ignore_ports")),
+        # 11-backup: the pull user's completed sessions are the pulls (defcon >= 0.4.4)
+        defcon_backup=[
+            "# backup-overdue: no completed pull by this user for this long (defcon >= 0.4.4)",
+            f'backup_pull_user     = "{g("backup.pull_user", "vhbackup")}"',
+            f"backup_overdue_hours = {g('backup.overdue_hours', 36)}",
+        ] if g("backup.enabled", False) else "",
         defcon_attack_paths="attack_paths = " + toml_wrapped(d("attack_paths")),
         defcon_crawlers="crawlers = " + toml_wrapped(d("crawlers")),
         defcon_thresholds=[f"{k:<{thw}} = {v}" for k, v in th.items()],
@@ -569,6 +576,12 @@ def manifest(cfg, ctx, roles):
             add(h, "/etc/sudoers.d/viewers", "host/etc/sudoers.d/viewers", "0440")
         ctx["ac_web"] = fill(tpl("_parts/attackcheck-web.sh"), ctx, "attackcheck-web").rstrip("\n") if on("www") else ""
         ctx["ac_honey"] = fill(tpl("_parts/attackcheck-honey.sh"), ctx, "attackcheck-honey").rstrip("\n") if on("honey") else ""
+    if g("backup.enabled", False):
+        # 11-backup: the nightly export (docs/design/backup.md); its settings in backup.env
+        ctx.update(backup_schedule=g("backup.schedule", "02:30"))
+        add(h, "/usr/local/sbin/vh-backup-export", "host/usr/local/sbin/vh-backup-export", "0755")
+        add(h, "/etc/systemd/system/vh-backup-export.service", "host/etc/systemd/system/vh-backup-export.service")
+        add(h, "/etc/systemd/system/vh-backup-export.timer", "host/etc/systemd/system/vh-backup-export.timer")
     common(h)
 
     if on("www"):

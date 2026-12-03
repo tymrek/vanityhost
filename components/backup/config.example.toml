@@ -1,0 +1,49 @@
+# vh-backup: one file per cluster, ~/.config/vh-backup/<name>.toml (tools/install-backup.sh
+# creates it from this). docs/design/backup.md; the operator's guide: docs/install.md#backup.
+
+title = "cluster"                       # names the cluster in alerts and restic's --host
+remote = "vhbackup@10.20.0.1:./"        # 11-backup's pull user on the host, over WireGuard
+ssh_key = "~/.ssh/vhbackup_ed25519"
+known_hosts = ""                        # e.g. "~/.config/vh-backup/<name>.known_hosts" (recommended)
+
+repository = "~/vh-backup/<name>/repo"  # or sftp:, rest:, s3:, b2:
+# The repository password, never in this file. A desktop: password_command with the keyring
+# (secret-tool lookup vh-backup <name>). A headless box (the home puller): a file only you
+# can read (0600), or systemd-creds:
+#   password_command = "systemd-creds --user decrypt ~/.config/vh-backup/<name>.cred -"
+password_command = ""
+password_file = ""                      # e.g. "~/.config/vh-backup/<name>.pass" (0600)
+
+# The second copy: REQUIRED for P1 customers (require_copy = true), optional for your own.
+# An S3-compatible bucket with versioning and object lock (retention >= keep_monthly);
+# Backblaze B2 is the documented default, e.g.
+#   copy_to = "s3:https://s3.eu-central-003.backblazeb2.com/<bucket>/<name>"
+# with AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY (a B2 application key) in copy_env_file (0600).
+copy_to = ""
+copy_password_command = ""
+copy_password_file = ""
+copy_env_file = ""
+require_copy = false
+
+keep_daily = 14
+keep_weekly = 8
+keep_monthly = 12
+check_subset = "5%"                     # restic check --read-data-subset, every check_every_days
+check_every_days = 7
+stale_hours = 36                        # an export older than this: backup-failed
+
+max_pull_mb_hard = 20480                # never pull more
+max_pull_factor = 10                    # nor more than 10x the previous export
+max_pull_mb_min = 100                   # (always allowed: a small site may grow)
+anomaly_files_pct = 50                  # > this % of site files removed/replaced: backup-anomaly
+anomaly_size_pct = 50                   # site size down > this %: backup-anomaly
+
+webhook_file = ""                       # a file holding a Discord webhook URL (0600)
+ntfy_file = ""                          # a file holding an ntfy topic URL (0600)
+age_binary = "age"                      # restore --secrets only (Debian: apt install age)
+
+# The pinned restic, per architecture (sha256 of the binary): vh-backup refuses any other.
+restic_binary = "~/.local/lib/vh-backup/restic"
+[restic_sha256]                         # restic 0.19.1
+x86_64  = "20d4142678d0d95ec11a4759def1b73fd9190abc9ca19e4b62d067c0b387e639"
+aarch64 = "2fb45ac6f9071b6f20eb883953a188f9e7c7cb6bbe43c67a2e47ada4e85ee7f0"

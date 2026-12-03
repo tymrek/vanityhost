@@ -32,3 +32,25 @@ if [[ -n $PKEYS ]]; then
   "$HERE/vbox-lab.sh" run sh -c "install -D -m 0644 -o root -g root /home/$ADMIN/.vh-pull.pub '$PKEYS' && rm -f /home/$ADMIN/.vh-pull.pub"
   echo "lab-secrets: pull key $PKEY.pub -> VM:$PKEYS"
 fi
+# the backup (11-backup): two age identities on crash (stand-ins for the YubiKey and the
+# paper key) and a YubiKey-form recipient (lab/vbox/build/backup-yk-recipient.txt, no device:
+# it only exercises the plugin path) -> the VM's recipients file; the pull key; the plugin
+read -r BRCP BKEYS BPLUG < <(python3 -I -c '
+import tomllib; c = tomllib.load(open("lab/lab.toml", "rb")); b = c.get("backup", {})
+print(b.get("recipients_file", "-") if b.get("enabled") else "-", b.get("pull_authorized_keys_file", "-"), b.get("yubikey_plugin_file", "-"))')
+if [[ $BRCP != - ]]; then
+  AGEKEYGEN=$HERE/vbox/build/tools/age/age-keygen
+  [[ -x $AGEKEYGEN ]] || { echo "lab-secrets: $AGEKEYGEN missing (lab/vbox/build/tools: age 1.2.1)" >&2; exit 1; }
+  for n in yubikey paper; do
+    f=$HERE/vbox/build/backup-$n.agekey
+    [[ -f $f ]] || (umask 077; "$AGEKEYGEN" -o "$f" 2>/dev/null)
+  done
+  { for n in yubikey paper; do "$AGEKEYGEN" -y "$HERE/vbox/build/backup-$n.agekey"; done
+    cat "$HERE/vbox/build/backup-yk-recipient.txt"; } > "$HERE/vbox/build/backup-recipients"
+  BPKEY=$HERE/vbox/build/backup_ed25519
+  [[ -f $BPKEY ]] || ssh-keygen -q -t ed25519 -N '' -C "vh-backup@lab" -f "$BPKEY"
+  "$HERE/lab-put.sh" "$HERE/vbox/build/backup-recipients" "$BRCP" 0644 >/dev/null
+  "$HERE/lab-put.sh" "$BPKEY.pub" "$BKEYS" 0644 >/dev/null
+  "$HERE/lab-put.sh" "$HERE/vbox/build/tools/age-plugin-yubikey-0.6.0" "$BPLUG" 0755 >/dev/null
+  echo "lab-secrets: backup recipients (3, public) -> VM:$BRCP; pull key $BPKEY.pub -> VM:$BKEYS; plugin -> VM:$BPLUG"
+fi

@@ -23,6 +23,7 @@ d2_escalate_minutes = @@{defcon_d2_escalate_minutes}   # unacked DEFCON 2 -> ntf
 d1_repeat_minutes   = @@{defcon_d1_repeat_minutes}
 ack_poll_seconds    = @@{defcon_ack_poll_seconds}
 keep_days           = @@{defcon_keep_days}
+@@{defcon_backup}
 
 honey_out_ignore_ports = @@{defcon_honey_out_ignore_ports}
 

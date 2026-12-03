@@ -1,0 +1,553 @@
+#!/usr/bin/env python3
+"""vh-backup: the puller of vanityhost's off-box backup (docs/design/backup.md).
+
+Runs on the operator's always-on home box (or workstation), never on the server. Each run
+pulls the host's current export read-only over WireGuard (rrsync), checks it against its
+manifest, stores it in a restic repository (and copies it to a second one, e.g. a B2 bucket
+with object lock), applies retention, and now and then verifies the stored data. The host
+holds no key: the restic password is here (password_command / password_file), and the
+secrets inside the export are age ciphertext that only the offline identities (YubiKey,
+paper) decrypt, at restore time.
+
+usage: vh-backup [--config FILE] [run]       pull, verify, back up, copy, forget, check
+       vh-backup [--config FILE] init        create the repository (and the copy's)
+       vh-backup [--config FILE] status      the state file, the latest snapshots
+       vh-backup [--config FILE] restore --to DIR [--snapshot ID] [--secrets IDENTITY]...
+  --config   default ~/.config/vh-backup/config.toml (one file per cluster)
+  restore    restores a snapshot into DIR (which must not exist) and checks its manifest;
+             with --secrets (an age identity file: the paper key, or the YubiKey's
+             `age-plugin-yubikey --identity` stub) also decrypts secrets-*.age into
+             DIR/secrets/<part>/ (0700). DIR then holds every secret of the host.
+
+Alerts (Discord webhook_file and/or ntfy_file) name their runbook entry:
+docs/runbook.md#backup-failed (any step failed, the export is stale, the pull too big) and
+docs/runbook.md#backup-anomaly (the site shrank or changed drastically: stored anyway).
+Exit: 0 ok · 1 a step failed (alerted) · 2 config or usage error.
+"""
+import argparse
+import datetime as dt
+import fcntl
+import hashlib
+import json
+import os
+import platform
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import tomllib
+import urllib.error
+import urllib.request
+
+VERSION = "0.1.0"
+DEFAULTS = {
+    "title": "cluster",                    # names the cluster in alerts and restic's --host
+    "remote": "vhbackup@10.20.0.1:./",     # rsync source: 11-backup's pull user on the host
+    "ssh_key": "~/.ssh/vhbackup_ed25519",
+    "known_hosts": "",                     # "" = ssh's own; else a file holding the host's key
+    "staging_dir": "",                     # "" = ~/vh-backup/<name>/staging (fixed path: restic's parent)
+    "state_file": "",                      # "" = ~/.local/state/vh-backup/<name>.json
+    "restic_binary": "~/.local/lib/vh-backup/restic",
+    "restic_sha256": {},                   # {x86_64 = "...", aarch64 = "..."}: refused otherwise
+    "repository": "",                      # restic repository: a path, sftp:, s3:, rest:, b2:...
+    "password_command": "",                # prints the repository password (never in this file)
+    "password_file": "",                   # or: a file only you can read (0600/0400)
+    "copy_to": "",                         # second repository (S3-compatible bucket with object lock)
+    "copy_password_command": "",
+    "copy_password_file": "",
+    "copy_env_file": "",                   # KEY=value lines for the copy (e.g. AWS_ACCESS_KEY_ID), 0600
+    "require_copy": False,                 # P1 customers: true (a run without a copy fails)
+    "keep_daily": 14,
+    "keep_weekly": 8,
+    "keep_monthly": 12,
+    "check_subset": "5%",                  # restic check --read-data-subset
+    "check_every_days": 7,
+    "stale_hours": 36,                     # an export older than this: backup-failed
+    "max_pull_mb_hard": 20480,             # never pull more than this
+    "max_pull_factor": 10,                 # nor more than this x the previous export
+    "max_pull_mb_min": 100,                # (but always allow this much: a small site may grow)
+    "anomaly_files_pct": 50,               # site files removed or replaced: more = backup-anomaly
+    "anomaly_size_pct": 50,                # site size down by more than this = backup-anomaly
+    "webhook_file": "",                    # a file holding a Discord webhook URL
+    "ntfy_file": "",                       # a file holding an ntfy topic URL
+    "age_binary": "age",
+}
+RUNBOOK = "docs/runbook.md#"
+
+
+def log(msg):
+    print(f"vh-backup: {msg}", file=sys.stderr, flush=True)
+
+
+class ConfigError(Exception):
+    pass
+
+
+class Failed(Exception):
+    """A step failed: alerted as backup-failed."""
+
+
+def expand(p):
+    return os.path.expanduser(p) if p else ""
+
+
+def load_config(path):
+    cfg = dict(DEFAULTS)
+    if not os.path.exists(path):
+        raise ConfigError(f"{path}: no such file")
+    with open(path, "rb") as f:
+        data = tomllib.load(f)
+    unknown = set(data) - set(DEFAULTS)
+    if unknown:
+        raise ConfigError(f"{path}: unknown key(s) {', '.join(sorted(unknown))}")
+    cfg.update(data)
+    name = os.path.splitext(os.path.basename(path))[0]
+    cfg["name"] = name
+    cfg["staging_dir"] = expand(cfg["staging_dir"]) or os.path.expanduser(f"~/vh-backup/{name}/staging")
+    cfg["state_file"] = expand(cfg["state_file"]) or os.path.expanduser(f"~/.local/state/vh-backup/{name}.json")
+    for k in ("ssh_key", "known_hosts", "restic_binary", "password_file", "copy_password_file",
+              "copy_env_file", "webhook_file", "ntfy_file"):
+        cfg[k] = expand(cfg[k])
+    if cfg["repository"] and not re.match(r"^[a-z0-9]+:", cfg["repository"]):
+        cfg["repository"] = expand(cfg["repository"])
+    if not cfg["repository"]:
+        raise ConfigError("repository is required")
+    if bool(cfg["password_command"]) == bool(cfg["password_file"]):
+        raise ConfigError("set exactly one of password_command, password_file")
+    if cfg["require_copy"] and not cfg["copy_to"]:
+        raise ConfigError("require_copy = true but copy_to is empty")
+    if cfg["copy_to"] and bool(cfg["copy_password_command"]) == bool(cfg["copy_password_file"]):
+        raise ConfigError("copy_to: set exactly one of copy_password_command, copy_password_file")
+    if not isinstance(cfg["restic_sha256"], dict) or not cfg["restic_sha256"]:
+        raise ConfigError("restic_sha256: a table {x86_64 = \"...\", aarch64 = \"...\"} (tools/install-backup.sh writes it)")
+    for k in ("keep_daily", "keep_weekly", "keep_monthly", "check_every_days", "max_pull_mb_hard",
+              "max_pull_factor", "max_pull_mb_min", "anomaly_files_pct", "anomaly_size_pct", "stale_hours"):
+        if not isinstance(cfg[k], (int, float)) or isinstance(cfg[k], bool) or cfg[k] < 0:
+            raise ConfigError(f"{k}: a non-negative number")
+    if not re.fullmatch(r"\d{1,3}(\.\d+)?%", str(cfg["check_subset"])):
+        raise ConfigError("check_subset: a percentage, e.g. \"5%\"")
+    return cfg
+
+
+def private_file(path, what):
+    """A secret file must be readable by its owner only, and owned by us."""
+    st = os.stat(path)
+    if st.st_uid != os.getuid() or st.st_mode & 0o077:
+        raise ConfigError(f"{what} {path}: must be owned by you and mode 0600 or 0400 (is {oct(st.st_mode & 0o777)})")
+
+
+# ---------------------------------------------------------------------------
+# restic
+# ---------------------------------------------------------------------------
+def restic_ok(cfg):
+    arch = platform.machine()
+    want = cfg["restic_sha256"].get(arch)
+    if not want:
+        raise ConfigError(f"restic_sha256 has no entry for this machine's architecture {arch!r}")
+    try:
+        with open(cfg["restic_binary"], "rb") as f:
+            have = hashlib.sha256(f.read()).hexdigest()
+    except OSError as e:
+        raise Failed(f"restic binary {cfg['restic_binary']}: {e.strerror}") from None
+    if have != want:
+        raise Failed(f"restic binary {cfg['restic_binary']} has sha256 {have}, not the pinned {want}: refusing")
+
+
+def repo_env(cfg, which="primary"):
+    env = dict(os.environ)
+    for k in [k for k in env if k.startswith("RESTIC_")]:
+        del env[k]
+    if which == "primary":
+        env["RESTIC_REPOSITORY"] = cfg["repository"]
+        cmd, pf = cfg["password_command"], cfg["password_file"]
+    else:
+        env["RESTIC_REPOSITORY"] = cfg["copy_to"]
+        cmd, pf = cfg["copy_password_command"], cfg["copy_password_file"]
+        if cfg["copy_env_file"]:
+            private_file(cfg["copy_env_file"], "copy_env_file")
+            for line in open(cfg["copy_env_file"], encoding="utf-8"):
+                line = line.strip()
+                if line and not line.startswith("#") and "=" in line:
+                    k, v = line.split("=", 1)
+                    env[k.strip()] = v.strip()
+    if pf:
+        private_file(pf, "password file")
+        env["RESTIC_PASSWORD_FILE"] = pf
+    else:
+        env["RESTIC_PASSWORD_COMMAND"] = cmd
+    return env
+
+
+def restic(cfg, args, which="primary", check=True, capture=True, cwd=None, extra_env=None):
+    env = repo_env(cfg, which)
+    env.update(extra_env or {})
+    r = subprocess.run([cfg["restic_binary"], "--quiet", *args],
+                       env=env, cwd=cwd, capture_output=capture, text=True)
+    if check and r.returncode != 0:
+        err = (r.stderr or "").strip().splitlines()
+        raise Failed(f"restic {args[0]} ({which}) exited {r.returncode}: {' / '.join(err[-3:])[:400]}")
+    return r
+
+
+# ---------------------------------------------------------------------------
+# pull
+# ---------------------------------------------------------------------------
+def ssh_cmd(cfg):
+    ssh = f"ssh -i {shlex.quote(cfg['ssh_key'])} -o BatchMode=yes -o ConnectTimeout=15 -o IdentitiesOnly=yes"
+    if cfg["known_hosts"]:
+        ssh += f" -o UserKnownHostsFile={shlex.quote(cfg['known_hosts'])} -o StrictHostKeyChecking=yes"
+    return ssh
+
+
+LIST_RE = re.compile(r"^([-dl])[rwxsStT-]{9}\s+([\d,.]+)\s+\S+\s+\S+\s+(.+)$")
+
+
+def remote_listing(cfg):
+    """[(type, size, relpath)] of the export, before anything is transferred."""
+    src = cfg["remote"].rstrip("/") + "/current/"
+    r = subprocess.run(["rsync", "-r", "--list-only", "--timeout=60", "-e", ssh_cmd(cfg), src],
+                       capture_output=True, text=True, env={**os.environ, "LC_ALL": "C"})
+    if r.returncode != 0:
+        raise Failed(f"listing the export failed (rsync {r.returncode}): {r.stderr.strip()[:300]}")
+    out = []
+    for line in r.stdout.splitlines():
+        m = LIST_RE.match(line)
+        if not m:
+            raise Failed(f"unexpected rsync listing line: {line[:120]!r}")
+        kind, size, path = m.group(1), int(m.group(2).replace(",", "").replace(".", "")), m.group(3)
+        if kind == "l":
+            path = path.split(" -> ")[0]
+        if path == ".":
+            continue
+        if path.startswith("/") or ".." in path.split("/"):
+            raise Failed(f"refusing a path in the listing: {path!r}")
+        out.append((kind, size, path))
+    if not any(p == "manifest.json" for _, _, p in out):
+        raise Failed("the export has no manifest.json")
+    return out
+
+
+def pull_cap_mb(cfg, state):
+    prev = state.get("last_bytes") or 0
+    cap = cfg["max_pull_mb_hard"]
+    if prev:
+        cap = min(cap, max(cfg["max_pull_mb_min"], cfg["max_pull_factor"] * prev / 1e6))
+    return cap
+
+
+def pull(cfg, state):
+    listing = remote_listing(cfg)
+    total = sum(s for k, s, _ in listing if k == "-")
+    cap = pull_cap_mb(cfg, state)
+    if total / 1e6 > cap:
+        raise Failed(f"the export is {total / 1e6:.1f} MB, over the pull cap {cap:.1f} MB "
+                     f"(max_pull_factor x the previous export, bounded by max_pull_mb_hard): not pulled")
+    files = [p for k, _, p in listing if k in "-l"]
+    biggest = max([s for k, s, _ in listing if k == "-"] or [0])
+    st = cfg["staging_dir"]
+    if os.path.exists(st):
+        shutil.rmtree(st)
+    os.makedirs(st, mode=0o700)
+    with tempfile.NamedTemporaryFile("w", delete=False, dir=os.path.dirname(st)) as lf:
+        lf.write("".join(p + "\n" for p in files))
+    try:
+        src = cfg["remote"].rstrip("/") + "/current/"
+        r = subprocess.run(["rsync", "-a", "--timeout=120", f"--files-from={lf.name}", f"--max-size={biggest + 1}",
+                            "-e", ssh_cmd(cfg), src, st + "/"], capture_output=True, text=True)
+    finally:
+        os.unlink(lf.name)
+    if r.returncode != 0:
+        raise Failed(f"pulling the export failed (rsync {r.returncode}): {r.stderr.strip()[:300]}")
+    got = 0
+    for d, _, names in os.walk(st):
+        for n in names:
+            p = os.path.join(d, n)
+            if not os.path.islink(p):
+                got += os.path.getsize(p)
+    if got / 1e6 > cap:
+        raise Failed(f"pulled {got / 1e6:.1f} MB, over the cap {cap:.1f} MB: the export changed during the pull?")
+    return got
+
+
+def verify(cfg):
+    """The staging dir matches its manifest exactly. Returns the manifest."""
+    st = cfg["staging_dir"]
+    try:
+        with open(os.path.join(st, "manifest.json"), encoding="utf-8") as f:
+            m = json.load(f)
+    except (OSError, json.JSONDecodeError) as e:
+        raise Failed(f"manifest.json unreadable: {e}") from None
+    if m.get("format") != 1 or not isinstance(m.get("files"), dict):
+        raise Failed("manifest.json: unknown format")
+    have = set()
+    for d, _, names in os.walk(st):
+        for n in names:
+            have.add(os.path.relpath(os.path.join(d, n), st))
+    have.discard("manifest.json")
+    want = set(m["files"])
+    if have != want:
+        extra, missing = sorted(have - want), sorted(want - have)
+        raise Failed(f"the pull doesn't match the manifest: missing {missing[:3]}, extra {extra[:3]}")
+    for rel, meta in m["files"].items():
+        p = os.path.join(st, rel)
+        if "link" in meta:
+            if not os.path.islink(p) or os.readlink(p) != meta["link"]:
+                raise Failed(f"{rel}: not the symlink the manifest lists")
+            continue
+        h = hashlib.sha256()
+        with open(p, "rb") as f:
+            for b in iter(lambda: f.read(1 << 20), b""):
+                h.update(b)
+        if os.path.getsize(p) != meta.get("size") or h.hexdigest() != meta.get("sha256"):
+            raise Failed(f"{rel}: size or sha256 differs from the manifest (torn or tampered pull)")
+    for rel in want:
+        if rel.startswith("secrets-") and rel.endswith(".age"):
+            with open(os.path.join(st, rel), "rb") as f:
+                if f.read(21) != b"age-encryption.org/v1":
+                    raise Failed(f"{rel} is not age ciphertext: refusing to store plaintext secrets")
+    return m
+
+
+def anomaly(cfg, prev, m):
+    """Site content shrank or changed drastically since the previous export: reasons, or []."""
+    if not prev:
+        return []
+    site = lambda man: {k: v for k, v in man["files"].items() if k.startswith("site/")}  # noqa: E731
+    a, b = site(prev), site(m)
+    out = []
+    if a:
+        gone = sum(1 for k, v in a.items() if k not in b or b[k].get("sha256") != v.get("sha256"))
+        pct = 100 * gone / len(a)
+        if pct > cfg["anomaly_files_pct"]:
+            out.append(f"{gone} of {len(a)} site files ({pct:.0f}%) removed or replaced")
+    sa, sb = sum(v.get("size", 0) for v in a.values()), sum(v.get("size", 0) for v in b.values())
+    if sa and (sa - sb) * 100 / sa > cfg["anomaly_size_pct"]:
+        out.append(f"site size down {100 * (sa - sb) / sa:.0f}% ({sa} -> {sb} bytes)")
+    return out
+
+
+# ---------------------------------------------------------------------------
+# alerts and state
+# ---------------------------------------------------------------------------
+def url_from(path):
+    with open(path, encoding="utf-8") as f:
+        url = next((l.strip() for l in f if l.strip().startswith(("https://", "http://"))), "")
+    if url.startswith("http://") and not re.match(r"^http://(127\.0\.0\.1|localhost)[:/]", url):
+        raise ConfigError(f"{path}: plain http only to localhost (a test stub)")
+    return url
+
+
+def alert(cfg, rule, text):
+    msg = f"vh-backup {cfg['title']}: {rule}: {text}\nRunbook: {RUNBOOK}{rule}"
+    log(msg.replace("\n", " · "))
+    sent = True
+    for key, body in (("webhook_file", lambda m: json.dumps({"content": m[:1900], "allowed_mentions": {"parse": []}}).encode()),
+                      ("ntfy_file", lambda m: m.encode())):
+        if not cfg[key]:
+            continue
+        try:
+            url = url_from(cfg[key])
+            hdr = {"User-Agent": f"vh-backup/{VERSION}"}
+            if key == "webhook_file":
+                hdr["Content-Type"] = "application/json"
+            else:
+                hdr.update({"Title": f"backup {cfg['title']}: {rule}", "Priority": "4"})
+            urllib.request.urlopen(urllib.request.Request(url, data=body(msg), headers=hdr), timeout=30).read()
+        except (OSError, urllib.error.URLError, ConfigError) as e:
+            log(f"alert via {key} failed: {e}")
+            sent = False
+    return sent
+
+
+def read_state(cfg):
+    try:
+        with open(cfg["state_file"], encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def write_state(cfg, state):
+    os.makedirs(os.path.dirname(cfg["state_file"]), mode=0o700, exist_ok=True)
+    tmp = cfg["state_file"] + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(state, f, indent=1, sort_keys=True)
+    os.replace(tmp, cfg["state_file"])
+
+
+def prev_manifest_path(cfg):
+    return cfg["state_file"][:-len(".json")] + ".manifest.json"
+
+
+# ---------------------------------------------------------------------------
+# commands
+# ---------------------------------------------------------------------------
+def cmd_run(cfg):
+    state = read_state(cfg)
+    now = int(time.time())
+    state["last_run"] = now
+    try:
+        restic_ok(cfg)
+        size = pull(cfg, state)
+        m = verify(cfg)
+        age_h = (now - m["exported"]) / 3600
+        if age_h > cfg["stale_hours"]:
+            raise Failed(f"the export is {age_h:.1f} h old (stale_hours {cfg['stale_hours']}): the host's export isn't running")
+        try:
+            with open(prev_manifest_path(cfg), encoding="utf-8") as f:
+                prev = json.load(f)
+        except (OSError, json.JSONDecodeError):
+            prev = None
+        why = anomaly(cfg, prev, m)
+        tags = ["vanityhost", f"host:{m['host']}"] + (["anomaly"] if why else [])
+        t = dt.datetime.fromtimestamp(m["exported"], dt.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        r = restic(cfg, ["backup", "--json", "--host", cfg["title"], "--time", t,
+                         *sum((["--tag", x] for x in tags), []), cfg["staging_dir"]],
+                   extra_env={"TZ": "UTC"})
+        snap = next((json.loads(l).get("snapshot_id") for l in r.stdout.splitlines()
+                     if '"message_type":"summary"' in l.replace(" ", "")), None)
+        if not snap:
+            raise Failed("restic backup reported no snapshot id")
+        if why:
+            # stored anyway (it's evidence), and said loudly
+            alert(cfg, "backup-anomaly", f"export of {t} UTC: " + "; ".join(why) + f" (snapshot {snap[:8]}, tagged anomaly)")
+        if cfg["copy_to"]:
+            pw = (["--from-password-file", cfg["password_file"]] if cfg["password_file"]
+                  else ["--from-password-command", cfg["password_command"]])
+            restic(cfg, ["copy", "--from-repo", cfg["repository"], *pw, snap], which="copy")
+            state["last_copy"] = now
+        restic(cfg, ["forget", "--host", cfg["title"], "--prune", "--keep-daily", str(cfg["keep_daily"]),
+                     "--keep-weekly", str(cfg["keep_weekly"]), "--keep-monthly", str(cfg["keep_monthly"])])
+        if now - state.get("last_check", 0) >= cfg["check_every_days"] * 86400:
+            restic(cfg, ["check", f"--read-data-subset={cfg['check_subset']}"])
+            state["last_check"] = now
+            state["last_check_result"] = "ok"
+        shutil.copyfile(os.path.join(cfg["staging_dir"], "manifest.json"), prev_manifest_path(cfg))
+        shutil.rmtree(cfg["staging_dir"])
+        state.update(last_good=now, last_snapshot=snap, last_exported=m["exported"], last_bytes=size,
+                     last_host=m["host"], last_error="", last_anomaly="; ".join(why))
+        write_state(cfg, state)
+        log(f"ok: snapshot {snap[:8]} of the export of {t} UTC, {size / 1e6:.1f} MB"
+            + (", copied" if cfg["copy_to"] else "") + (f"; ANOMALY: {'; '.join(why)}" if why else ""))
+        return 0
+    except Failed as e:
+        state["last_error"] = str(e)
+        if "check" in str(e).split(" (")[0]:
+            state["last_check_result"] = "FAILED"
+        write_state(cfg, state)
+        alert(cfg, "backup-failed", str(e))
+        return 1
+
+
+def cmd_init(cfg):
+    restic_ok(cfg)
+    r = restic(cfg, ["cat", "config"], check=False)
+    if r.returncode == 0:
+        log(f"{cfg['repository']}: already a repository")
+    else:
+        restic(cfg, ["init"])
+        log(f"{cfg['repository']}: initialised")
+    if cfg["copy_to"]:
+        r = restic(cfg, ["cat", "config"], which="copy", check=False)
+        if r.returncode == 0:
+            log(f"{cfg['copy_to']}: already a repository")
+        else:
+            pw = (["--from-password-file", cfg["password_file"]] if cfg["password_file"]
+                  else ["--from-password-command", cfg["password_command"]])
+            # same chunker parameters as the primary: copies deduplicate
+            restic(cfg, ["init", "--from-repo", cfg["repository"], *pw, "--copy-chunker-params"], which="copy")
+            log(f"{cfg['copy_to']}: initialised (chunker parameters of the primary)")
+    return 0
+
+
+def cmd_status(cfg):
+    s = read_state(cfg)
+    f = lambda t: dt.datetime.fromtimestamp(t, dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC") if t else "never"  # noqa: E731
+    print(f"{cfg['title']}: last good {f(s.get('last_good'))} (snapshot {str(s.get('last_snapshot', '-'))[:8]}, "
+          f"{(s.get('last_bytes') or 0) / 1e6:.1f} MB), last check {f(s.get('last_check'))} "
+          f"{s.get('last_check_result', '')}, copy {f(s.get('last_copy')) if cfg['copy_to'] else 'not configured'}")
+    if s.get("last_error"):
+        print(f"last error: {s['last_error']}")
+    if s.get("last_anomaly"):
+        print(f"last anomaly: {s['last_anomaly']}")
+    return 0
+
+
+def cmd_restore(cfg, to, snapshot, identities):
+    restic_ok(cfg)
+    if os.path.exists(to):
+        raise ConfigError(f"{to} exists: restore into a new directory")
+    os.makedirs(to, mode=0o700)
+    restic(cfg, ["restore", f"{snapshot}:{cfg['staging_dir']}", "--target", to], capture=True)
+    save, cfg["staging_dir"] = cfg["staging_dir"], to
+    try:
+        m = verify(cfg)
+    finally:
+        cfg["staging_dir"] = save
+    log(f"restored the export of {dt.datetime.fromtimestamp(m['exported'], dt.timezone.utc):%Y-%m-%d %H:%M} UTC "
+        f"from {m['host']} into {to}: manifest verified ({len(m['files'])} files)")
+    if identities:
+        sec = os.path.join(to, "secrets")
+        os.makedirs(sec, mode=0o700)
+        for rel in sorted(k for k in m["files"] if k.startswith("secrets-") and k.endswith(".age")):
+            part = rel[len("secrets-"):-len(".age")]
+            dest = os.path.join(sec, part)
+            os.makedirs(dest, mode=0o700)
+            age = subprocess.Popen([cfg["age_binary"], "-d", *sum((["-i", i] for i in identities), []),
+                                    os.path.join(to, rel)], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            tar = subprocess.run(["tar", "-C", dest, "--no-same-owner", "-xf", "-"], stdin=age.stdout,
+                                 capture_output=True, text=True)
+            age.stdout.close()
+            err = age.stderr.read().decode(errors="replace").strip()
+            if age.wait() != 0 or tar.returncode != 0:
+                raise Failed(f"decrypting {rel} failed: {err[:200] or tar.stderr.strip()[:200]}")
+        log(f"secrets decrypted into {sec} (0700): EVERY secret of the host is now on this disk. "
+            f"Copy them where restore needs them, then shred them.")
+    return 0
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="vh-backup", description=__doc__.split("\n")[0])
+    ap.add_argument("--config", default=os.path.expanduser("~/.config/vh-backup/config.toml"))
+    sub = ap.add_subparsers(dest="cmd")
+    sub.add_parser("run")
+    sub.add_parser("init")
+    sub.add_parser("status")
+    rp = sub.add_parser("restore")
+    rp.add_argument("--to", required=True)
+    rp.add_argument("--snapshot", default="latest")
+    rp.add_argument("--secrets", action="append", default=[], metavar="IDENTITY")
+    a = ap.parse_args()
+    try:
+        cfg = load_config(a.config)
+    except ConfigError as e:
+        log(str(e))
+        return 2
+    os.makedirs(os.path.dirname(cfg["state_file"]), mode=0o700, exist_ok=True)
+    lock = open(cfg["state_file"] + ".lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        log("another vh-backup run for this config is in progress")
+        return 1
+    try:
+        if a.cmd in (None, "run"):
+            return cmd_run(cfg)
+        if a.cmd == "init":
+            return cmd_init(cfg)
+        if a.cmd == "status":
+            return cmd_status(cfg)
+        return cmd_restore(cfg, a.to, a.snapshot, a.secrets)
+    except ConfigError as e:
+        log(str(e))
+        return 2
+    except Failed as e:
+        log(f"FAILED: {e}")
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

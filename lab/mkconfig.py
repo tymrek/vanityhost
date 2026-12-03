@@ -80,7 +80,12 @@ def add_scalar(text, path, value):
         if s.startswith("[") and not s.startswith("[[") and s.split("]")[0].lstrip("[").strip() == table:
             lines.insert(i + 1, f"{key} = {toml_scalar(value)}   # lab override (default in config.example.toml)")
             return "\n".join(lines)
-    die(f"table [{table}] not found in base config (needed for {'.'.join(path)})")
+    # a table the base config doesn't have at all (a section newer than it, e.g. [backup]):
+    # appended at the end; the key itself was checked against config.example.toml
+    if not table:
+        die(f"{key}: a top-level key the base config doesn't have")
+    return text.rstrip("\n") + f"\n\n[{table}]   # lab override: not in the base config\n" \
+        + f"{key} = {toml_scalar(value)}   # lab override (default in config.example.toml)\n"
 
 
 def set_scalar(text, path, value):
