@@ -19,7 +19,7 @@ key stay quiet for `suppress_hours` unless they get worse. The viewers named bel
 [cheatsheet.md](cheatsheet.md); `defconlog` shows what defcon itself did.
 
 Contents: [DEFCON 1](#defcon-1) · [DEFCON 2](#defcon-2) · [DEFCON 3](#defcon-3) ·
-[DEFCON 4 and 5](#defcon-4-and-5) · [Rollback timers](#rollback-timers) ·
+[DEFCON 4 and 5](#defcon-4-and-5) · [Backup puller](#backup-puller) · [Rollback timers](#rollback-timers) ·
 [Dead-man switch](#dead-man-switch) · [Viewer user](#viewer-user)
 
 ---
@@ -39,7 +39,16 @@ Contents: [DEFCON 1](#defcon-1) · [DEFCON 2](#defcon-2) · [DEFCON 3](#defcon-3
    provider console.
 4. **Rebuild on a clean server** from the config and off-box backups (vanityhost install,
    [install.md](install.md)); **rotate every secret** the host held: WireGuard keys, the admin
-   and viewer SSH keys, ZNC passwords, alert tokens and webhooks, honeycreds.
+   and viewer SSH keys, ZNC passwords, alert tokens and webhooks, honeycreds. With the
+   backup ([sysop.md#restore](sysop.md#restore), "after DEFCON 1"):
+   1. pick the newest snapshot from **before** the earliest suspicious event
+      (`restic snapshots`, the alert's time);
+   2. `vh-backup restore --snapshot ID --to DIR` **without `--secrets`**: the old keys stay
+      sealed;
+   3. `restic diff <that snapshot> <the newest>` and read what changed in `site/` since;
+   4. new keys and credentials (new WireGuard key: every peer gets a new config; new
+      Discord, ntfy, ZNC and honey credentials); Caddy gets new certificates by itself;
+   5. `restore.sh files`, `install.sh`, `restore.sh apply`, 10-selftest.
 5. Move DNS to the new server only when it passes 10-selftest.
 
 (A full written DEFCON 1 runbook is planned: see docs/ROADMAP.md.)
@@ -118,9 +127,34 @@ may be you; if not, fix the firewall (03) now.
 ## user-added
 
 **Fires:** `useradd`/`adduser` created an account on the host or in a container.
-**Do:** was it a phase (09 creates `viewer`; package installs create system users)? The
+**Do:** was it a phase (09 creates `viewer`, 11-backup `vhbackup`; package installs create system users)? The
 page names the host and the account. If not yours: who has root there? Treat as
 compromise of that host or container.
+
+## backup-export-failed
+
+**Fires:** the host's nightly export (`vh-backup-export`, 11-backup) logged `FAILED <part>:
+<reason>`. The previous export stays in the outbox, so the puller keeps pulling yesterday's
+(and its `stale_hours` turns that into [backup-failed](#backup-failed) after 36 h).
+**Do:** `journalctl -u vh-backup-export -n 50` on the host names the part. Common causes: a
+container not running (`incus list`), the disk full (`df -h /var/backups`), the recipients
+file changed (`phases/11-backup.sh -c CONFIG apply` checks it). Fix, then
+`phases/11-backup.sh -c CONFIG export` and expect `vh-backup-export: ok` in the journal. A
+part you didn't expect to fail, with nothing changed on your side: someone tampered with
+the host; treat as DEFCON 1.
+
+## backup-overdue
+
+**Fires:** no completed pull by `[backup].pull_user` (an SSH session that ran to its
+`Disconnected from user`) for `[backup].overdue_hours` (DEFCON 3), and at twice that
+(DEFCON 2). Each level fires once until the next pull; defcon logs `backup pulls again`
+then. The host can't see whether a pull *stored* anything; that's the puller's own
+[backup-failed](#backup-failed).
+**Do:** on the puller: `systemctl --user status vh-backup-<name>.timer`,
+`vh-backup --config ~/.config/vh-backup/<name>.toml status`, `journalctl --user -u
+vh-backup-<name>`. Off or rebooted without lingering: `loginctl enable-linger`. Can't
+reach the host: the WireGuard tunnel (`wg show`), then `rsync --list-only` with the pull
+key. Run it by hand: `vh-backup --config … run`.
 
 ## host-silence
 
@@ -270,8 +304,53 @@ A request from a well-behaved crawler (`crawlers` in defcon.toml) (DEFCON 5).
 ## web-ok
 An ordinary successful request (DEFCON 5).
 
+## backup-export-ok
+The nightly export finished (DEFCON 5): bytes, files, parts and the manifest's sha256.
+
+## backup-pull
+A pull by `[backup].pull_user` completed (DEFCON 5); it resets [backup-overdue](#backup-overdue).
+
 ## honey-test
 A trusted address touched the honeypot (DEFCON 5): you testing it.
+
+---
+
+# Backup puller
+
+`vh-backup` on the puller (the home box or the workstation) posts these to its own
+`webhook_file` / `ntfy_file`: only the puller knows whether a backup was stored. Each post
+ends `Runbook: docs/runbook.md#<entry>`. `vh-backup --config … status` shows the last good
+run, the last error and the last check.
+
+## backup-failed
+
+**Fires:** a puller run failed: the pull (tunnel, key, host), the pull cap (`over the pull
+cap`: the export is far bigger than the last one), the manifest check (`differs from the
+manifest`: a torn or tampered pull), `not age ciphertext` (a plaintext secret: never
+stored), a stale export (`h old`: the host's export isn't running, see
+[backup-export-failed](#backup-export-failed)), restic (backup, copy, forget) or the
+periodic `restic check`. Nothing is half-stored: a failed run makes no snapshot.
+**Do:** read the reason in the post. Tunnel or key: as in [backup-overdue](#backup-overdue).
+Pull cap: look at the host's outbox (`ls -la /var/backups/vanityhost/current`, the
+manifest's `bytes`); a legitimately grown site: raise `max_pull_factor` or run once with a
+higher cap. Manifest mismatch or plaintext secrets with nothing changed on your side:
+treat the host as compromised (DEFCON 1). `restic check` failed: the repository is
+damaged; `restic check --read-data` to see how much, and restore from the second copy
+(`copy_to`) if needed. A `require_copy` customer whose copy failed: fix the bucket's
+credentials (`copy_env_file`) the same day.
+
+## backup-anomaly
+
+**Fires:** the new export's site content shrank or changed drastically against the
+previous one: more than `anomaly_files_pct` (50) % of the site's files removed or replaced,
+or its size down more than `anomaly_size_pct` (50) %. **The snapshot was stored anyway**,
+tagged `anomaly`: it is evidence.
+**Do:** was it you (a redesign, a cleanup)? Then nothing; the next export is compared with
+this one. If not: a defacement or a wipe. `restic snapshots --tag anomaly`, then
+`restic diff <previous> <anomaly snapshot>` shows what changed. Treat as compromise of www
+(DEFCON 1 if confirmed); restore `site/` from the previous snapshot
+([sysop.md#restore](sysop.md#restore)) after the rebuild. Don't `forget` the anomaly
+snapshot.
 
 ---
 

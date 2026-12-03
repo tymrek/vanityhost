@@ -1,6 +1,6 @@
 # vanityhost — status
 
-Last updated: 2026-11-30. Plan and rules: `CLAUDE.md`. Reference system: `~/cluster_docs/`
+Last updated: 2026-12-03. Plan and rules: `CLAUDE.md`. Reference system: `~/cluster_docs/`
 (snapshot `configs/2026-11-29`, STATE.txt taken 2026-11-30T03:33Z).
 
 ## Done
@@ -656,7 +656,7 @@ VM on crash, which stays on 23.10 for now.
       pull failed (was a silent pass); "a command is refused" requires rrsync's own refusal;
       wait ≤ 60 s for logmon:22 after a restore. test-10's fresh() places the lab secrets
       (08 now needs the pull key).
-, lab test pending (2026-12-03).**
+    - **The digest (vh-digest, 08-defcon step 6): written (2026-12-03); its lab test passed (above).**
       `components/digest/vh-digest` (stdlib Python, runs on the operator's workstation like
       production's logmon-digest): `[llm].provider = none | ollama | openai-compatible |
       anthropic`, default none (template prose from the numbers; no request). The models get
@@ -668,6 +668,25 @@ VM on crash, which stays on 23.10 for now.
       (AllowUsers, keys only, no forwarding), WireGuard only. `test_digest.py` passes (8
       checks); `lab/test-digest.sh` written, to run with the default lab tunnel.
       Docs: digest.md (new), config-reference, install, cheatsheet, troubleshooting.
+    - **Off-box backup (2026-12-03), design approved with decisions and additions A–C
+      ([design/backup.md](design/backup.md) §9–§11).** Host: `phases/11-backup.sh` (age, the
+      pinned age-plugin-yubikey for YubiKey recipients, the `vhbackup` pull user forced to
+      `rrsync -ro`, `vh-backup-export` + timer; four age-sealed secrets files, the outbox
+      swapped atomically). defcon 0.4.4: `backup-export-failed` (D2), `backup-overdue`
+      (D3, then D2), `backup-export-ok`, `backup-pull` (D5). Puller: `components/backup/vh-backup`
+      (pinned restic 0.19.1 per architecture, password_command / 0600 password_file /
+      systemd-creds, pull cap, manifest check, plaintext-secret refusal, anomaly alert with
+      the snapshot kept, `copy_to` + `require_copy`, retention, subset check, `restore
+      --secrets`), `tools/install-backup.sh`, the digest's `backup:` line.
+      `phases/restore.sh` (`files` before install.sh, `apply` after). Deviation to note:
+      the export reads containers live, not from temporary Incus snapshots (§11.1).
+      Tests: `test_backup.py` 27/27, `test_digest.py` 10/10; lab cases 1, 2, 5 passed
+      (17 checks); a manual chain on the lab VM (export → restic on crash → paper-key
+      decrypt → restore.sh apply, twice: 0 changed). Lab cases 3, 4, 6, 7, 9 need the lab
+      tunnel; case 8 (DEFCON 1 rebuild with a new WireGuard key) is manual.
+      Docs: install (11-backup, the keys, the puller), sysop (backup, restore), runbook
+      (backup-export-failed, backup-overdue, backup-failed, backup-anomaly), config
+      reference, cheat sheet, digest.
 20. Next: P1 (the pilot customer) per docs/ROADMAP.md; the production fix sets are waiting to be applied.
 21. After P1: **P2, customer console** (added to `docs/ROADMAP.md` 2026-11-30). A restricted
    viewer user (`restrict,command="vh-view"`; the dispatcher allows only

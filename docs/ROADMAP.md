@@ -262,7 +262,7 @@ Planned, not built yet:
 | Item | What |
 |---|---|
 | DEFCON 1 runbook | Written procedure for the rebuild: what to preserve for forensics, which keys and secrets to rotate, restore order, who is told |
-| Off-box backups (production) | Site content, configs and secrets backed up off the server; restores tested |
+| Off-box backups (production) | **Built 2026-12-03** (11-backup, vh-backup, restore.sh; [design/backup.md](design/backup.md)); production rollout: enable `[backup]`, set up the home puller and the B2 copy, prove a restore |
 | AIDE | File-integrity monitoring on the host, covering the containers' rootfs. Only changes from signed repositories are legitimate; any new apt source or key is DEFCON 1. Baseline kept off the box; a missing report alerts; periodic verification from rescue media |
 | Decoy credential files | Tempting fake credential files watched by auditd; any access is DEFCON 1 |
 
@@ -308,6 +308,6 @@ after P1's manual cutover has shown the steps.
 | R5 | Default passive FTP range size | 50 ports |
 | R6 | Do customer sites get their own Incus project (separate quotas/limits) | not in v0.2; revisit with M3 |
 | R7 | Pilot site: static + form handler, or WordPress | open, decide with the customer |
-| R8 | Off-box backup tool and target for customer installs | open (restic to object storage is a common choice) |
+| R8 | Off-box backup tool and target for customer installs | **decided 2026-12-03**: the host exports (age-sealed secrets), the operator's puller stores it in restic; the second copy (required for P1) an S3-compatible bucket with object lock, Backblaze B2 by default ([design/backup.md](design/backup.md) §9) |
 | R9 | Pilot server: address block or single IP | open, check before ordering |
 | R10 | Code signing for the Windows clusterwatch build (unsigned + `SHA256SUMS`, an OV certificate, or a signing service) | open; unsigned with checksums for the pilot, decide before wider distribution |

@@ -17,10 +17,10 @@ Real names, addresses and paths for the production cluster: git-ignored `private
     isolation), deadman, host-silence (heartbeats), log-management (caps, DNS flood),
     viewers, clusterwatch.
   - `CHEATSHEET.md` and the reference PDF (file name in `docs/private/`) — operations reference incl. gotchas.
-- Components already written (Rust): defcon 0.4.3 (`components/defcon` in this repo since
+- Components already written (Rust): defcon 0.4.4 (`components/defcon` in this repo since
   2026-12-03; 0.4 added the dnscheck
   rules, 0.4.1 the DEFCON doctrine and no built-in trusted list, 0.4.2 runbook anchors in
-  every alert, 0.4.3 rate-limited `counted` lines for repeats that page nobody; production still runs 0.4.0 until the canary-defcon fix set is applied),
+  every alert, 0.4.3 rate-limited `counted` lines for repeats that page nobody, 0.4.4 the backup rules; production still runs 0.4.0 until the canary-defcon fix set is applied),
   clusterwatch 0.1.9
   (`components/clusterwatch` in this repo: six tabs incl. DNS, line/text selection to
   CLIPBOARD and X PRIMARY, no-wrap wide lines, red tabs cleared once viewed, URLs

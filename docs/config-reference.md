@@ -127,7 +127,7 @@ Alerts name their runbook entry ([runbook.md](runbook.md); defcon ≥ 0.4.2). A 
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `binary_file` | path | `"/usr/local/lib/vanityhost/defcon-0.4.3"` | On the host: the defcon binary 08 installs into logmon. Build it with `tools/build-defcon.sh`. |
+| `binary_file` | path | `"/usr/local/lib/vanityhost/defcon-0.4.4"` | On the host: the defcon binary 08 installs into logmon. Build it with `tools/build-defcon.sh`. |
 | `binary_sha256` | string | `""` | The binary's sha256; 08 refuses any other (and an empty pin). `tools/build-defcon.sh` writes it into private.toml. |
 | `dry_run` | bool | `false` | `--dry-run`: alerts go to defcon's journal, never to Discord/ntfy (the lab sets it). |
 | `pull_user` | string | `"spool"` | In logmon: the user the operator's digest pulls `out_dir` as (group defcon; only `rrsync -ro out_dir`, by key, over WireGuard). [digest.md](digest.md). |
@@ -153,6 +153,11 @@ Alerts name their runbook entry ([runbook.md](runbook.md); defcon ≥ 0.4.2). A 
 `dns_refused_per_min` (200) — the counts behind `scanner`, `telescope-surge`,
 `web-4xx-burst`, `web-probe-burst`, `web-5xx-burst`, `honey-brute`, `dns-flood` and
 `dns-refused-burst`.
+
+defcon.toml also gets, from `[backup]` (defcon ≥ 0.4.4): `backup_pull_user` (the pull user
+when `[backup].enabled`, else `""`: no pull rule) and `backup_overdue_hours`
+(`[backup].overdue_hours`): the rules `backup-export-failed`, `backup-overdue`,
+`backup-export-ok` and `backup-pull` ([runbook.md](runbook.md#backup-export-failed)).
 
 `[defcon.expect_hosts]`: `<host> = <minutes>` overrides the allowed silence per host
 (`host-silence`); the table is generated from the host and every enabled role except logmon
@@ -316,6 +321,51 @@ are mandatory (`config.py check` and `render.py` fail if either is disabled).
 
 ---
 
+## Host config: `[backup]` (11-backup)
+
+The host side of the off-box backup ([install.md#11-backup](install.md#11-backup)). `config.py
+check` validates it when `enabled` (absolute paths, the pull user's name, HH:MM, hours > 0).
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `enabled` | bool | `false` | The nightly export and the pull user. `false`: 11 stops and disables the timer, nothing else. Required for P1 customers. |
+| `schedule` | `"HH:MM"` | `"02:30"` | `OnCalendar` of `vh-backup-export.timer` (host time; `RandomizedDelaySec=15min`, `Persistent=true`). |
+| `outbox_dir` | path | `"/var/backups/vanityhost"` | The one current export (`current/`), `root:<pull_user> 0750`. |
+| `recipients_file` | path | `"/etc/vanityhost/backup_recipients"` | age **public** recipients, one per line (the YubiKey's `age1yubikey1…` and the paper key's `age1…`); a secret key in it is refused. |
+| `pull_user` | string | `"vhbackup"` | The puller's user: forced `rrsync -ro outbox_dir`, in sshd's AllowUsers. Not the admin or viewer user, not root. |
+| `pull_authorized_keys_file` | path | `"/etc/vanityhost/backup_authorized_keys"` | Bare public keys (one per line) of the puller(s). |
+| `overdue_hours` | number | `36` | No completed pull for this long: `backup-overdue` at DEFCON 3; twice this, DEFCON 2. |
+| `yubikey_plugin_file` | path | `"/usr/local/lib/vanityhost/age-plugin-yubikey-0.6.0"` | The pinned age-plugin-yubikey binary for the host's architecture, placed by you; needed only with a YubiKey recipient (to encrypt). |
+| `yubikey_plugin_sha256` | string | `""` | Its sha256; 11 refuses any other. |
+
+## vh-backup (the puller)
+
+File: `--config FILE`, else `~/.config/vh-backup/config.toml`; installed per cluster by
+`tools/install-backup.sh --name NAME` (from `components/backup/config.example.toml`). Unknown
+keys are a config error (exit 2). Setup: [install.md#the-backup-puller-vh-backup](install.md#the-backup-puller-vh-backup).
+
+| Key | Default | Meaning |
+|---|---|---|
+| `title` | `"cluster"` | Names the cluster in alerts; restic's `--host`. |
+| `remote` | `"vhbackup@10.20.0.1:./"` | The host's pull user over WireGuard (or a local directory holding `current/`). |
+| `ssh_key`, `known_hosts` | `"~/.ssh/vhbackup_ed25519"`, `""` | The pull key; the host's key (`""` = ssh's own known_hosts). |
+| `staging_dir`, `state_file` | `~/vh-backup/<name>/staging`, `~/.local/state/vh-backup/<name>.json` | A fixed staging path (restic's parent); the state file (last good, snapshot, size, check, last error). |
+| `restic_binary` | `"~/.local/lib/vh-backup/restic"` | The pinned restic. |
+| `[restic_sha256]` | `x86_64`, `aarch64` | sha256 of the restic binary per architecture (`uname -m`); any other binary is refused. |
+| `repository` | (required) | A path, or `sftp:`, `rest:`, `s3:`, `b2:`. |
+| `password_command` / `password_file` | `""` | Exactly one. The file must be yours and 0600/0400. Headless: the file or systemd-creds. |
+| `copy_to` | `""` | The second repository (S3-compatible bucket with versioning and object lock; B2 by default). |
+| `copy_password_command` / `copy_password_file` | `""` | Exactly one when `copy_to` is set. |
+| `copy_env_file` | `""` | `KEY=value` lines for the copy (e.g. `AWS_ACCESS_KEY_ID`), 0600. |
+| `require_copy` | `false` | `true` (P1 customers): a config without `copy_to` is an error; a failed copy fails the run. |
+| `keep_daily`, `keep_weekly`, `keep_monthly` | `14`, `8`, `12` | `restic forget --prune` policy, after each run. |
+| `check_subset`, `check_every_days` | `"5%"`, `7` | `restic check --read-data-subset`, this often. |
+| `stale_hours` | `36` | An export older than this is `backup-failed` (the host's export isn't running). |
+| `max_pull_mb_hard`, `max_pull_factor`, `max_pull_mb_min` | `20480`, `10`, `100` | The pull cap: never more than `max_pull_factor` × the previous export (at least `max_pull_mb_min`), never more than `max_pull_mb_hard` MB. Checked from the listing before anything is transferred. |
+| `anomaly_files_pct`, `anomaly_size_pct` | `50`, `50` | More than this % of site files removed or replaced, or the site's size down more than this %: `backup-anomaly` (the snapshot is stored anyway, tagged `anomaly`). |
+| `webhook_file`, `ntfy_file` | `""` | Files holding a Discord webhook URL / an ntfy topic URL. |
+| `age_binary` | `"age"` | For `restore --secrets`. |
+
 ## vh-digest
 
 File: `--config FILE`, else `~/.config/vh-digest/config.toml` (installed per cluster by
@@ -325,7 +375,8 @@ details and setup: [digest.md#config-keys-configvh-digestnametoml](digest.md#con
 Top-level keys: `title` (`"cluster digest"`), `remote` (`"spool@10.10.10.224:./"`),
 `ssh_key` (`"~/.ssh/logmon_ed25519"`), `known_hosts` (`""`), `local_dir`
 (`"~/vh-digest/spool"`), `digest_dir` (`"~/vh-digest/digests"`), `webhook_file` (`""`),
-`host_label` (`"host"`).
+`host_label` (`"host"`), `backup_state_file` (`""`: vh-backup's state file on the same
+machine, for the `backup:` line), `backup_stale_hours` (`36`: older is `**backup: NONE …**`).
 
 `[llm]` keys: `provider` (`"none"` | `"ollama"` | `"openai-compatible"` | `"anthropic"`),
 `endpoint`, `model`, `api_key_file` (`""`), `style` (`""`), `timeout_s` (`300`),

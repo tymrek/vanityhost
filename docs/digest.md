@@ -84,6 +84,8 @@ the post failed, 2 config error.
 | `digest_dir` | `"~/vh-digest/digests"` | Every digest, as `digest-<day>.md`. |
 | `webhook_file` | `""` | A file holding a Discord webhook URL; `""` = no post. |
 | `host_label` | `"host"` | How the host is named in the disk line. |
+| `backup_state_file` | `""` | vh-backup's state file, when the puller runs on this machine (`~/.local/state/vh-backup/<name>.json`): adds `backup: last good <time> (snapshot, size, check)`, or `**backup: NONE for N days**` with the last error once older than `backup_stale_hours`. |
+| `backup_stale_hours` | `36` | See above. |
 | `[llm].provider` | `"none"` | `none`, `ollama`, `openai-compatible`, `anthropic`. |
 | `[llm].endpoint` | per provider | ollama `http://127.0.0.1:11434`; anthropic `https://api.anthropic.com`; openai-compatible: required (`https://host/v1`). |
 | `[llm].model` | per provider | Required for ollama and openai-compatible; anthropic `claude-opus-5-5`. |

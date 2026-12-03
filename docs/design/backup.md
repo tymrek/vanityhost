@@ -314,3 +314,38 @@ Neither puts the password in the config file.
 `aarch64`), with a sha256 each, and `tools/install-backup.sh` downloads the one for the
 puller's architecture and refuses any other sha256. The same goes for age-plugin-yubikey
 where a restore will run, on arm64 too.
+
+## 11. As built (2026-12-03): where the code differs from §3–§8
+
+1. **The export reads the containers live, not from temporary Incus snapshots** (§3).
+   On dir storage an Incus snapshot is a full copy of the container's root filesystem;
+   every night, for every container, that costs far more disk and I/O than the few
+   megabytes exported. The export reads each part through `incus exec <c> -- tar`
+   instead. What that gives up: one point in time across a container. What it keeps: each
+   file is read whole, the manifest records what was read, and the outbox is swapped in
+   atomically (`mv --exchange`), so the puller never sees a half-written export. The parts
+   that change under load (web_root during a deploy, defcon's current hour) are at worst a
+   few seconds apart. If that ever matters, a snapshot of www alone before the site copy
+   is the fix.
+2. **Four sealed files instead of one `secrets.age`:** `secrets-host.age`,
+   `secrets-www.age`, `secrets-znc.age`, `secrets-logmon.age`, one per place the secrets
+   live, so a restore can decrypt and put back each one on its own.
+3. **The YubiKey plugin on the host:** encrypting to an `age1yubikey1…` recipient needs
+   `age-plugin-yubikey` (and `libpcsclite1`) on the host. No YubiKey and no secret: the
+   plugin only turns the recipient into a P-256 public key (verified in the lab without a
+   device). Pinned: `[backup].yubikey_plugin_file` / `yubikey_plugin_sha256`.
+4. **restore.sh has two actions:** `files` (before install.sh: the config copy and the
+   host's secrets back to their paths) and `apply` (after install.sh, into the
+   containers). The zone serial is max(backup + 1, today's YYYYMMDD01, installed + 1); an
+   installed zone equal to the backup's with a serial not below it is left alone (so a
+   second run changes nothing). Caddy's data is compared by its CA (`pki/`) and ACME
+   accounts (`acme/`) only: Caddy renews `certificates/` by itself.
+5. **The pull** lists the export first (`rsync --list-only`), refuses it above the cap,
+   then fetches exactly the listed files (`--files-from`, `--max-size`). Empty directories
+   aren't pulled (an empty web_root comes back as `site-meta.tsv` with no lines; restore.sh
+   handles that).
+6. **Retention:** restic ≥ 0.17 also keeps the oldest snapshot while a `--keep-*` rule
+   isn't used up (lab case 5 models it).
+7. **Lab case 8** (the DEFCON 1 rebuild with a new WireGuard key) needs crash's `wg-lab`
+   re-keyed with sudo during the run; it is a manual procedure for now
+   ([sysop.md#restore](../sysop.md#restore), "After DEFCON 1").

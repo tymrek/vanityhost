@@ -331,32 +331,78 @@ canary). Per-peer `role = "viewer"` firewall and sshd restrictions are planned f
 
 ## Backup and restore
 
-**There is no automated off-box backup tool in vanityhost yet.** Off-box backups and tested
-restores are planned ([ROADMAP.md#p1--first-customer-pilot-between-m1-and-m2](ROADMAP.md#p1--first-customer-pilot-between-m1-and-m2)
-and [ROADMAP.md#defcon-doctrine-decided-2026-12-01-defcon-041](ROADMAP.md#defcon-doctrine-decided-2026-12-01-defcon-041)).
-Incus snapshots live on the same host disk and do not protect against host loss or
-compromise.
+The host exports every night; your puller keeps the history ([install.md#11-backup](install.md#11-backup),
+[install.md#the-backup-puller-vh-backup](install.md#the-backup-puller-vh-backup); the design:
+[design/backup.md](design/backup.md)). Incus snapshots are not a backup: they live on the same
+disk.
 
-**What to back up off-box yourself today:**
+**Daily:** nothing, while nothing alerts. The host's side alerts through defcon
+([backup-export-failed](runbook.md#backup-export-failed), [backup-overdue](runbook.md#backup-overdue));
+the puller's side posts its own ([backup-failed](runbook.md#backup-failed),
+[backup-anomaly](runbook.md#backup-anomaly)). The digest shows `backup: last good …` when it
+runs on the puller.
 
-- **Configuration (git-ignored):** the host's `config.toml` (generated once by
-  `tools/new-config`; keep it and never regenerate it for the same host), `private.toml` /
-  `docs/private/`, and workstation configs (`~/.config/clusterwatch/config.toml`,
-  `~/.config/vh-digest/*.toml`).
-- **Secrets (never in `config.toml` or git):** `[wireguard].private_key_file`,
-  `[secrets].alerts_file` (inside `logmon`), `[secrets].znc_config_file` (plus live edits
-  in `[roles.znc].datadir/configs/znc.conf` and `znc.pem` inside the `znc` container),
-  `[secrets].honey_creds_file`, `[viewers].authorized_keys_file`, and
-  `[defcon].pull_authorized_keys_file`.
-- **Site content and logs:** `[site].web_root` inside `[roles.www].name` (Caddy ACME
-  certificates can be re-issued on rebuild, subject to CA rate limits), and
-  `[logging].remote_dir` / `[defcon].out_dir` in `logmon` (`vh-digest` already mirrors
-  `[defcon].out_dir` into `local_dir` on the workstation).
+**Monthly:** `vh-backup --config ~/.config/vh-backup/<name>.toml status` (the last check
+`ok`); a test restore of the latest snapshot into `/tmp` (step 1 below, with the YubiKey),
+then `shred -u` the secrets. **Yearly:** the same with the paper key.
 
-**Restore / rebuild:** on a clean Debian 13 server, place `config.toml`, the secrets files,
-the authorized keys files and the pinned defcon binary (`[defcon].binary_file`), run
-`sudo ./install.sh -c config.toml` ([install.md](install.md)), restore `[site].web_root`
-content, verify `sudo phases/10-selftest.sh -c config.toml apply --report-only`, and point
-DNS to the restored host. After a **DEFCON 1** compromise, do not restore keys or secrets
-from the compromised host — rotate every secret and rebuild clean
-([runbook.md#what-defcon-1-means-for-you-in-every-case](runbook.md#what-defcon-1-means-for-you-in-every-case)).
+What's in the export, and what isn't: [install.md#11-backup](install.md#11-backup). Received
+logs (`[logging].remote_dir`) are not backed up; after an incident, copy them as evidence
+([runbook.md#defcon-1](runbook.md#defcon-1)). Also keep, outside the backup: the pinned defcon
+binary (its source tarball is in `~/cluster_docs`), and for a YubiKey recipient the pinned
+age-plugin-yubikey binary for the host.
+
+## Restore
+
+The same steps whether the old server died or you move to new hardware. On new hardware with
+a new /29, edit the restored config first ([migration.md](migration.md), part B).
+
+1. **On the puller** (or your workstation with the same config): restore a snapshot and decrypt
+   its secrets with the YubiKey (or the paper key):
+
+       vh-backup --config ~/.config/vh-backup/<name>.toml restore --to /tmp/r --secrets ~/.config/vh-backup/yubikey-identity.txt
+       # a given snapshot: --snapshot ID (restic snapshots: see below); the default is latest
+
+   It checks every file against the manifest, decrypts `secrets-*.age` into `/tmp/r/secrets/`
+   (0700) and says that the directory holds every secret of the host.
+2. **On the new server**, fresh Debian 13: clone vanityhost at the manifest's version
+   (`grep '"vanityhost"' /tmp/r/manifest.json`), copy `/tmp/r` over (`rsync -a` over SSH, into a
+   0700 directory, e.g. `/root/restore`), then put the files back before installing:
+
+       sudo phases/restore.sh -c /root/restore/config/files/etc/vanityhost/backup/config.toml files --from /root/restore
+
+   It puts the config copy, the WireGuard conf, the authorized-keys and recipients files and
+   the host's secrets (the WireGuard private key, ZNC and honey secrets: 0600 root) back where
+   the config names them; a different existing file is refused unless `--force`. Then place
+   the pinned defcon binary at `[defcon].binary_file` (and the age-plugin-yubikey binary at
+   `[backup].yubikey_plugin_file`). With the old WireGuard key back, your tunnel config works
+   unchanged.
+3. `sudo ./install.sh -c /etc/vanityhost/backup/config.toml` (the normal install, with its
+   confirms; [install.md](install.md)).
+4. Into the containers:
+
+       sudo phases/restore.sh -c /etc/vanityhost/backup/config.toml apply --from /root/restore
+
+   web_root with its owners and modes (refused if web_root holds something else, unless
+   `--force`); Caddy's data (its ACME account and certificates: no new certificates, no CA
+   rate limits); the zone, its serial raised to max(backup + 1, today's YYYYMMDD01, the
+   installed + 1) so the secondaries take it, checked with `named-checkzone` and served;
+   ZNC's live config; the alerts file; defcon's summaries (missing ones only). A second run
+   changes nothing.
+5. `sudo phases/10-selftest.sh -c /etc/vanityhost/backup/config.toml apply`, then point DNS at
+   the host if its address changed.
+6. `shred -u` everything under `/root/restore/secrets` and `/tmp/r/secrets`.
+
+**After DEFCON 1** ([runbook.md#what-defcon-1-means-for-you-in-every-case](runbook.md#what-defcon-1-means-for-you-in-every-case)):
+rebuild clean, don't restore the compromise. Restore **without `--secrets`** from a snapshot
+taken **before** the earliest suspicious event, and read `restic diff` from it to the newest
+before anything goes live:
+
+    restic -r <repository> snapshots                 # with RESTIC_PASSWORD_FILE or _COMMAND as in the config
+    restic -r <repository> diff <before> <latest>    # what changed in site/ since
+    vh-backup --config … restore --snapshot <before> --to /tmp/r
+
+Then new keys and credentials for everything (a new WireGuard key: every peer gets a new
+config; new Discord, ntfy, ZNC and honey credentials; `restore.sh files` skips the host
+secrets it doesn't have and says so), Caddy gets new certificates by itself, and the rest is
+steps 2–6.

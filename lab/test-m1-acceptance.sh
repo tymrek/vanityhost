@@ -40,10 +40,8 @@ SSH=(ssh -o BatchMode=yes -o ConnectTimeout=10 -o UserKnownHostsFile="$HERE/vbox
 . "$HERE/testlib.sh"
 run() { "${LAB[@]}" run "$@"; }
 indent() { sed 's/^/    /'; }
-tunnel_wait() {
-  local t0=$SECONDS
-  until timeout 3 bash -c "</dev/tcp/$VM_WG/22" 2>/dev/null; do [[ $((SECONDS - t0)) -lt 90 ]] || return 1; sleep 3; done
-}
+# shellcheck source=lab/installlib.sh
+. "$HERE/installlib.sh"
 
 hr "1. a fresh VM and what the operator places before installing"
 "${LAB[@]}" restore 04-wireguard 2>&1 | grep -v '%' | tail -n 1
@@ -58,36 +56,8 @@ run sh -c "install -d -m 0700 /etc/wireguard && install -m 0600 -o root -g root 
 ok "secrets, defcon binary and the lab WireGuard key in place (not printed)"
 
 hr "2. install.sh until it is done"
-# Each run is its own SSH session. A run that stops for a confirm (exit 3) keeps its session
-# open (the remote command sleeps after install.sh), as the operator keeps theirs: the next
-# run, a NEW session over the path the phase switched to (04: the tunnel), confirms while
-# the applying one is still open; only then is the old session closed.
-via=""
-rc=1
-prev=""          # the local ssh of the session that applied, kept open
-B=$HERE/vbox/build
-for n in 1 2 3 4 5 6; do
-  echo "    -- run $n${via:+ (over the tunnel, $via)}"
-  if [[ -n $via ]]; then
-    "$HERE/route-guard.sh" "$via" >/dev/null && tunnel_wait || { bad "no SSH over the tunnel"; break; }
-  fi
-  log=$B/m1-run$n.log
-  : > "$log"
-  VH_LAB_VIA=$via "${LAB[@]}" run bash -c "./install.sh -c $CFG; echo INSTALL_RC=\$?; sleep 900" > "$log" 2>&1 &
-  cur=$!
-  for _ in $(seq 900); do grep -q '^INSTALL_RC=' "$log" && break; kill -0 "$cur" 2>/dev/null || break; sleep 2; done
-  rc=$(sed -n 's/^INSTALL_RC=//p' "$log"); rc=${rc:-1}
-  grep -E '^install\.sh: |  FAIL  |  done: ' "$log" | indent
-  # the previous applying session can go now: this run has confirmed (or failed)
-  if [[ -n $prev ]]; then kill "$prev" 2>/dev/null || true; wait "$prev" 2>/dev/null || true; fi
-  prev=$cur
-  case $rc in
-    0) break ;;
-    3) if grep -q 'OVER THE WIREGUARD TUNNEL' "$log"; then via=$VM_WG; else via=""; fi ;;
-    *) break ;;
-  esac
-done
-if [[ -n $prev ]]; then kill "$prev" 2>/dev/null || true; wait "$prev" 2>/dev/null || true; fi
+install_until_done "$CFG" "$VM_WG" "$HERE/vbox/build/m1"
+rc=$INSTALL_RC n=$INSTALL_RUNS
 [[ $rc -eq 0 ]] && ok "install.sh finished after $n run(s) (each confirm from a new SSH session with the applying one open; 04 over the tunnel)" ||
   bad "install.sh didn't finish (last exit $rc)"
 

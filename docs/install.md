@@ -82,6 +82,7 @@ Every phase is idempotent and records itself in `/var/lib/vanityhost/state`.
 | 08-defcon | defcon in logmon | 07, a pinned defcon binary |
 | 09-viewers | viewer scripts, sudoers, the restricted viewer user | 07 (08 for defconlog) |
 | 10-selftest | checks that everything above does what it promised | all |
+| 11-backup | the nightly sealed export and its read-only pull user (`[backup].enabled`) | 10, age recipients, the puller's key |
 
 ---
 
@@ -228,7 +229,9 @@ check passes; results in `/run/vanityhost-selftest.txt`).
   viewer user; every container running on the right bridge; the log pipeline end to end (a
   fresh heartbeat from every sender reaches logmon) and the log caps; defcon (the pinned
   binary, its config, its heartbeat); each service answering (www with its headers, ns with
-  the installed serial, OpenCanary on the canary and honey, znc).
+  the installed serial, OpenCanary on the canary and honey, znc); with `[backup].enabled`, once
+  11-backup has run, the export (timer, fresh, matching its manifest, secrets only as
+  ciphertext, the pull user's forced command).
 - `redteam` — the active red-team round (`tests/active`): honeypot egress, a new account, a
   forged log line from the honeypot, lateral movement www → znc, a canary hit, a stale DNS
   secondary. **These raise real alerts** (the canary hit is DEFCON 1): the phase refuses
@@ -239,3 +242,146 @@ check passes; results in `/run/vanityhost-selftest.txt`).
 **Check:** `sudo phases/10-selftest.sh -c config.toml apply` ends with `N passed, 0 failed`;
 `status` shows the last results. In the lab, `lab/test-10-selftest.sh` also scans the public
 addresses from outside (only the expected ports open) and runs the red-team round.
+
+## 11-backup
+
+The off-box backup ([design/backup.md](design/backup.md)). **The host only exports**; a
+puller you run elsewhere (default: an always-on box at your home, over WireGuard) pulls the
+export read-only and keeps the history in restic. No key that decrypts or writes a backup is
+ever on the host: secrets are sealed with age to **public** recipients, and the restic
+password lives only on the puller. `[backup].enabled = false` (the default): the phase
+stops and disables the export timer and changes nothing else. Required for P1 customers.
+
+**Does:**
+
+1. Installs `age`, `rsync` (for `rrsync`) and `python3`; with a YubiKey recipient also
+   `libpcsclite1` and the pinned `age-plugin-yubikey` (`[backup].yubikey_plugin_file`,
+   checked against `yubikey_plugin_sha256`, installed as `/usr/local/bin/age-plugin-yubikey`).
+   The plugin is needed to *encrypt* to a YubiKey recipient; the YubiKey itself never comes
+   near the host.
+2. Checks `[backup].recipients_file`: one age recipient per line; refuses anything that looks
+   like a secret key (`AGE-SECRET-KEY-`, `AGE-PLUGIN-`); warns below two recipients; a test
+   encryption to all of them must work.
+3. Creates the pull user `[backup].pull_user` (`vhbackup`; system user, no password,
+   root-owned home). Its `authorized_keys` is built from `[backup].pull_authorized_keys_file`
+   with `restrict,command="/usr/bin/rrsync -ro <outbox_dir>"`: it can read the outbox and
+   nothing else. sshd's `AllowUsers` gains it (`sshd -t` first). defcon raises `user-added`
+   (DEFCON 2) once when the user is created: expected, ✅ it.
+4. Installs `/usr/local/sbin/vh-backup-export`, `/etc/vanityhost/backup.env` (paths only),
+   a copy of the config it ran with (`/etc/vanityhost/backup/config.toml`), and
+   `vh-backup-export.timer` (`[backup].schedule`, default 02:30, randomised by 15 min).
+5. Runs the first export if there is none.
+
+**The export** (`/var/backups/vanityhost/current`, `root:vhbackup 0750`, replaced
+atomically each night, one export, no history on the host): `manifest.json` (every file's
+size and sha256, versions), `config/` (the config copy, the WireGuard conf, the
+authorized-keys and recipients files), `site/` + `site-meta.tsv` (web_root, read live from
+www, with every path's owner and mode), `dns/` (the installed zone), `defcon/` (summaries,
+heartbeat, level), and four sealed files: `secrets-host.age` (WireGuard private key, ZNC and
+honey secrets), `secrets-www.age` (Caddy's data: ACME account, certificates, CA),
+`secrets-znc.age` (ZNC's live znc.conf and znc.pem), `secrets-logmon.age` (the alerts
+file). It logs `vh-backup-export: ok …` or `FAILED <part>: …` to syslog local6, forwarded
+to logmon: defcon alerts [backup-export-failed](runbook.md#backup-export-failed), and
+[backup-overdue](runbook.md#backup-overdue) when no pull completes for
+`[backup].overdue_hours`.
+
+### Before you run it: the two keys
+
+Two recipients, so that **losing either one loses nothing**:
+
+- **The YubiKey** (a YubiKey 5, PIV): your everyday restore identity. On your workstation
+  (`apt install age pcscd`, the pinned plugin: `tools/install-backup.sh --yubikey` installs
+  it), with the YubiKey plugged in:
+
+      age-plugin-yubikey --generate --slot 1 --name vanityhost --pin-policy once --touch-policy always
+      age-plugin-yubikey --list          # the recipient: age1yubikey1…
+      age-plugin-yubikey --identity --slot 1 > ~/.config/vh-backup/yubikey-identity.txt
+
+  The identity file is a stub that points at the key on the YubiKey (useless without the
+  device and its PIN); keep it on the puller and the workstation, never on the host.
+  Change the PIV PIN, PUK and management key from their defaults (`ykman piv access …`)
+  before you rely on it.
+- **The paper key**: the recovery identity, kept offline. On an offline machine (or a live
+  USB), never on the host:
+
+      age-keygen -o paper.agekey          # prints "Public key: age1…"
+      lp paper.agekey                     # or copy the three lines by hand; qrencode -t ANSI < paper.agekey for a QR
+      shred -u paper.agekey
+
+  Print it twice; keep the copies in two places (a safe, a deposit box). The page holds the
+  `AGE-SECRET-KEY-1…` line: whoever has it reads every backed-up secret. To use it, type it
+  into a file only you can read (`umask 077`), restore, `shred -u` the file.
+
+Put both **public** recipients in `[backup].recipients_file` on the host
+(`/etc/vanityhost/backup_recipients`, one per line, `#` comments allowed), and the puller's
+public SSH key (`ssh-keygen -t ed25519 -f ~/.ssh/vhbackup_ed25519 -N ''` on the puller) in
+`[backup].pull_authorized_keys_file`. For a YubiKey recipient, also download the pinned
+plugin for the host's architecture to `[backup].yubikey_plugin_file` and set
+`yubikey_plugin_sha256` (the sha256 of the unpacked binary; the release tarballs' are in
+`tools/install-backup.sh`).
+
+**Check:** `sudo phases/11-backup.sh -c config.toml status`;
+`journalctl -t vh-backup-export -n 2` shows `ok …`; `ls -la /var/backups/vanityhost/current`;
+from the puller: `rsync -e 'ssh -i ~/.ssh/vhbackup_ed25519' --list-only vhbackup@<host tunnel address>:./`
+lists the export, and `ssh -i ~/.ssh/vhbackup_ed25519 vhbackup@<host tunnel address> id` is
+refused by rrsync. A second run reports `0 changed`.
+
+## The backup puller (vh-backup)
+
+`vh-backup` (`components/backup`) pulls the export over WireGuard, checks it against its
+manifest, stores it in a restic repository, copies it to a second repository, applies
+retention and checks the data now and then. It runs as your own user from a systemd user
+timer, one config per cluster (`~/.config/vh-backup/<name>.toml`). For P1 customers, your
+puller pulls theirs (one config each).
+
+**Where:** an always-on box at home (the default: an arm64 board such as an Orange Pi,
+headless, Debian or Armbian), or your workstation. It needs WireGuard to the host (a
+`[[wireguard.peers]]` entry with `ssh_to_host`), `rsync bzip2 curl python3`, and disk for
+the repository.
+
+1. **Install** (as yourself, no sudo):
+
+       /path/to/vanityhost/tools/install-backup.sh --name <name> [--yubikey]
+
+   It downloads the **pinned restic 0.19.1** for this machine's architecture (x86_64 or
+   aarch64) and refuses it unless both the download's and the binary's sha256 match the
+   pins (`components/backup/config.example.toml`, `[restic_sha256]`); `vh-backup` checks
+   the binary's sha256 again on every run. `--yubikey` adds the pinned age-plugin-yubikey
+   (restores with the YubiKey need it and `pcscd`).
+2. **Headless box:** `sudo loginctl enable-linger $USER` once, or the user timer only runs
+   while you're logged in.
+3. **The repository password** (never in the config). Generate one
+   (`openssl rand -base64 32`), keep a copy with the paper key (without it the repository
+   is unreadable), then one of:
+   - desktop: `secret-tool store --label 'vh-backup <name>' vh-backup <name>` and
+     `password_command = "secret-tool lookup vh-backup <name>"` (needs a desktop keyring);
+   - **headless** (the home box): a file only you can read:
+     `(umask 077; cat > ~/.config/vh-backup/<name>.pass)` and
+     `password_file = "~/.config/vh-backup/<name>.pass"` (vh-backup refuses it unless it is
+     yours and 0600/0400);
+   - or systemd-creds (encrypted to the machine's TPM or host key):
+     `systemd-creds --user encrypt --name=vh-backup - ~/.config/vh-backup/<name>.cred`, then
+     `password_command = "systemd-creds --user decrypt --name=vh-backup ~/.config/vh-backup/<name>.cred -"`.
+4. **The second copy** (`copy_to`; **required for P1 customers**: `require_copy = true`,
+   optional for your own cluster): an S3-compatible bucket with **versioning and object
+   lock**, retention at least the monthly keep (12 months). Backblaze B2 is the default:
+   create a bucket with object lock enabled, an application key limited to it, then
+   `copy_to = "s3:https://s3.<region>.backblazeb2.com/<bucket>/<name>"` and
+   `AWS_ACCESS_KEY_ID=…` / `AWS_SECRET_ACCESS_KEY=…` in `copy_env_file` (0600). Any
+   S3-compatible endpoint works. The copy has its own password (`copy_password_file` or
+   `copy_password_command`).
+5. **The host's key:** `ssh-keyscan -t ed25519 <host tunnel address> >
+   ~/.config/vh-backup/<name>.known_hosts` over the tunnel, compare its fingerprint with
+   `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the host, set `known_hosts`.
+6. **Alerts:** `webhook_file` (a Discord webhook URL) and/or `ntfy_file` (an ntfy topic
+   URL), files 0600. [backup-failed](runbook.md#backup-failed) and
+   [backup-anomaly](runbook.md#backup-anomaly) go there.
+7. **First run:** `vh-backup --config ~/.config/vh-backup/<name>.toml init`, then `… run`
+   (`ok: snapshot …`), then `systemctl --user daemon-reload && systemctl --user enable --now
+   vh-backup-<name>.timer` (04:00 UTC, after the host's export).
+8. **Prove a restore** before you rely on it: `vh-backup --config … restore --to /tmp/r
+   --secrets ~/.config/vh-backup/yubikey-identity.txt` (touch the YubiKey), check the files,
+   `shred` `/tmp/r/secrets`. Do it once with the paper key too.
+
+The digest can show the last backup: `backup_state_file` in its config, when it runs on the
+same machine ([digest.md](digest.md)).

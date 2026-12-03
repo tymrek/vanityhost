@@ -12,6 +12,10 @@ local_dir = "~/vh-digest/spool"
 digest_dir = "~/vh-digest/digests"
 webhook_file = ""          # a 0600 file holding a Discord webhook URL; "" = write the file only
 host_label = "host"        # how the host is called in the disk line
+# The backup line (vh-backup on this same machine: the home puller can run the digest too).
+# "" = no line. Older than backup_stale_hours (or never): "**backup: NONE for N days**".
+backup_state_file = ""                  # e.g. "~/.local/state/vh-backup/<name>.json"
+backup_stale_hours = 36
 
 [llm]
 # Who writes the prose above the numbers. "none" (default): a plain-text template, no model,

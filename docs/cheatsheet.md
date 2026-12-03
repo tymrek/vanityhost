@@ -71,3 +71,19 @@ only these, through vh-view).
 | `journalctl --user -u vh-digest-NAME -n 20` | the last run's messages |
 | `ls ~/vh-digest/digests/` | every digest written |
 | `python3 -I components/digest/test_digest.py` | the offline test (no network, no model) |
+
+## Backup ([install.md#11-backup](install.md#11-backup), restore: [sysop.md#restore](sysop.md#restore))
+
+| Command | What it does |
+|---|---|
+| `sudo phases/11-backup.sh -c config.toml apply` | (host) the export timer, the pull user, the sealed export (`[backup].enabled`) |
+| `sudo phases/11-backup.sh -c config.toml export` · `status` | (host) export now · timer, current export, recipients |
+| `journalctl -t vh-backup-export -n 5` | (host) the last exports: `ok …` or `FAILED <part>: …` |
+| `tools/install-backup.sh --name NAME [--yubikey] [--enable]` | (puller) install vh-backup + the pinned restic for this architecture (your user, no sudo) |
+| `vh-backup --config ~/.config/vh-backup/NAME.toml init` · `run` · `status` | (puller) create the repository (and the copy) · pull and store now · the last good run, error, check |
+| `vh-backup --config … restore --to /tmp/r [--snapshot ID] --secrets IDENTITY` | (puller) restore and check a snapshot; with an identity (YubiKey stub or paper key file) decrypt the secrets into `/tmp/r/secrets` |
+| `restic -r REPO snapshots` · `diff A B` · `snapshots --tag anomaly` | (puller, with `RESTIC_PASSWORD_FILE`) the history · what changed · the anomaly snapshots |
+| `age-plugin-yubikey --list` | (workstation, YubiKey in) the YubiKey's recipient for `[backup].recipients_file` |
+| `sudo phases/restore.sh -c CONFIG files --from DIR` | (new server, before install.sh) the config files and host secrets back |
+| `sudo phases/restore.sh -c CONFIG apply --from DIR` | (after install.sh) site, Caddy data, zone (serial raised), ZNC, alerts file, summaries |
+| `python3 -I components/backup/test_backup.py` · `lab/test-backup.sh` | the offline tests · the lab cases |

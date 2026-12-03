@@ -11,6 +11,7 @@ and a URI carrying an instruction) and a local HTTP server standing in for each 
      neither planted string reaches the model; the model's answer is the prose
   3. a provider failing (HTTP 500): the digest still comes out, template prose + a note
   4. config errors: unknown key, unknown provider, anthropic without a key file -> exit 2
+  5. the backup line from vh-backup's state file: a recent good run, then a stale one (NONE, bold)
 Exit: 0 all passed · 1 a check failed.
 """
 import http.server
@@ -30,7 +31,7 @@ SEEN = []          # (path, headers, body) per request
 MODE = {"fail": False}
 
 
-N_CHECKS = [0]   # every check counts; the run must reach 8 exactly
+N_CHECKS = [0]   # every check counts; the run must reach 10 exactly
 
 
 def ok(m):
@@ -174,8 +175,22 @@ def main():
                            ("anthropic without api_key_file", base + '[llm]\nprovider = "anthropic"\n')):
             r = run(d, conf)
             (ok if r.returncode == 2 else bad)(f"config error: {what} -> exit 2 ({r.stderr.strip()[:80]})")
+        # 5. the backup line
+        import time
+        stf = os.path.join(d, "backup-state.json")
+        with open(stf, "w") as f:
+            json.dump({"last_good": int(time.time()) - 3600, "last_snapshot": "1a2b3c4d5e6f", "last_bytes": 412_000_000,
+                       "last_check": int(time.time()) - 86400, "last_check_result": "ok"}, f)
+        r = run(d, f'backup_state_file = "{stf}"\n' + base)
+        (ok if r.returncode == 0 and "backup: last good " in r.stdout and "snapshot 1a2b3c4d, 412 MB, check ok" in r.stdout else bad)(
+            "backup line: the last good backup from the state file")
+        with open(stf, "w") as f:
+            json.dump({"last_good": int(time.time()) - 3 * 86400, "last_error": "restic backup exited 1"}, f)
+        r = run(d, f'backup_state_file = "{stf}"\n' + base)
+        (ok if r.returncode == 0 and "**backup: NONE for 3.0 days**; last error: restic backup exited 1" in r.stdout else bad)(
+            "backup line: none for 3 days -> NONE, in bold, with the last error")
     srv.shutdown()
-    count_ok(8)
+    count_ok(10)
     if FAILED:
         print(f"FAILED: {len(FAILED)}")
         return 1

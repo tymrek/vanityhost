@@ -45,6 +45,8 @@ DEFAULTS = {
     "digest_dir": "~/vh-digest/digests",
     "webhook_file": "",                     # "" = write the file only
     "host_label": "host",                   # how the host is named in the disk line
+    "backup_state_file": "",                # vh-backup's state file on this machine ("" = no backup line)
+    "backup_stale_hours": 36,               # no good backup for longer: the line says NONE, in bold
 }
 LLM_DEFAULTS = {
     "provider": "none",          # none | ollama | openai-compatible | anthropic
@@ -81,7 +83,7 @@ def load_config(path):
         llm.update(data.get("llm", {}))
     elif path != os.path.expanduser("~/.config/vh-digest/config.toml"):
         raise ConfigError(f"{path}: no such file")
-    for k in ("ssh_key", "known_hosts", "local_dir", "digest_dir", "webhook_file"):
+    for k in ("ssh_key", "known_hosts", "local_dir", "digest_dir", "webhook_file", "backup_state_file"):
         cfg[k] = os.path.expanduser(cfg[k]) if cfg[k] else ""
     llm["api_key_file"] = os.path.expanduser(llm["api_key_file"]) if llm["api_key_file"] else ""
     if llm["provider"] not in PROVIDERS:
@@ -196,6 +198,29 @@ def heartbeat_line(cfg, hb, now=None):
             f"{hb.get('disk_pct', '?')}% used, log archive {hb.get('remote_logs_mb', '?')} MB")
 
 
+def backup_line(cfg, now=None):
+    """From vh-backup's state file (docs/design/backup.md §5); None when not configured."""
+    if not cfg.get("backup_state_file"):
+        return None
+    now = now or time.time()
+    try:
+        with open(cfg["backup_state_file"], encoding="utf-8") as f:
+            st = json.load(f)
+    except (OSError, json.JSONDecodeError):
+        st = {}
+    fmt = lambda t: dt.datetime.fromtimestamp(t, dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")  # noqa: E731
+    good = st.get("last_good") or 0
+    if not good or now - good > cfg["backup_stale_hours"] * 3600:
+        since = f"for {(now - good) / 86400:.1f} days" if good else "ever (no good run in the state file)"
+        err = f"; last error: {str(st.get('last_error'))[:160]}" if st.get("last_error") else ""
+        return f"**backup: NONE {since}**{err} (docs/runbook.md#backup-failed)"
+    chk = st.get("last_check")
+    return (f"backup: last good {fmt(good)} (snapshot {str(st.get('last_snapshot', '?'))[:8]}, "
+            f"{(st.get('last_bytes') or 0) / 1e6:.0f} MB, check "
+            f"{(st.get('last_check_result') or '?') + ' ' + fmt(chk)[:10] if chk else 'not yet'})"
+            + (f"; ANOMALY: {st['last_anomaly']}" if st.get("last_anomaly") else ""))
+
+
 def numbers_block(cfg, day, s, prev, hb):
     def delta(lvl):
         if not prev:
@@ -207,6 +232,9 @@ def numbers_block(cfg, day, s, prev, hb):
         out.append(f"DEFCON {lvl} ({LEVEL_NAME.get(lvl, '?')}): {s['events_by_level'][lvl]}{delta(lvl)}")
     out.append(f"web visitor IPs: {s['web_distinct_visitor_ips']}")
     out.append(heartbeat_line(cfg, hb))
+    bl = backup_line(cfg)
+    if bl:
+        out.append(bl)
     if s["silent_hosts"]:
         out.append("silent hosts (host-silence): " + ", ".join(s["silent_hosts"]))
     if s["rules"]:

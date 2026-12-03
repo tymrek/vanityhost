@@ -392,6 +392,13 @@ def cmd_run(cfg):
     try:
         restic_ok(cfg)
         size = pull(cfg, state)
+        if os.environ.get("VH_BACKUP_TEST_HOOK") == "tamper":   # lab/test-backup.sh case 4 only
+            victim = sorted(p for p in os.listdir(os.path.join(cfg["staging_dir"], "dns")))[0]
+            with open(os.path.join(cfg["staging_dir"], "dns", victim), "r+b") as f:
+                b = f.read(1)
+                f.seek(0)
+                f.write(bytes([b[0] ^ 1]))
+            log(f"TEST HOOK: one byte of dns/{victim} changed in the staging directory")
         m = verify(cfg)
         age_h = (now - m["exported"]) / 3600
         if age_h > cfg["stale_hours"]:

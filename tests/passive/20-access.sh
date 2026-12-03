@@ -8,7 +8,10 @@ S=$(sshd -T 2>/dev/null)
 grep -qx 'passwordauthentication no' <<<"$S" && ok "sshd: no passwords" || bad "sshd allows passwords"
 grep -qx 'permitrootlogin no' <<<"$S" && ok "sshd: no root login" || bad "sshd allows root login"
 allowed=$(awk '$1 == "allowusers" {print $2}' <<<"$S" | sort | tr '\n' ' ')
-want=$(printf '%s\n' "$VH_HOST_ADMIN_USER" "${VH_VIEWERS_USER:-}" | grep . | sort | tr '\n' ' ')
+# 11-backup adds its pull user (it runs after 10: only once it has)
+pu=""
+[[ ${VH_BACKUP_ENABLED:-0} == 1 ]] && grep -q '^11-backup ok' /var/lib/vanityhost/state 2>/dev/null && pu=${VH_BACKUP_PULL_USER:-vhbackup}
+want=$(printf '%s\n' "$VH_HOST_ADMIN_USER" "${VH_VIEWERS_USER:-}" "$pu" | grep . | sort | tr '\n' ' ')
 [[ $allowed == "$want" ]] && ok "sshd AllowUsers: $allowed" || bad "sshd AllowUsers is '$allowed', expected '$want'"
 IF=$VH_WIREGUARD_INTERFACE
 if ip link show dev "$IF" >/dev/null 2>&1; then
