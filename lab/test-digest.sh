@@ -60,7 +60,8 @@ st=$(run incus exec logmon -- sh -c "
 printf '%s\n' "$st" | indent
 grep -q "^user: defcon$" <<<"$st" && ok "$PU: group defcon only" || bad "$PU's groups"
 grep -q "^ak: root root 644 1$" <<<"$st" && ok "authorized_keys/$PU root-owned 0644, the key forced to rrsync -ro $OUT" || bad "authorized_keys wrong"
-grep -q "^sshd: active .*allowusers $PU .*passwordauthentication no" <<<"$st" &&
+# sshd -T prints in its own order: each setting is checked on its own
+grep -q "^sshd: active " <<<"$st" && grep -q "allowusers $PU\b" <<<"$st" && grep -q "passwordauthentication no" <<<"$st" &&
   grep -q "permitrootlogin no" <<<"$st" && grep -q "allowtcpforwarding no" <<<"$st" &&
   ok "sshd active: AllowUsers $PU, no passwords, no root, no forwarding" || bad "sshd drop-in not in effect"
 
@@ -68,6 +69,8 @@ hr "2. vh-digest on crash pulls over WireGuard and writes the template digest"
 rm -rf "$D"
 install -d -m 0700 "$D"
 run incus exec logmon -- systemctl start defcon-heartbeat.service >/dev/null 2>&1 || true
+# after a snapshot restore the tunnel needs a handshake and sshd a moment: wait (≤ 60 s)
+for _ in $(seq 30); do timeout 3 bash -c "</dev/tcp/$LOGMON/22" 2>/dev/null && break; sleep 2; done
 ssh-keyscan -T 10 -t ed25519 "$LOGMON" 2>/dev/null > "$D/known_hosts" || true
 [[ -s $D/known_hosts ]] && ok "logmon's sshd answers over WireGuard ($LOGMON:22)" || bad "no ssh host key from $LOGMON over WireGuard"
 cat > "$D/config.toml" <<EOF
@@ -82,7 +85,9 @@ today=$(date -u +%F)
 dout=$(python3 -I components/digest/vh-digest --config "$D/config.toml" --date "$today" --dry-run 2>&1) && drc=0 || drc=$?
 printf '%s\n' "$dout" | head -20 | indent
 [[ -s $D/spool/heartbeat ]] && ok "the spool came over: heartbeat ($(find "$D/spool" -type f | wc -l) file(s))" || bad "nothing pulled"
-if [[ -f $D/spool/defcon-$today.jsonl ]]; then
+if grep -q 'pull from logmon failed\|rsync failed' <<<"$dout"; then
+  bad "vh-digest's pull failed, so its verdict on the summary proves nothing (rc $drc)"
+elif [[ -f $D/spool/defcon-$today.jsonl ]]; then
   [[ $drc -eq 0 ]] && grep -q 'prose: template' <<<"$dout" && grep -q '^heartbeat: ' <<<"$dout" &&
     ok "digest written with the template prose (provider none) and the heartbeat line" || bad "vh-digest rc $drc"
 else
@@ -100,8 +105,8 @@ fi
 ok "control: the pull key lists the spool over the tunnel"
 o=$(pssh "$PU@$LOGMON" id 2>&1) && orc=0 || orc=$?
 if grep -q 'uid=' <<<"$o"; then bad "a command ran: $o"
-elif [[ $orc -eq 0 ]]; then bad "'id' exited 0 without output: refused or not?"
-else ok "a command is refused (rrsync only, exit $orc): $(head -c 80 <<<"$o")"; fi
+elif [[ $orc -ne 0 ]] && grep -q 'rrsync error: .*does not run rsync' <<<"$o"; then ok "a command is refused by rrsync (exit $orc)"
+else bad "'id': not refused by rrsync (exit $orc): $(head -c 120 <<<"$o")"; fi
 echo x > "$D/up.txt"
 rsync -e "ssh -i $KEY -o IdentitiesOnly=yes -o BatchMode=yes -o UserKnownHostsFile=$D/known_hosts" "$D/up.txt" "$PU@$LOGMON:./" >/dev/null 2>&1 &&
   bad "an upload succeeded" || ok "an upload is refused (rrsync -ro)"

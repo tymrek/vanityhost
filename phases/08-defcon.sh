@@ -75,11 +75,17 @@ if bad or not keys:
     sys.exit(1)
 open(out, "w").write("".join(k + "\n" for k in keys))
 PY
-  ct_pkg "$C" openssh-server rsync || true
-  ct_x "$C" test -x /usr/bin/rrsync || fail "$C: /usr/bin/rrsync missing (Debian's rsync ships it since 12)"
-  if ct_x "$C" id -u "$PU" >/dev/null 2>&1; then unchanged "$C: user $PU"
-  else ct_x "$C" useradd --system --no-create-home --home-dir /nonexistent --shell /bin/sh --gid defcon "$PU"
-       changed "$C: system user $PU (group defcon: reads $OUT, nothing else)"; fi
+  # rrsync is a Python script and Debian's rsync only suggests python3: without it the forced
+  # command fails ("/usr/bin/rrsync: not found") and every pull with it
+  ct_pkg "$C" openssh-server rsync python3 || true
+  ct_x "$C" /usr/bin/rrsync -h >/dev/null 2>&1 || fail "$C: /usr/bin/rrsync doesn't run (missing, or python3 missing)"
+  # home = the spool (read-only to it): sshd chdirs there, no "Could not chdir" on every pull
+  if ! ct_x "$C" id -u "$PU" >/dev/null 2>&1; then
+    ct_x "$C" useradd --system --no-create-home --home-dir "$OUT" --shell /bin/sh --gid defcon "$PU"
+    changed "$C: system user $PU (group defcon: reads $OUT, nothing else)"
+  elif [[ $(ct_x "$C" getent passwd "$PU" | cut -d: -f6) != "$OUT" ]]; then
+    ct_x "$C" usermod --home "$OUT" "$PU"; changed "$C: $PU's home is $OUT"
+  else unchanged "$C: user $PU"; fi
   ct_x "$C" install -d -o root -g root -m 0755 /etc/ssh/authorized_keys
   ct_install_src "$C" "$WORK/pull_keys" "/etc/ssh/authorized_keys/$PU" 0644 || true
   cat > "$WORK/pull_sshd" <<SSHD
@@ -109,7 +115,7 @@ SSHD
 do_apply() {
   [[ $(incus list "$C" -f csv -c s 2>/dev/null) == RUNNING ]] || fail "logmon is not running (06-logmon first)"
   [[ -n $SHA ]] || fail "[defcon].binary_sha256 is empty: pin the binary you built (sha256sum)"
-  [[ -f $BIN ]] || fail "[defcon].binary_file $BIN not found on the host: build defcon 0.4.1 and place it there"
+  [[ -f $BIN ]] || fail "[defcon].binary_file $BIN not found on the host: build defcon (tools/build-defcon.sh) and place it there"
   local have
   have=$(sha256sum < "$BIN" | cut -d' ' -f1)
   [[ $have == "$SHA" ]] || fail "$BIN has sha256 $have, not [defcon].binary_sha256 $SHA: refusing"

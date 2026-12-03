@@ -101,6 +101,13 @@ Fix the cause and run the phase again: every phase is idempotent.
 session (04: over the tunnel) within `[firewall].confirm_timeout_s`; the rollback timer
 restored the previous state on purpose. Run `apply` again and confirm in time.
 
+## digest pull
+
+**`/usr/bin/rrsync: not found`** from `vh-digest` or `rsync --list-only`: rrsync is a Python
+script, and Debian's rsync only suggests python3. 08-defcon installs python3 with rsync and
+checks `rrsync -h` runs (since 2026-12-03); on an older install re-run
+`sudo phases/08-defcon.sh -c config.toml apply`.
+
 ## selftest
 
 **A FAIL about the test itself** — `<test>: no check ran`, `printed no result (exit N)`,

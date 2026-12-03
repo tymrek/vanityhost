@@ -646,6 +646,14 @@ VM on crash, which stays on 23.10 for now.
       would otherwise land after T0 and pass for a detection. Lab (defcon 0.4.3, four rounds
       back to back): round 1 passes on alerts (x1), rounds 2-4 on counted repeats (e.g.
       honeypot-egress x9 was x2, x17 was x13); with no new event both rules give no proof.
+    - **Digest lab test passed (2026-12-03, 14 checks)** after fixes: 08 installs python3 for
+      rrsync (a Python script; Debian's rsync only suggests python3, so every pull failed with
+      "rrsync: not found") and checks `rrsync -h` runs; the pull user's home is the spool (no
+      "Could not chdir" on every pull; moved on existing installs). Test fixes: sshd -T
+      settings checked one by one (its own order); a "no summary yet" verdict FAILs when the
+      pull failed (was a silent pass); "a command is refused" requires rrsync's own refusal;
+      wait ≤ 60 s for logmon:22 after a restore. test-10's fresh() places the lab secrets
+      (08 now needs the pull key).
 , lab test pending (2026-12-03).**
       `components/digest/vh-digest` (stdlib Python, runs on the operator's workstation like
       production's logmon-digest): `[llm].provider = none | ollama | openai-compatible |

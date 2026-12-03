@@ -37,6 +37,7 @@ indent() { sed 's/^/    /'; }
 fresh() {
   "${LAB[@]}" restore 09-viewers 2>&1 | grep -v '%' || true
   "${LAB[@]}" push >/dev/null
+  "$HERE/lab-secrets.sh" >/dev/null   # an older snapshot may lack the digest's pull key, which 08 needs
   # the currently pinned defcon (a snapshot may hold an earlier build): 08 is idempotent
   "$HERE/lab-defcon.sh" >/dev/null
   "${LAB[@]}" run phases/08-defcon.sh -c lab/lab.toml apply >/dev/null
