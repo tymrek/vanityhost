@@ -83,8 +83,8 @@ renamed), so the host keeps one export, never a history:
 Not backed up, because install.sh rebuilds them from the config: container root
 filesystems, packages, OpenCanary venvs, nftables, rendered templates, the defcon binary
 (the manifest records its version and sha256; its source tarball is kept in
-`~/cluster_docs`). Received logs (`[logging].remote_dir`) are excluded by default
-(`[backup].include_logs = false`): they are large, and forensic copies after an incident
+`~/cluster_docs`). Received logs (`[logging].remote_dir`) are not backed up
+(decision 4): they are large, and forensic copies after an incident
 are a separate procedure (runbook, DEFCON 1).
 
 The plaintext secrets never touch the host's disk outside their usual place. The export
@@ -213,7 +213,6 @@ before it goes live. The runbook's DEFCON 1 entry gets this as a numbered list.
 | `recipients_file` | `""` (required when enabled) | age **public** recipients, one per line; `config.py check` fails if it holds anything that looks like an identity (`AGE-SECRET-KEY-`) |
 | `pull_user` | `"vhbackup"` | forced `rrsync -ro outbox_dir` |
 | `pull_authorized_keys_file` | `""` (required when enabled) | bare public keys, as the digest's |
-| `include_logs` | `false` | add `[logging].remote_dir` (large) |
 | `overdue_hours` | `36` | `backup-overdue` at DEFCON 3; twice this, DEFCON 2 |
 
 ## 8. Lab test plan (`lab/test-backup.sh`, every case FAILs on zero checks)
