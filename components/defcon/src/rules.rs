@@ -119,6 +119,14 @@ impl Rules {
                     }
                 }
                 "dnscheck" => Self::dnscheck(l.msg, &mut push),
+                "vh-backup-export" => {
+                    // vanityhost 11-backup: the nightly export on the host
+                    if let Some(why) = l.msg.strip_prefix("FAILED") {
+                        push(2, "backup-export-failed", l.host, format!("the nightly backup export on {} failed:{}", l.host, sanitize(why)));
+                    } else if l.msg.starts_with("ok ") {
+                        push(5, "backup-export-ok", l.host, format!("backup export on {}: {}", l.host, sanitize(l.msg)));
+                    }
+                }
                 "caddy-access" => self.caddy(l.msg, now, &mut push),
                 "opencanary" => self.canary(l.host, l.msg, now, &mut push),
                 _ => {}
@@ -170,6 +178,17 @@ impl Rules {
     }
 
     fn sshd(&self, msg: &str, push: &mut impl FnMut(u8, &'static str, &str, String)) {
+        // a backup pull: the pull user's session ran to its end (main tracks backup-overdue)
+        let pu = &self.cfg.backup_pull_user;
+        if !pu.is_empty() {
+            if let Some(rest) = msg.strip_prefix("Disconnected from user ") {
+                if rest.split(' ').next() == Some(pu.as_str()) {
+                    let ip = first_ipv4(rest).unwrap_or("").to_string();
+                    push(5, "backup-pull", &ip, format!("backup pull by {pu} from {ip} completed"));
+                    return;
+                }
+            }
+        }
         if let Some(c) = self.re_accept.captures(msg) {
             let (method, user, ip) = (&c[1], &c[2], &c[3]);
             if self.trusted.contains(ip) {
@@ -343,6 +362,24 @@ mod tests {
             r.process(l, 1000, &mut out);
         }
         out
+    }
+    #[test]
+    fn backup_lines() {
+        let cfg = Config { backup_pull_user: "vhbackup".into(), ..cfg_lab() };
+        let e = run_cfg(cfg.clone(), &[
+            "2026-12-03T02:31:00+00:00 irc vh-backup-export: FAILED site: incus exec www tar exited 2",
+            "2026-12-03T02:31:00+00:00 irc vh-backup-export: ok 41234567 bytes, manifest 1a2b",
+            "2026-12-03T03:00:01+00:00 irc sshd: Disconnected from user vhbackup 10.20.0.5 port 40000",
+            "2026-12-03T03:00:01+00:00 irc sshd: Disconnected from user admin 10.20.0.2 port 40001",
+        ]);
+        assert_eq!((e[0].rule, e[0].level, e[0].key.as_str()), ("backup-export-failed", 2, "irc"));
+        assert!(e[0].text.contains("incus exec www tar exited 2"));
+        assert_eq!((e[1].rule, e[1].level), ("backup-export-ok", 5));
+        assert_eq!((e[2].rule, e[2].level, e[2].key.as_str()), ("backup-pull", 5, "10.20.0.5"));
+        assert_eq!(e.len(), 3, "another user's disconnect is not a pull: {e:?}");
+        // no pull user configured: no pull events at all
+        let e = run_cfg(cfg_lab(), &["2026-12-03T03:00:01+00:00 irc sshd: Disconnected from user vhbackup 10.20.0.5 port 40000"]);
+        assert!(e.is_empty());
     }
     #[test]
     fn own_lines_raise_nothing() {

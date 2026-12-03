@@ -51,3 +51,12 @@ for 6 h unless they get worse.
   per hit). Suppression, paging, reminders and escalation are unchanged.
 - defcon never reads its own lines: a line from program `defcon` matches no rule and doesn't
   count as log traffic (log-silence) or as a sign of life from its host.
+
+## 0.4.4
+
+- Backup rules (vanityhost 11-backup): `vh-backup-export: FAILED <part>: …` is
+  **`backup-export-failed`** (DEFCON 2, keyed per host); `vh-backup-export: ok …` is
+  `backup-export-ok` (5). With `backup_pull_user` set, every `Disconnected from user <it>`
+  from sshd is a completed pull (`backup-pull`, 5); none for `backup_overdue_hours` (default
+  36, fractions allowed) is **`backup-overdue`** at DEFCON 3, at twice that DEFCON 2, each
+  once until the next pull. `backup_pull_user = ""` (the default): no pull rule.

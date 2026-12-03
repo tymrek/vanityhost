@@ -37,6 +37,11 @@ pub struct Config {
     /// Hosts that must be heard from (any line, heartbeats included), with the
     /// allowed silence in minutes. A host quiet for longer pages DEFCON 2.
     pub expect_hosts: BTreeMap<String, u64>,
+    /// The backup pull user on the host (vanityhost 11-backup): its completed SSH sessions
+    /// are the pulls; none for backup_overdue_hours is backup-overdue (DEFCON 3, at twice
+    /// that DEFCON 2). "" = no backup, no rule.
+    pub backup_pull_user: String,
+    pub backup_overdue_hours: f64,
 }
 
 #[derive(Deserialize, Clone)]
@@ -89,6 +94,8 @@ impl Default for Config {
             d1_repeat_minutes: 5,
             ack_poll_seconds: 30,
             keep_days: 30,
+            backup_pull_user: String::new(),
+            backup_overdue_hours: 36.0,
             attack_paths: s(&[
                 "wp-login", "wp-admin", "xmlrpc.php", "/.env", "/.git", "phpmyadmin", "/cgi-bin",
                 "../", "%2e%2e", "/etc/passwd", "/vendor/phpunit", "/boaform", "/actuator",

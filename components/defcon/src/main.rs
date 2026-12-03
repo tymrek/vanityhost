@@ -71,6 +71,8 @@ fn main() {
     let mut seen: HashMap<String, u64> = cfg.expect_hosts.keys().map(|h| (h.clone(), start)).collect();
     let mut quiet: HashSet<String> = HashSet::new();
     let mut last_host_check = start;
+    // backup-overdue: the last completed pull (a "backup-pull" event); defcon's start counts as one
+    let (mut last_pull, mut pull_alerted) = (start, 0u8);
     loop {
         let now = util::now();
         lines.clear();
@@ -94,8 +96,17 @@ fn main() {
             }
             rules.process(l, now, &mut evs);
         }
+        if evs.iter().any(|e| e.rule == "backup-pull") {
+            if pull_alerted != 0 {
+                eprintln!("defcon: backup pulls again");
+            }
+            (last_pull, pull_alerted) = (now, 0);
+        }
         if now >= last_host_check + 30 {
             last_host_check = now;
+            if let Some(ev) = backup_overdue(&cfg, now, last_pull, &mut pull_alerted) {
+                evs.push(ev);
+            }
             for (host, mins) in &cfg.expect_hosts {
                 let last = seen.get(host).copied().unwrap_or(start);
                 if now > last + mins * 60 {
@@ -143,6 +154,33 @@ fn main() {
     }
 }
 
+/// backup-overdue: DEFCON 3 once no pull completed for backup_overdue_hours, DEFCON 2 once
+/// at twice that; each at most once until the next pull.
+fn backup_overdue(cfg: &Config, now: u64, last_pull: u64, alerted: &mut u8) -> Option<Ev> {
+    if cfg.backup_pull_user.is_empty() || cfg.backup_overdue_hours <= 0.0 {
+        return None;
+    }
+    let limit = (cfg.backup_overdue_hours * 3600.0) as u64;
+    let age = now.saturating_sub(last_pull);
+    let level = if age > 2 * limit { 2 } else if age > limit { 3 } else { return None };
+    if *alerted != 0 && *alerted <= level {
+        return None;
+    }
+    *alerted = level;
+    Some(Ev {
+        level,
+        rule: "backup-overdue",
+        key: cfg.backup_pull_user.clone(),
+        host: "logmon".into(),
+        text: format!(
+            "no backup pull by {} for {:.1} h (limit {} h): the puller is off, can't reach the host, or pulls fail",
+            cfg.backup_pull_user,
+            age as f64 / 3600.0,
+            cfg.backup_overdue_hours
+        ),
+    })
+}
+
 fn run_replay(cfg: &Config, file: &str) {
     let f = std::fs::File::open(file).unwrap_or_else(|e| die(&format!("{file}: {e}")));
     let mut rules = Rules::new(cfg);
@@ -169,4 +207,22 @@ fn run_replay(cfg: &Config, file: &str) {
 fn die(msg: &str) -> ! {
     eprintln!("defcon: {msg}");
     std::process::exit(2);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn backup_overdue_levels() {
+        let cfg = Config { backup_pull_user: "vhbackup".into(), backup_overdue_hours: 1.0, ..Config::default() };
+        let mut a = 0u8;
+        assert!(backup_overdue(&cfg, 3600, 0, &mut a).is_none(), "at the limit: not yet");
+        let e = backup_overdue(&cfg, 3601, 0, &mut a).unwrap();
+        assert_eq!((e.rule, e.level, e.key.as_str()), ("backup-overdue", 3, "vhbackup"));
+        assert!(backup_overdue(&cfg, 5000, 0, &mut a).is_none(), "DEFCON 3 once");
+        assert_eq!(backup_overdue(&cfg, 7201, 0, &mut a).unwrap().level, 2);
+        assert!(backup_overdue(&cfg, 9000, 0, &mut a).is_none(), "DEFCON 2 once");
+        let off = Config::default();
+        assert!(backup_overdue(&off, 1_000_000, 0, &mut 0).is_none(), "no pull user: no rule");
+    }
 }
