@@ -1,0 +1,40 @@
+#!/bin/bash
+# /usr/local/bin/vh-view (@@{hostname}): the forced command of the restricted viewer user
+# @@{viewer_user} (authorized_keys: restrict,command="/usr/local/bin/vh-view"). It runs one
+# read-only viewer, as root through sudo (sudoers.d/viewers), and nothing else:
+#   weblog [-w] [-n N] · scopelog [-n N] · honeylog [-n N] · defconlog [-n N]
+#   attackcheck [N] · dnscheck
+# (only the viewers installed here: @@{viewer_names}). Anything else is refused and logged
+# at auth.warning with tag vh-view; the line names its runbook entry
+# (docs/runbook.md#vh-view-refused).
+set -u
+cmd=${SSH_ORIGINAL_COMMAND:-}
+refuse() {
+  logger -p auth.warning -t vh-view "refused for $(id -un) from ${SSH_CLIENT%% *}: ${cmd:0:120} (see docs/runbook.md#vh-view-refused)"
+  echo "vh-view: not allowed: $1" >&2
+  exit 1
+}
+[[ $cmd =~ ^[a-z0-9\ -]*$ ]] || refuse "only letters, digits, spaces and '-'"
+read -r -a a <<<"$cmd"
+[[ ${#a[@]} -ge 1 ]] || refuse "no command (this account has no shell)"
+name=${a[0]}
+args=("${a[@]:1}")
+[[ " @@{viewer_names} " == *" $name "* ]] || refuse "$name"
+num='^[0-9]{1,6}$'
+case $name in
+  weblog | scopelog | honeylog | defconlog)
+    i=0
+    while [[ $i -lt ${#args[@]} ]]; do
+      case ${args[$i]} in
+        -w) [[ $name == weblog ]] || refuse "$name -w"; i=$((i + 1)) ;;
+        -n) [[ ${args[$((i + 1))]:-} =~ $num ]] || refuse "$name -n needs a number"; i=$((i + 2)) ;;
+        *) refuse "$name ${args[$i]}" ;;
+      esac
+    done ;;
+  attackcheck)
+    [[ ${#args[@]} -eq 0 || ( ${#args[@]} -eq 1 && ${args[0]} =~ $num ) ]] || refuse "attackcheck takes one number" ;;
+  dnscheck)
+    [[ ${#args[@]} -eq 0 ]] || refuse "dnscheck takes no arguments" ;;
+  *) refuse "$name" ;;
+esac
+exec sudo -n "/usr/local/bin/$name" "${args[@]}"

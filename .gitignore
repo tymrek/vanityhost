@@ -7,3 +7,7 @@ docs/private/
 __pycache__/
 build/
 lab/vbox/build/
+
+# components: build output; clusterwatch's real settings
+components/*/target/
+components/clusterwatch/clusterwatch.toml

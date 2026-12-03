@@ -467,6 +467,12 @@ install = true
 # root-owned and accept only numeric arguments (weblog also -w: full path and user agent,
 # used by clusterwatch; dnscheck: none, or --syslog from its timer).
 passwordless_sudo = true
+# The restricted read-only viewer user (09-viewers): it can log in with SSH keys only and
+# run only the viewers above, through the forced command /usr/local/bin/vh-view. clusterwatch
+# connects as this user. Its keys are read from authorized_keys_file on the host (one public
+# key per line; 09 adds restrict,command="/usr/local/bin/vh-view" itself). "" = no user.
+user                 = "viewer"
+authorized_keys_file = "/etc/vanityhost/viewer_authorized_keys"
 default_lines = 10                  # weblog, scopelog, honeylog, defconlog: -n default
 attackcheck_default_minutes = 10
 attackcheck_web_tail_lines   = 200000   # access-log lines scanned per run

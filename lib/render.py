@@ -183,6 +183,9 @@ def build(cfg, serial):
         sshd_kbd=yn(r("host.sshd.kbd_interactive_authentication")),
         sshd_root=yn(r("host.sshd.permit_root_login")),
         sshd_x11=yn(r("host.sshd.x11_forwarding")),
+        # the restricted viewer user (09-viewers) logs in too; its forced command is vh-view
+        sshd_allow_users=" ".join([r("host.admin_user")] + (
+            [g("viewers.user")] if g("viewers.install", True) and g("viewers.user") else [])),
         sysctl_lines=[f"{k}={v}" for k, v in g("host.sysctl", {}).items()],
         uu_enabled="1" if g("host.unattended_upgrades", True) else "0",
     )
@@ -545,8 +548,20 @@ def manifest(cfg, ctx, roles):
             add(h, "/etc/systemd/system/dnscheck.timer", "host/etc/systemd/system/dnscheck.timer")
         for n in names:
             add(h, f"/usr/local/bin/{n}", f"host/usr/local/bin/{n}", "0755")
-        if g("viewers.passwordless_sudo", False):
-            ctx["viewer_paths"] = ", ".join(f"/usr/local/bin/{n}" for n in names)
+        paths = ", ".join(f"/usr/local/bin/{n}" for n in names)
+        vu = g("viewers.user", "")
+        if vu:
+            if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", vu) or vu in ("root", g("host.admin_user")):
+                raise RenderError(f"viewers.user {vu!r}: a new, plain user name (not root, not the admin user)")
+            ctx.update(viewer_user=vu, viewer_names=" ".join(names))
+            add(h, "/usr/local/bin/vh-view", "host/usr/local/bin/vh-view", "0755")
+        if g("viewers.passwordless_sudo", False) or vu:
+            ctx["admin_sudo_line"] = (f"{g('host.admin_user')} ALL=(root) NOPASSWD: {paths}"
+                                      if g("viewers.passwordless_sudo", False) else "")
+            ctx["viewer_sudo_lines"] = ([
+                "# the restricted viewer user: its only command is /usr/local/bin/vh-view (forced in",
+                "# authorized_keys), which validates the request and runs one of these (09-viewers)",
+                f"{vu} ALL=(root) NOPASSWD: {paths}"] if vu else [])
             add(h, "/etc/sudoers.d/viewers", "host/etc/sudoers.d/viewers", "0440")
         ctx["ac_web"] = fill(tpl("_parts/attackcheck-web.sh"), ctx, "attackcheck-web").rstrip("\n") if on("www") else ""
         ctx["ac_honey"] = fill(tpl("_parts/attackcheck-honey.sh"), ctx, "attackcheck-honey").rstrip("\n") if on("honey") else ""

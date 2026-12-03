@@ -495,8 +495,47 @@ VM on crash, which stays on 23.10 for now.
     headers, (4) the canary, (5) defcon 0.4.1; each with an undo, each refusing if its
     target changed since the 2026-12-01 snapshot. Not dry-run in the lab (the scripts check
     production's file hashes); parts 4 and 5 follow the code the lab tests exercise.
-13. Plan step 4 onward: 09-viewers next.
-14. After P1: **P2, customer console** (added to `docs/ROADMAP.md` 2026-11-30). A restricted
+13. **clusterwatch in the repo (2026-12-02). `components/clusterwatch` is the source of truth
+    from now on.** Imported with `git subtree add` at v0.1.6 **with its history**, from a
+    scrubbed copy of `~/Rust/clusterwatch` (every commit's real domain became example.com and
+    the WireGuard interface wg0; check-private is clean on all of them; `~/Rust/clusterwatch`
+    itself is unchanged), then 0.1.7 from `fixes/2026-12-02-scroll` (same scrub) and 0.1.8
+    as separate commits. 0.1.8: every site value (title, ssh host and arguments, WireGuard
+    interface and unit, heartbeat source and key) is read at startup from `--config FILE` or
+    `~/.config/clusterwatch/config.toml`; no config = exit, unknown keys refused;
+    `clusterwatch.example.toml` tracked, the real values in the git-ignored
+    `components/clusterwatch/clusterwatch.toml` (ssh_host still `irc` until production has
+    the viewer user); `--check SECONDS` runs every tab without a window. R2 is thereby
+    decided for clusterwatch. `~/Rust/clusterwatch` (local git; it has v0.1.7, from its
+    update.sh run outside this session) is an older copy, not to be developed further.
+14. **Phase 09-viewers: done in the lab (2026-12-02).** The viewers (weblog -w, scopelog,
+    honeylog, attackcheck, defconlog, dnscheck + its timer) and sudoers.d/viewers
+    (`visudo -cf` before install), templated from the snapshot; the restricted viewer
+    user `[viewers].user` (shell /bin/sh, no password, no groups, root-owned home; keys from
+    `[viewers].authorized_keys_file`, each forced to `restrict,command="/usr/local/bin/vh-view"`;
+    vh-view allows only the installed viewers with validated arguments, logs refusals at
+    auth.warning, runs them with `sudo -n`); sshd AllowUsers admin + viewer (`sshd -t`,
+    rollback). 01-base now accepts several AllowUsers. `lab/test-09-viewers.sh`: 1. the
+    host side; as the viewer over the tunnel dnscheck runs, id/bash/shell syntax/unknown
+    flag/paths/no command are refused and logged, port forwarding refused; clusterwatch
+    `--check` over wg-lab: all six tabs got lines, a tagged web request and a tagged FTP
+    login streamed in; 2. idempotent (idempotency-check now settles 2 s before its marker:
+    a reload in the same second as the marker counted against the second run); 3. a keys
+    file with its own options refused. All pass. Snapshot `09-viewers` taken. golden-diff
+    accepts the AllowUsers and sudoers hunks via `@@{admin_user}`/`@@{viewer_user}`
+    placeholders (no real names in the tracked file).
+15. **Docs (2026-12-02).** CLAUDE.md rule: docs are part of done. New `docs/`: install.md
+    (01–08 short sections, 09 in full: what it installs, how to verify), sysop.md
+    (clusterwatch, the viewer user and vh-view), config-reference.md (every clusterwatch key,
+    `[viewers]`, `[viewers.dnscheck]`), cheatsheet.md (each viewer, clusterwatch --check,
+    phase commands), runbook.md (`vh-view-refused`, whose log line carries the anchor; a
+    to-write list for the existing alerts, defcon's rules first), troubleshooting.md,
+    developer.md (architecture, writing a phase, adding a container role with ns as the
+    example). **Doc debt:** the existing alerts (defcon rules, rollback-timer events, the
+    dead-man switch) don't name a runbook entry yet; config-reference covers clusterwatch and
+    `[viewers]` only so far.
+16. Plan step 4 onward: 10-selftest next.
+17. After P1: **P2, customer console** (added to `docs/ROADMAP.md` 2026-11-30). A restricted
    viewer user (`restrict,command="vh-view"`; the dispatcher allows only
    `weblog -w -n N`, `attackcheck N`, `dnscheck`, `status`, with validated arguments;
    sudoers limited to those scripts), WireGuard viewer peers firewalled to host SSH only,

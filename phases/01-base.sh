@@ -104,11 +104,11 @@ fi
 T=$(sshd -T 2>/dev/null)
 want_pw=$([[ $VH_HOST_SSHD_PASSWORD_AUTHENTICATION == 1 ]] && echo yes || echo no)
 want_root=$([[ $VH_HOST_SSHD_PERMIT_ROOT_LOGIN == 1 ]] && echo yes || echo no)
-got=$(awk '$1=="passwordauthentication"{a=$2} $1=="permitrootlogin"{b=$2} $1=="allowusers"{c=$2}
-           END{print a, b, c}' <<<"$T")
-[[ $got == "$want_pw $want_root $U" ]] ||
-  fail "effective sshd settings are '$got', expected '$want_pw $want_root $U' (another sshd_config.d file wins?)"
-say "sshd effective: passwordauthentication $want_pw, permitrootlogin $want_root, allowusers $U"
+got=$(awk '$1=="passwordauthentication"{a=$2} $1=="permitrootlogin"{b=$2} END{print a, b}' <<<"$T")
+allowed=$(awk '$1=="allowusers"{print $2}' <<<"$T" | tr '\n' ' ')   # one line per user (09 adds the viewer user)
+[[ $got == "$want_pw $want_root" && " $allowed" == *" $U "* ]] ||
+  fail "effective sshd settings are '$got', allowusers '$allowed'; expected '$want_pw $want_root' and $U allowed (another sshd_config.d file wins?)"
+say "sshd effective: passwordauthentication $want_pw, permitrootlogin $want_root, allowusers ${allowed% }"
 
 # ---------------------------------------------------------------- sysctl
 SYSCTL_CONF=/etc/sysctl.d/90-quic.conf

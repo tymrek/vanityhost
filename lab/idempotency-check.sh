@@ -28,7 +28,8 @@ units() {
       "$(systemctl show -p ExecMainStartTimestampMonotonic --value "$u")"; done'
 }
 
-"${LAB[@]}" run bash -c 'rm -f /run/vh-marker && touch /run/vh-marker && date +%s > /run/vh-marker-ts'
+# settle first: a reload done by the run before this one (same second) isn't this run's
+"${LAB[@]}" run bash -c 'sleep 2; rm -f /run/vh-marker && touch /run/vh-marker && date +%s > /run/vh-marker-ts'
 masks() {
   "${LAB[@]}" run bash -c 'command -v incus >/dev/null || { echo "no incus"; exit 0; }
     for u in incus-user.socket incus-user.service; do echo "$u $(systemctl is-enabled "$u" 2>/dev/null || true) $(systemctl is-active "$u" 2>/dev/null || true)"; done'

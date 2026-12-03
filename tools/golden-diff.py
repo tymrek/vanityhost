@@ -93,6 +93,15 @@ ACCEPTED = [
      [],
      ["\thandle_errors {", "\t\timport security_headers", "\t}"],
      "handle_errors imports the snippet: 404s carry HSTS and no Server header"),
+    # the restricted viewer user (09-viewers; not on production yet)
+    ("host/10-hardening.conf", ["AllowUsers @@{admin_user}"], ["AllowUsers @@{admin_user} @@{viewer_user}"],
+     "sshd admits the restricted viewer user (09-viewers)"),
+    ("host/viewers/viewers", [],
+     ["# the restricted viewer user: its only command is /usr/local/bin/vh-view (forced in",
+      "# authorized_keys), which validates the request and runs one of these (09-viewers)",
+      "@@{viewer_user} ALL=(root) NOPASSWD: /usr/local/bin/weblog, /usr/local/bin/scopelog, "
+      "/usr/local/bin/honeylog, /usr/local/bin/attackcheck, /usr/local/bin/defconlog, /usr/local/bin/dnscheck"],
+     "sudoers: the viewer user may run exactly the viewers (09-viewers)"),
     ("host/nftables-isolate.nft",
      [],
      ["    ether type ip ip daddr 10.10.10.230 accept   # any backnet source may reach the canary",
@@ -146,6 +155,7 @@ RENDER_ONLY = {
         "new in 04-wireguard: no reload (wg syncconf + wg-quick strip drops the PostUp key)",
     "logmon/etc/systemd/system/rsyslog.service.d/vanityhost.conf":
         "new in 06-logmon: rsyslog after network-online (else no listener after a reboot)",
+    "host/usr/local/bin/vh-view": "new in 09-viewers: the viewer user's forced command",
     **{f"canary{p}": "the internal canary (production fix set, planned)" for p in (
         "/etc/opencanaryd/opencanary.conf", "/etc/systemd/system/opencanary.service",
         "/etc/rsyslog.d/40-opencanary.conf", "/etc/rsyslog.d/30-samba-audit.conf", "/etc/samba/smb.conf",
@@ -177,6 +187,20 @@ def snapshot_serial(snapdir):
     return None
 
 
+# Accepted lines may name config values as @@{admin_user} / @@{viewer_user}: this file is
+# tracked, so real values never appear in it; they are filled in from CONFIG at run time.
+PLACEHOLDERS = {}
+
+
+def fill_placeholders(lines):
+    out = []
+    for line in lines:
+        for k, v in PLACEHOLDERS.items():
+            line = line.replace("@@{" + k + "}", v)
+        out.append(line)
+    return out
+
+
 def hunks(rel, a, b):
     """Changed hunks of a vs b as (accepted_reason_or_None, i1, i2, j1, j2)."""
     al, bl = a.splitlines(), b.splitlines()
@@ -185,7 +209,7 @@ def hunks(rel, a, b):
         if op == "equal":
             continue
         why = next((w for f, old, new, w in ACCEPTED
-                    if f == rel and al[i1:i2] == old and bl[j1:j2] == new), None)
+                    if f == rel and al[i1:i2] == fill_placeholders(old) and bl[j1:j2] == fill_placeholders(new)), None)
         out.append((why, i1, i2, j1, j2))
     return out, al, bl
 
@@ -202,6 +226,11 @@ def main(argv):
     if len(args) not in (2, 3):
         sys.exit(__doc__)
     cfg, snapdir = args[0], args[1]
+    import tomllib
+    with open(cfg, "rb") as f:
+        c = tomllib.load(f)
+    PLACEHOLDERS.update(admin_user=c.get("host", {}).get("admin_user", ""),
+                        viewer_user=c.get("viewers", {}).get("user", "") or "")
     out = args[2] if len(args) == 3 else os.path.join(ROOT, "build", "golden")
     if not serial:
         sn = snapshot_serial(snapdir)

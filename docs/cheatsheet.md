@@ -1,0 +1,46 @@
+# Cheat sheet
+
+One line per command. On the host as the admin user (sudo is passwordless for the viewers);
+from the workstation as `ssh viewer@<host tunnel address> <command>` (the viewer user runs
+only these, through vh-view).
+
+## Viewers (09-viewers)
+
+| Command | What it shows |
+|---|---|
+| `weblog` | web requests, last 10 then live (time, IP, status, method, path, user agent; trimmed to 80 columns) |
+| `weblog -n 50` · `weblog -n 0` | last 50 then live · live only |
+| `weblog -w` | wide: full path and user agent, no trimming (what clusterwatch uses) |
+| `scopelog [-n N]` | the telescope: probes to the public addresses, plus FWD-DROP and HONEY-OUT, live |
+| `honeylog [-n N]` | honeypot events (OpenCanary), live |
+| `defconlog [-n N]` | defcon's own log on logmon: level changes, pages, acks, host silence, live |
+| `attackcheck` · `attackcheck 60` | "am I under attack?" summary for the last 10 · 60 minutes |
+| `dnscheck` | is the world serving the current zone: primary vs every published NS, NOTIFY/transfer failures, named warnings, port-53 drops |
+
+## clusterwatch
+
+| Command | What it does |
+|---|---|
+| `clusterwatch` | the window (settings: `~/.config/clusterwatch/config.toml`) |
+| `clusterwatch --config FILE` | with another settings file |
+| `clusterwatch --tab N` | open on tab N (0-5) |
+| `clusterwatch --check 10` | no window: run every tab once (streams for 10 s), print what each got, one `SUMMARY` line per tab; exit 0 when every tab got lines |
+| `tools/install-clusterwatch.sh` | (in the repo, on the workstation) build, check, install to `/usr/local/bin` |
+
+## Viewer user (09-viewers)
+
+| Command | What it does |
+|---|---|
+| `sudo -l -U viewer` | what the viewer user may run (exactly the six viewers) |
+| `sudo journalctl -t vh-view` | refused viewer requests ([runbook](runbook.md#vh-view-refused)) |
+| edit `/etc/vanityhost/viewer_authorized_keys`, then `sudo phases/09-viewers.sh -c config.toml apply` | add or remove a viewer key |
+
+## Phases
+
+| Command | What it does |
+|---|---|
+| `sudo phases/NN-name.sh -c config.toml apply` | run a phase (idempotent) |
+| `sudo phases/NN-name.sh -c config.toml confirm` | 02/03/04: keep the change (from a new SSH session; 04: over the tunnel) |
+| `sudo phases/NN-name.sh -c config.toml status` | what the phase manages, pending/confirmed |
+| `sudo phases/07-roles.sh -c config.toml refresh-canary` | monthly: security updates for the canary |
+| `cat /var/lib/vanityhost/state` | which phases have completed |

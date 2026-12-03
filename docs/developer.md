@@ -1,0 +1,165 @@
+# Developer guide
+
+How vanityhost is built, how a phase is written, and how a container role is added. The
+rules in `CLAUDE.md` apply throughout (no real values in tracked files, docs are part of
+done, never touch production without approval).
+
+## Architecture
+
+```
+config.toml ──► lib/config.py ──► VH_* variables (checks: required roles, ranges, …)
+     │
+     └──────► lib/render.py + templates/ ──► one rendered tree per run ($RENDER/<target>/…)
+                                                   │            (+ MANIFEST.tsv)
+phases/NN-*.sh ── source phases/lib.sh ────────────┘
+     │            (+ ct.sh for containers, revert.sh for lockout-risk changes,
+     │               lib/session.sh to know who is connected)
+     ▼
+the host: files, packages, units, nftables, WireGuard, Incus containers
+```
+
+- **One config, one render.** `lib/config.py` validates the config and exports it as
+  `VH_*` shell variables (`[roles.ns].backnet_ip` → `VH_ROLES_NS_BACKNET_IP`).
+  `lib/render.py` fills every template once per phase run into `$RENDER/<target>/<path>`,
+  where target is `host` or a container name, and writes `MANIFEST.tsv` (target, path,
+  mode, template). Templates use `@@{name}` placeholders (stdlib `string.Template`; a line
+  holding only `@@{name}` is a block that expands to several lines or disappears). All
+  logic (roles on/off, lists, derived values) lives in `render.py`, none in templates.
+- **Phases** (`phases/01-base.sh` … `09-viewers.sh`) install what the render produced and
+  run whatever has to happen around it (packages, users, units, validators, reloads). They
+  run in order, as root, on the host, and are idempotent.
+- **Components** (`components/`): software built here. `components/clusterwatch` is the
+  workstation viewer (Rust); defcon still lives in `~/Rust/defcon` (built by
+  `tools/build-defcon.sh`, sha256-pinned in the config).
+- **Golden test** (`tools/golden-diff.py`): renders `private.toml` and diffs it against
+  the newest production snapshot (`~/cluster_docs/configs/<date>/configs`). Every
+  difference is either listed as accepted (with the reason) or a bug. Secret values are
+  masked in its output (`tools/test-golden-diff-mask.py`).
+- **Render tests** (`tools/test-render-variants.py`): role-off variants render; the
+  required roles (logmon, canary) can't be removed.
+- **Privacy** (`tools/check-private.py`, run by the git hooks in `.githooks/`): refuses
+  real addresses and names from `private.toml` in staged files, commit messages and pushed
+  commits.
+- **The lab** (`lab/`): a VirtualBox VM on crash with a fake /29 (198.51.100.216/29),
+  configured by `lab/lab.toml` (generated: `private.toml` + `lab/lab.override.toml`, which
+  moves every range and replaces every name that points at production). One snapshot per
+  phase (`clean`, `01-base` … `09-viewers`); `lab/route-guard.sh` refuses any production
+  target from crash.
+
+## Writing a phase
+
+Skeleton (see any `phases/NN-*.sh`):
+
+```bash
+#!/usr/bin/env bash
+# NN-name: one line on what it manages.
+#
+# usage: phases/NN-name.sh [-c CONFIG] [apply|status]     (as root)
+#
+# apply (default)
+#   what it installs, in order, and what it checks before anything is reloaded
+# status
+#   what it reports
+#
+# Exit: 0 ok · 1 failed or refused · 2 usage or config error.
+
+PHASE=NN-name
+. "$(dirname -- "${BASH_SOURCE[0]}")/lib.sh"
+phase_init "$@"
+
+do_apply() {
+  pkg_install some-package || true
+  install_file host /etc/some.conf 0644 && changed_conf=1
+  …
+  phase_done
+}
+case $ACTION in apply) do_apply ;; status) do_status ;; *) exit 2 ;; esac
+```
+
+**`phases/lib.sh`** gives every phase:
+
+| Helper | Does |
+|---|---|
+| `phase_init "$@"` | `-c CONFIG`, ACTION, root check, `VH_*` from the config, the render into `$RENDER`, `$WORK` (removed on exit) |
+| `install_file TARGET PATH MODE [OWNER GROUP]` | `$RENDER/TARGET/PATH` → PATH, only if content, mode or owner differ; returns 0 when it changed something |
+| `install_content PATH MODE` | the same from stdin (don't feed it through a pipe: it must run in the phase's shell to count) |
+| `pkg_install PKG…` | apt-get install `--no-install-recommends` of what's missing |
+| `unit_enable_now UNIT` | enable + start unless already enabled and active |
+| `changed` / `unchanged` / `say` / `fail` | the run's log; `fail` exits 1 |
+| `phase_done` | records the phase in `/var/lib/vanityhost/state`, prints `done: N changed, M unchanged` |
+
+**Idempotency** is the contract: a second run with the same config changes nothing — no
+file rewritten, no package installed, no unit reloaded or restarted. Every action depends
+on something having changed (`install_file … && restart=1`). The lab proves it with
+`lab/idempotency-check.sh NN-name` (files newer than a marker, unit InvocationIDs, ssh
+reloads).
+
+**Validate before you reload, and put the previous file back on failure:** `sshd -t`,
+`visudo -cf` (before the file goes in), `nft -c`, `rsyslogd -N1`, `named-checkconf`,
+`caddy validate`, `defcon --replay /dev/null`. The container helpers keep the previous file
+for `ct_restore`.
+
+**Rollback for anything that can lock you out** (`phases/revert.sh`, used by 02, 03, 04):
+`revert_arm` writes a restore script and arms a `systemd-run --on-active` timer under PID 1
+(independent of the SSH session); `confirm`, which must come from a **new** SSH session
+(`revert_require_new_session`), cancels it. Without a confirm the previous state comes back
+by itself.
+
+**Secrets** are files on the host (`[secrets].*`, `*_file` settings), never in templates or
+the config; a phase never prints them and creates placeholders only where that is safe.
+
+**Testing it in the lab:**
+
+```bash
+lab/vbox-lab.sh restore NN-1-previous     # the previous phase's snapshot
+lab/vbox-lab.sh push                      # this checkout (phases, lib, templates, roles, lab.toml)
+lab/vbox-lab.sh run phases/NN-name.sh -c lab/lab.toml apply
+lab/idempotency-check.sh NN-name
+```
+
+then write `lab/test-NN-name.sh` (cases: normal run with behaviour checks from crash
+through the route guard, idempotent second run, the failure/refusal paths, a reboot if
+anything must survive one), run it, and take the snapshot: `lab/vbox-lab.sh snapshot NN-name`.
+Before committing: `shellcheck -x phases/*.sh lab/*.sh tools/*.sh`, the golden diff
+(accept new differences only with a reason), the render tests, and the docs (install
+section, config reference, cheat sheet, runbook entries for any new event).
+
+## Adding a container role
+
+As things stand (07-roles), using **ns** as the example — a container with rendered
+config files, a validator, a reload, and a public forward:
+
+1. **Config.** Add `[roles.<name>]` (`enabled`, `backnet_ip`, and `public_ip` if it is
+   reachable from outside) to `config.example.toml` and `private.toml`, plus a
+   `[<name>]` section for its own settings. In `lib/config.py` add it to `ROLES` (and to
+   `PUBLIC_ROLES` if it has a public address).
+2. **Templates.** Put its files under `templates/<name>/<path>` (ns:
+   `templates/ns/etc/bind/named.conf.options`, `named.conf.local`, `var/lib/bind/db.zone`).
+3. **Render.** In `lib/render.py`: the context values its templates need (ns: `zone_file`,
+   `transfer_acl`, `ns_ip` and the rest under `# ---- ns`), and in `manifest()` one `add("<name>", PATH,
+   TEMPLATE)` per file plus `common("<name>")` (log forwarding, heartbeat, caps, the
+   container baseline). The role is then automatically in srchost.json (logmon names it
+   by its address) and in defcon's `expect_hosts` (heartbeat watched).
+4. **Firewall.** In the `# ---- nftables` block: its `define` (from `back_defs`), what may
+   reach it (a `ct status dnat … accept` for a public forward, an `fwd_wg` line for
+   WireGuard), and nothing else — containers can't reach each other unless
+   `bridge isolate` allows it.
+5. **The phase.** In `phases/07-roles.sh` a `role_<name>` function, as `role_ns`:
+   ```bash
+   ct_ensure ns "$VH_BACKNET_BRIDGE" "$VH_ROLES_NS_BACKNET_IP"   # create/start, static address
+   ct_pkg ns bind9 bind9-utils || true
+   common_ct ns                                                  # forwarding, heartbeat, caps, baseline
+   ct_install_file ns ns /etc/bind/named.conf.options && conf=1
+   … validator (named-checkconf / named-checkzone), ct_restore on failure …
+   … reload only what changed (rndc reconfig / rndc reload) …
+   … a functional check (dig the SOA, expect the rendered serial) …
+   ```
+   call it from `do_apply` (`on ns && role_ns`), and add its public forward to
+   `forwards()` (`forward <bridge> <public_ip> <backnet_ip> tcp:53 udp:53`).
+6. **Golden diff.** New files production doesn't have yet go in `RENDER_ONLY` with the
+   reason; changed production files get `ACCEPTED` hunks (placeholders like
+   `@@{admin_user}` for real names) — or, better, match production.
+7. **Tests.** Extend `lab/test-07-roles.sh` (behaviour from crash through the route guard;
+   idempotency; reboot) and `tools/test-render-variants.py` if it can be switched off.
+8. **Docs** in the same commit: install.md (07 section), config-reference.md (its keys),
+   cheatsheet.md, runbook.md for any new alert.
