@@ -1,7 +1,11 @@
-//! clusterwatch — desktop view of the example.com cluster logs.
+//! clusterwatch — desktop view of a vanityhost cluster's logs.
 //!
-//! One tab per source, each fed by the read-only viewer scripts on irc over ssh
-//! (`ssh irc weblog -n 200` etc.). Tabs light up on new activity, the status bar
+//! One tab per source, each fed by the read-only viewer scripts on the host over ssh
+//! (`ssh <ssh_host> weblog -w -n 200` etc.; on a vanityhost install the restricted `viewer`
+//! user, whose forced command allows only the viewers). Every site-specific value (title,
+//! ssh host and arguments, WireGuard interface and unit, the heartbeat source and key) is
+//! read at startup from `--config FILE` or `~/.config/clusterwatch/config.toml`
+//! (`clusterwatch.example.toml` shows every key). Tabs light up on new activity, the status bar
 //! shows WireGuard, the DEFCON level and disk use (from logmon's heartbeat), and
 //! the tunnel is started automatically if it is down when the app launches.
 
@@ -13,12 +17,84 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-const HOST: &str = "irc";
-const WG_IF: &str = "wg0";
-const WG_UNIT: &str = "wg-quick@wg0";
 const MAX_LINES: usize = 5000;
-const HB_REMOTE: &str = "logmon@10.10.10.224:defcon/heartbeat";
-const HB_KEY: &str = ".ssh/logmon_ed25519";
+
+/// The tabs: title, viewer command on the host, how it runs.
+const TABS: [(&str, &str, Kind); 6] = [
+    ("Web · www", "weblog -w", Kind::Stream),
+    ("Telescope · host", "scopelog", Kind::Stream),
+    ("Honeypot · honey", "honeylog", Kind::Stream),
+    ("defcon · logmon", "defconlog", Kind::Stream),
+    ("Attack check", "attackcheck 10", Kind::Every(60)),
+    ("DNS · ns", "dnscheck", Kind::Every(300)),
+];
+
+/// Settings, read once at startup. Nothing site-specific is compiled in: these defaults are
+/// the example values (clusterwatch.example.toml), used only for keys the file leaves out.
+#[derive(serde::Deserialize, Clone)]
+#[serde(default, deny_unknown_fields)]
+struct Config {
+    /// Window title.
+    title: String,
+    /// What `ssh` connects to: an alias from ~/.ssh/config or user@address.
+    ssh_host: String,
+    /// Extra ssh arguments, e.g. ["-i", "~/.ssh/viewer_ed25519"].
+    ssh_args: Vec<String>,
+    /// The WireGuard interface the host is reached through ("" = don't check).
+    wg_interface: String,
+    /// The unit started if that interface is down at launch ("" = don't start anything).
+    wg_unit: String,
+    /// rsync source of logmon's heartbeat file ("" = no health bar data).
+    heartbeat_remote: String,
+    /// ssh key for the heartbeat rsync (~ is expanded).
+    heartbeat_key: String,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            title: "clusterwatch · example.com".into(),
+            ssh_host: "viewer@10.20.0.1".into(),
+            ssh_args: Vec::new(),
+            wg_interface: "wg0".into(),
+            wg_unit: "wg-quick@wg0".into(),
+            heartbeat_remote: "logmon@10.10.10.224:defcon/heartbeat".into(),
+            heartbeat_key: "~/.ssh/logmon_ed25519".into(),
+        }
+    }
+}
+
+static CFG: std::sync::OnceLock<Config> = std::sync::OnceLock::new();
+
+fn cfg() -> &'static Config {
+    CFG.get().expect("config is loaded in main")
+}
+
+fn expand(p: &str) -> String {
+    match p.strip_prefix("~/") {
+        Some(rest) => format!("{}/{rest}", home()),
+        None => p.to_string(),
+    }
+}
+
+/// `--config FILE`, else $XDG_CONFIG_HOME (or ~/.config)/clusterwatch/config.toml.
+/// A missing file is an error: clusterwatch never guesses where to connect.
+fn load_config() -> Result<(Config, String), String> {
+    let args: Vec<String> = std::env::args().collect();
+    let path = match args.iter().position(|a| a == "--config") {
+        Some(i) => args.get(i + 1).cloned().ok_or("--config needs a file")?,
+        None => {
+            let base = std::env::var("XDG_CONFIG_HOME").unwrap_or_else(|_| format!("{}/.config", home()));
+            format!("{base}/clusterwatch/config.toml")
+        }
+    };
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| format!("{path}: {e}\ncopy clusterwatch.example.toml there and set your values"))?;
+    let mut c: Config = toml::from_str(&text).map_err(|e| format!("{path}: {e}"))?;
+    c.heartbeat_key = expand(&c.heartbeat_key);
+    c.ssh_args = c.ssh_args.iter().map(|a| expand(a)).collect();
+    Ok((c, path))
+}
 
 enum Msg {
     Line(String),
@@ -94,8 +170,11 @@ fn home() -> String {
 }
 
 fn wg_up() -> bool {
+    if cfg().wg_interface.is_empty() {
+        return true;
+    }
     Command::new("ip")
-        .args(["link", "show", WG_IF])
+        .args(["link", "show", &cfg().wg_interface])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
@@ -105,7 +184,10 @@ fn wg_up() -> bool {
 
 /// Uses polkit: no prompt with the clusterwatch polkit rule, else the desktop asks for a password.
 fn start_wg() -> String {
-    match Command::new("systemctl").args(["start", WG_UNIT]).output() {
+    if cfg().wg_unit.is_empty() {
+        return String::new();
+    }
+    match Command::new("systemctl").args(["start", &cfg().wg_unit]).output() {
         Ok(o) if o.status.success() => "WireGuard started".into(),
         Ok(o) => format!("WireGuard start failed: {}", String::from_utf8_lossy(&o.stderr).trim()),
         Err(e) => format!("WireGuard start failed: {e}"),
@@ -114,7 +196,9 @@ fn start_wg() -> String {
 
 fn ssh_cmd(remote: &[String]) -> Command {
     let mut c = Command::new("ssh");
-    c.args(["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", HOST]);
+    c.args(["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"]);
+    c.args(&cfg().ssh_args);
+    c.arg(&cfg().ssh_host);
     c.args(remote);
     c
 }
@@ -202,11 +286,13 @@ fn spawn_health(h: Arc<Mutex<Health>>, ctx: egui::Context) {
     thread::spawn(move || loop {
         let up = wg_up();
         let mut new = Health { wg_up: up, ..Default::default() };
-        if up {
+        if cfg().heartbeat_remote.is_empty() {
+            new.note = "no heartbeat_remote configured".into();
+        } else if up {
             let dst = std::env::temp_dir().join(format!("clusterwatch-hb-{}", std::process::id()));
-            let key = format!("{}/{}", home(), HB_KEY);
+            let key = &cfg().heartbeat_key;
             let ok = Command::new("rsync")
-                .args(["--timeout=20", "-e", &format!("ssh -i {key} -o BatchMode=yes -o ConnectTimeout=10"), HB_REMOTE])
+                .args(["--timeout=20", "-e", &format!("ssh -i {key} -o BatchMode=yes -o ConnectTimeout=10"), &cfg().heartbeat_remote])
                 .arg(&dst)
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -435,15 +521,7 @@ impl App {
         if !wg_up() {
             wg_msg = start_wg();
         }
-        let defs: [(&'static str, &str, Kind); 6] = [
-            ("Web · www", "weblog -w", Kind::Stream),
-            ("Telescope · irc", "scopelog", Kind::Stream),
-            ("Honeypot · honey", "honeylog", Kind::Stream),
-            ("defcon · logmon", "defconlog", Kind::Stream),
-            ("Attack check", "attackcheck 10", Kind::Every(60)),
-            ("DNS · ns", "dnscheck", Kind::Every(300)),
-        ];
-        let tabs = defs
+        let tabs = TABS
             .into_iter()
             .map(|(title, cmd, kind)| {
                 let (tx, rx) = mpsc::channel();
@@ -959,11 +1037,97 @@ impl Drop for App {
     }
 }
 
+/// `--check SECONDS`: no window. Runs every tab's command once, as the app does (streams
+/// with -n 200, read for SECONDS; the others once), prints each line as "<tab>\t<line>",
+/// then "SUMMARY\t<tab>\t<lines>\t<status>" per tab. Exit 0 when every tab got a line.
+/// For tests and for checking a new config.
+fn run_check(secs: u64) -> i32 {
+    if !wg_up() {
+        eprintln!("clusterwatch --check: WireGuard interface {} is down", cfg().wg_interface);
+        return 2;
+    }
+    let deadline = std::time::Instant::now() + Duration::from_secs(secs);
+    let mut handles = Vec::new();
+    for (title, cmd, kind) in TABS {
+        let mut remote: Vec<String> = cmd.split(' ').map(String::from).collect();
+        handles.push(thread::spawn(move || -> (String, Vec<String>, String) {
+            if kind == Kind::Stream {
+                remote.extend(["-n".to_string(), "200".to_string()]);
+            }
+            let mut child = match ssh_cmd(&remote).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() {
+                Ok(c) => c,
+                Err(e) => return (title.to_string(), Vec::new(), format!("cannot run ssh: {e}")),
+            };
+            let (tx, rx) = mpsc::channel();
+            let out = child.stdout.take().unwrap();
+            thread::spawn(move || {
+                for l in BufReader::new(out).lines().map_while(Result::ok) {
+                    if tx.send(l).is_err() {
+                        break;
+                    }
+                }
+            });
+            let mut lines = Vec::new();
+            loop {
+                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                match rx.recv_timeout(left.min(Duration::from_millis(500))) {
+                    Ok(l) => lines.push(l),
+                    Err(mpsc::RecvTimeoutError::Timeout) if left.is_zero() => break,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            }
+            let _ = child.kill();
+            let status = match child.wait() {
+                Ok(s) if s.success() => "exited ok".to_string(),
+                Ok(_) if kind == Kind::Stream && !lines.is_empty() => "streaming (stopped at the deadline)".to_string(),
+                Ok(_) if !lines.is_empty() => "still running at the deadline (output so far)".to_string(),
+                Ok(s) => {
+                    let mut e = String::new();
+                    if let Some(mut er) = child.stderr.take() {
+                        let _ = er.read_to_string(&mut e);
+                    }
+                    format!("{s}: {}", e.lines().last().unwrap_or("").trim())
+                }
+                Err(e) => format!("wait failed: {e}"),
+            };
+            (title.to_string(), lines, status)
+        }));
+    }
+    let mut all_ok = true;
+    let mut summary = Vec::new();
+    for h in handles {
+        let (title, lines, status) = h.join().unwrap_or_else(|_| ("?".into(), Vec::new(), "panicked".into()));
+        for l in &lines {
+            println!("{title}\t{l}");
+        }
+        all_ok &= !lines.is_empty();
+        summary.push(format!("SUMMARY\t{title}\t{}\t{status}", lines.len()));
+    }
+    for s in summary {
+        println!("{s}");
+    }
+    if all_ok { 0 } else { 1 }
+}
+
 fn main() -> eframe::Result<()> {
+    let (config, path) = match load_config() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("clusterwatch: {e}");
+            std::process::exit(2);
+        }
+    };
+    let title = config.title.clone();
+    let _ = CFG.set(config);
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(i) = args.iter().position(|a| a == "--check") {
+        let secs = args.get(i + 1).and_then(|v| v.parse().ok()).unwrap_or(20);
+        eprintln!("clusterwatch --check: config {path}, {secs} s");
+        std::process::exit(run_check(secs));
+    }
     let opts = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1250.0, 780.0])
-            .with_title("clusterwatch · example.com"),
+        viewport: egui::ViewportBuilder::default().with_inner_size([1250.0, 780.0]).with_title(&title),
         ..Default::default()
     };
     eframe::run_native("clusterwatch", opts, Box::new(|cc| Ok(Box::new(App::new(cc)))))

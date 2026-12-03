@@ -1,0 +1,21 @@
+# clusterwatch settings. Copy to ~/.config/clusterwatch/config.toml (or pass --config FILE)
+# and set your values. Every key is optional; these are the defaults. Your real values
+# belong in a git-ignored file (components/clusterwatch/clusterwatch.toml in this repo).
+
+title = "clusterwatch · example.com"     # window title
+
+# What ssh connects to: an alias from ~/.ssh/config or user@address. On a vanityhost
+# install that is the restricted viewer user over WireGuard (phases/09-viewers.sh), whose
+# forced command runs only the read-only viewers.
+ssh_host = "viewer@10.20.0.1"
+ssh_args = []                         # e.g. ["-i", "~/.ssh/viewer_ed25519"]
+
+# WireGuard: checked before connecting; the unit is started if the interface is down at
+# launch. "" switches either off.
+wg_interface = "wg0"
+wg_unit      = "wg-quick@wg0"
+
+# logmon's heartbeat (DEFCON level, disk use) for the status bar, pulled with rsync.
+# "" = no health data.
+heartbeat_remote = "logmon@10.10.10.224:defcon/heartbeat"
+heartbeat_key    = "~/.ssh/logmon_ed25519"

@@ -1,12 +1,14 @@
 [package]
 name = "clusterwatch"
-version = "0.1.7"
+version = "0.1.8"
 edition = "2021"
-description = "Desktop log viewer for the example.com cluster (tabs per source, activity highlight, WireGuard aware)"
+description = "Desktop log viewer for a vanityhost cluster (tabs per source, activity highlight, WireGuard aware; settings from a config file)"
 
 [dependencies]
 eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
 arboard = { version = "3.7", default-features = false }
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
 
 [profile.release]
 opt-level = 3
