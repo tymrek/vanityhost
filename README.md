@@ -8,6 +8,9 @@ bouncer. Admin access is over WireGuard only, behind an nftables `inet` + `bridg
 ruleset.
 
 Status: early (v0.1). See `docs/STATUS.md` for what's done and what's next.
+Guides: `docs/install.md` (installing), `docs/sysop.md` (running it), `docs/runbook.md`
+(every alert), `docs/migration.md` (moving a site or a host), `docs/customer.md` (for the
+site owners you host), `docs/config-reference.md`, `docs/cheatsheet.md`.
 
 ## Layout
 
