@@ -335,7 +335,7 @@ check` validates it when `enabled` (absolute paths, the pull user's name, HH:MM,
 | `pull_user` | string | `"vhbackup"` | The puller's user: forced `rrsync -ro outbox_dir`, in sshd's AllowUsers. Not the admin or viewer user, not root. |
 | `pull_authorized_keys_file` | path | `"/etc/vanityhost/backup_authorized_keys"` | Bare public keys (one per line) of the puller(s). |
 | `overdue_hours` | number | `36` | No completed pull for this long: `backup-overdue` at DEFCON 3; twice this, DEFCON 2. |
-| `yubikey_plugin_file` | path | `"/usr/local/lib/vanityhost/age-plugin-yubikey-0.6.0"` | The pinned age-plugin-yubikey binary for the host's architecture, placed by you; needed only with a YubiKey recipient (to encrypt). |
+| `yubikey_plugin_file` | path | `"/usr/local/lib/vanityhost/age-plugin-yubikey-0.5.1"` | The pinned age-plugin-yubikey binary for the host's architecture, placed by you; needed only with a YubiKey recipient (to encrypt). |
 | `yubikey_plugin_sha256` | string | `""` | Its sha256; 11 refuses any other. |
 
 ## vh-backup (the puller)

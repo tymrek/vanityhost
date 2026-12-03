@@ -8,8 +8,10 @@
 #                vh-backup-NAME.service/.timer, state ~/.local/state/vh-backup/NAME.json
 #   --at HH:MM   when the timer runs, UTC (default 04:00: after the host's 02:30 export)
 #   --enable     also `systemctl --user enable --now` the timer (otherwise it prints how)
-#   --yubikey    also install age-plugin-yubikey (pinned, this architecture) into
-#                ~/.local/bin, for `vh-backup restore --secrets` with the YubiKey
+#   --yubikey    also build age-plugin-yubikey 0.5.1 from crates.io (`cargo install --locked`,
+#                the crate's checksum pinned below) into ~/.local/bin, for `vh-backup
+#                restore --secrets` with the YubiKey. Needs cargo, pkg-config and
+#                libpcsclite-dev (Debian: apt install cargo pkg-config libpcsclite-dev pcscd)
 #
 # Installs:
 #   ~/.local/bin/vh-backup                       (replaced on every run: the code)
@@ -32,12 +34,12 @@ declare -A RESTIC_BZ2=(
   [aarch64]=a5f64aaab53d51e311fa3829124c5b703f2d14cf187d8640b6be3b2b49376465
 )
 declare -A RESTIC_ARCH=([x86_64]=amd64 [aarch64]=arm64)
-YK_VERSION=0.6.0
-declare -A YK_TGZ=(
-  [x86_64]=dfe9977e0f66933860b744f1ba5b486fa25bb169805a9cfd00897164e5673656
-  [aarch64]=893d6faac66113ece23fc6e491baf3b74d72eb7cd8dc0e98493e800570d7bd28
-)
-declare -A YK_ARCH=([x86_64]=x86_64 [aarch64]=arm64)
+# age-plugin-yubikey: the newest release at least 14 days old (decided 2026-12-03) is 0.5.1
+# (2026-04-08), and it ships no Linux binaries: built from its crates.io source, whose
+# checksum is pinned here (crates.io index `cksum`, the sha256 of the .crate). 0.6.0
+# (2026-12-03) is re-evaluated after 2026-12-17 (docs/STATUS.md).
+YK_VERSION=0.5.1
+YK_CRATE_SHA256=ba2acef0b201cfe0b3f3c5dcef63495449b3ee9f2c8ad6a32f6530231fbc9209
 
 usage() { sed -n '2,/^# Exit/s/^# \{0,1\}//p' "$0" >&2; exit 2; }
 while [[ $# -gt 0 ]]; do
@@ -91,11 +93,17 @@ else
 fi
 
 if [[ $YUBIKEY -eq 1 ]]; then
-  f=age-plugin-yubikey-v$YK_VERSION-${YK_ARCH[$ARCH]}-linux.tar.gz
-  fetch "https://github.com/str4d/age-plugin-yubikey/releases/download/v$YK_VERSION/$f" "${YK_TGZ[$ARCH]}" "$TMP/$f"
-  tar -C "$TMP" -xzf "$TMP/$f" age-plugin-yubikey/age-plugin-yubikey
-  install -m 0755 "$TMP/age-plugin-yubikey/age-plugin-yubikey" "$HOME/.local/bin/age-plugin-yubikey"
-  echo "install-backup: ~/.local/bin/age-plugin-yubikey $YK_VERSION ($ARCH), sha256 checked; it needs pcscd (Debian: apt install pcscd age)"
+  for c in cargo pkg-config; do command -v "$c" >/dev/null || die "--yubikey: $c is missing (Debian: apt install cargo pkg-config libpcsclite-dev)"; done
+  pkg-config --exists libpcsclite || die "--yubikey: libpcsclite-dev is missing (Debian: apt install libpcsclite-dev)"
+  # the registry's checksum must be the pinned one; cargo then checks the download against it
+  have=$(curl -fsSL --max-time 60 https://index.crates.io/ag/e-/age-plugin-yubikey |
+    python3 -I -c 'import json,sys; print(next((d["cksum"] for d in map(json.loads, sys.stdin) if d["vers"] == sys.argv[1]), ""))' "$YK_VERSION") ||
+    die "can't read the crates.io index for age-plugin-yubikey"
+  [[ $have == "$YK_CRATE_SHA256" ]] || die "crates.io's checksum for age-plugin-yubikey $YK_VERSION is '$have', not the pinned $YK_CRATE_SHA256: refusing"
+  CARGO_TARGET_DIR=$TMP/target cargo install --locked --quiet --root "$TMP/yk" age-plugin-yubikey --version "=$YK_VERSION" ||
+    die "building age-plugin-yubikey $YK_VERSION failed"
+  install -m 0755 "$TMP/yk/bin/age-plugin-yubikey" "$HOME/.local/bin/age-plugin-yubikey"
+  echo "install-backup: ~/.local/bin/age-plugin-yubikey $YK_VERSION ($ARCH), built from the pinned crate (--locked); it needs pcscd"
 fi
 
 if [[ -e $CONF ]]; then

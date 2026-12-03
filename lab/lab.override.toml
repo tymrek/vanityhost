@@ -71,5 +71,5 @@ pull_authorized_keys_file = "/etc/vanityhost/pull_authorized_keys"   # lab-secre
 enabled = true
 recipients_file = "/etc/vanityhost/backup_recipients"
 pull_authorized_keys_file = "/etc/vanityhost/backup_authorized_keys"
-yubikey_plugin_file = "/usr/local/lib/vanityhost/age-plugin-yubikey-0.6.0"
-yubikey_plugin_sha256 = "3a89cc6c071b15275cc81696bd27b2edf9fc2be687bf6f55292a4ea98f7164c6"
+yubikey_plugin_file = "/usr/local/lib/vanityhost/age-plugin-yubikey-0.5.1"
+yubikey_plugin_sha256 = "1cb17253718162b5f6a5cb6d24bbf31ae0de2c873cc4bbf179946bb0033eda0f"

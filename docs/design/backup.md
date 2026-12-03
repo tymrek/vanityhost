@@ -312,8 +312,8 @@ Neither puts the password in the config file.
 
 **C. arm64.** The pinned restic binary is pinned **per architecture** (`x86_64`,
 `aarch64`), with a sha256 each, and `tools/install-backup.sh` downloads the one for the
-puller's architecture and refuses any other sha256. The same goes for age-plugin-yubikey
-where a restore will run, on arm64 too.
+puller's architecture and refuses any other sha256. age-plugin-yubikey must run where a
+restore will run, on arm64 too (as built: §11.3).
 
 ## 11. As built (2026-12-03): where the code differs from §3–§8
 
@@ -334,6 +334,17 @@ where a restore will run, on arm64 too.
    `age-plugin-yubikey` (and `libpcsclite1`) on the host. No YubiKey and no secret: the
    plugin only turns the recipient into a P-256 public key (verified in the lab without a
    device). Pinned: `[backup].yubikey_plugin_file` / `yubikey_plugin_sha256`.
+   **Version (decided 2026-12-03): 0.5.1**, the newest release at least 14 days old
+   (0.6.0 was published on 2026-12-03; re-evaluate it after 2026-12-17). 0.5.1 ships no
+   Linux binaries (only macOS and Windows; 0.5.0 had x86_64 Linux only, and no arm64),
+   so it is built from its crates.io source: `cargo install --locked
+   age-plugin-yubikey --version =0.5.1`, the crate's checksum
+   (`ba2acef0b201cfe0b3f3c5dcef63495449b3ee9f2c8ad6a32f6530231fbc9209`, the crates.io
+   index) pinned in `tools/install-backup.sh`, which refuses a different one. That works on
+   x86_64 and aarch64 alike. Each build is then pinned by its own binary sha256
+   (`yubikey_plugin_sha256`; the lab's x86_64 build:
+   `1cb17253718162b5f6a5cb6d24bbf31ae0de2c873cc4bbf179946bb0033eda0f`). Debian 13 doesn't
+   package the plugin.
 4. **restore.sh has two actions:** `files` (before install.sh: the config copy and the
    host's secrets back to their paths) and `apply` (after install.sh, into the
    containers). The zone serial is max(backup + 1, today's YYYYMMDD01, installed + 1); an

@@ -534,7 +534,7 @@ overdue_hours = 36                  # defcon backup-overdue: DEFCON 3 after this
 # A YubiKey recipient (age1yubikey1...) needs age-plugin-yubikey on the host to ENCRYPT (not
 # the YubiKey itself). Place the release binary for the host's architecture here; 11 refuses
 # any other sha256 (install.md#backup lists the pinned ones).
-yubikey_plugin_file   = "/usr/local/lib/vanityhost/age-plugin-yubikey-0.6.0"
+yubikey_plugin_file   = "/usr/local/lib/vanityhost/age-plugin-yubikey-0.5.1"
 yubikey_plugin_sha256 = ""
 
 # ---------------------------------------------------------------------------

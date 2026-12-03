@@ -687,6 +687,31 @@ VM on crash, which stays on 23.10 for now.
       Docs: install (11-backup, the keys, the puller), sysop (backup, restore), runbook
       (backup-export-failed, backup-overdue, backup-failed, backup-anomaly), config
       reference, cheat sheet, digest.
+    - **Backup follow-ups (decided 2026-12-03, 17:00):** the export reads containers
+      live (accepted for all containers; design §11.1). **age-plugin-yubikey pinned to
+      0.5.1** (2026-04-08, the newest release ≥ 14 days old), built from crates.io with the
+      crate checksum pinned (0.5.1 has no Linux binaries); **re-evaluate 0.6.x after
+      2026-12-17** (P1 checklist in ROADMAP). Lab case 8 stays manual: **run it once before
+      P1** (P1 checklist in ROADMAP, with date and result). Queued, not built:
+      **defcon `expected_accounts`**, a list from the config (the backup pull user, the
+      viewer user, the digest's pull user …): accounts vanityhost itself creates are logged
+      as expected (DEFCON 4) instead of paging `user-added` (DEFCON 2); any other new
+      account still pages.
+    - **Backup lab run of cases 3, 4, 6, 9 (2026-12-03, 17:00–17:35): stopped, not green,
+      not pushed.** Passed: case 3 (6/6), case 4 (every check; its expected count was 6 instead
+      of 5, fixed), 6a (export-failed DEFCON 2, old export kept), 6b DEFCON 2, 6c (puller
+      backup-failed). Open:
+      1. **defcon bug (real, wider than backup): Debian 13's OpenSSH logs `Accepted`,
+         `Disconnected` etc. as program `sshd-session`, and defcon's sshd rules match only
+         `sshd`** (rules.rs:98). So `backup-pull` never fires on Debian 13; `ssh-login-untrusted`
+         and the other sshd rules likely miss real logins too (the red team forges `-t sshd`,
+         which hides it). Fix: match `sshd-session` as well, a test with real Debian 13
+         lines, and a red-team case that uses a real login. defcon 0.4.5.
+      2. 6b's DEFCON 3 check: DEFCON 3 is batched (no immediate line); defcon did log
+         `now DEFCON 3` 189 s after the restart. The test must look for that.
+      3. 6d failed at "export + pull with 10 site pages" and the run stopped (case 9 didn't
+         run): not yet investigated.
+      Then case 7, push, the 07 re-run and new 10-selftest snapshot, neon's branch.
 20. Next: P1 (the pilot customer) per docs/ROADMAP.md; the production fix sets are waiting to be applied.
 21. After P1: **P2, customer console** (added to `docs/ROADMAP.md` 2026-11-30). A restricted
    viewer user (`restrict,command="vh-view"`; the dispatcher allows only

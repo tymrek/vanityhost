@@ -104,7 +104,7 @@ before the lab passes.
 | Per-customer config | `customers/<name>.toml` (git-ignored); check-private reads every file there for blocked values | Real values of several clusters, none tracked |
 | Alerts | Their defcon pages a separate Discord channel and ntfy topic | Every alert says which cluster |
 | Operator tools | `clusterwatch --cluster <name>`, `clustersnap <name>` | Today both assume one cluster |
-| Backups | Off-box backups of site content and form data before go-live | Snapshots on the same disk aren't backups |
+| Backups | Off-box backups of site content and form data before go-live: **built 2026-12-03** (11-backup, vh-backup, restore.sh); for P1 `[backup].enabled`, the operator's puller pulls theirs, `require_copy = true` (B2 with object lock) | Snapshots on the same disk aren't backups |
 | Site | Static site with Git edits + a small form-to-email handler (Rust, own container, mail via the customer's SMTP account), **or** WordPress (pulls M3 forward). Operator decides with the customer | Order form must keep working |
 | Cutover | Build and test under a test hostname; DNS moves only when it works; old host kept 2 weeks as rollback | Pilot can't cost the customer their site |
 
@@ -114,6 +114,14 @@ moves into P1.
 **P1 acceptance:** the customer's server comes out of `install.sh` with their config; the
 operator administers it over the uplink; a test event pages their channel; the site
 serves from the new server after DNS cutover; the old host is still there for rollback.
+
+**P1 checklist** (each done once before P1; record the date and the result here):
+
+| Item | How | Date | Result |
+|---|---|---|---|
+| Run lab case 8 manually once: the DEFCON 1 rebuild | `lab/test-backup.sh` case 8 is manual: restore a snapshot **without** `--secrets`, VM to snapshot `clean`, new WireGuard key, `sudo lab/wg-lab.sh up` re-keyed for it, `restore.sh files` / `install.sh` / `restore.sh apply`, 10-selftest; the old key gets no handshake, the new one does ([sysop.md#restore](sysop.md#restore), "After DEFCON 1") | | |
+| A restore with the YubiKey and one with the paper key | [sysop.md#restore](sysop.md#restore) step 1, once each identity, into `/tmp`; then `shred` | | |
+| age-plugin-yubikey 0.6.x re-evaluated (after 2026-12-17) | keep 0.5.1, or pin 0.6.x per the 14-day rule ([design/backup.md](design/backup.md) §11.3) | | |
 
 ---
 
@@ -265,6 +273,7 @@ Planned, not built yet:
 | Off-box backups (production) | **Built 2026-12-03** (11-backup, vh-backup, restore.sh; [design/backup.md](design/backup.md)); production rollout: enable `[backup]`, set up the home puller and the B2 copy, prove a restore |
 | AIDE | File-integrity monitoring on the host, covering the containers' rootfs. Only changes from signed repositories are legitimate; any new apt source or key is DEFCON 1. Baseline kept off the box; a missing report alerts; periodic verification from rescue media |
 | Decoy credential files | Tempting fake credential files watched by auditd; any access is DEFCON 1 |
+| defcon `expected_accounts` (queued 2026-12-03) | A list generated from the config (the backup pull user, the viewer user, the digest's pull user …): an account vanityhost itself creates is logged as expected (DEFCON 4) instead of paging `user-added` (DEFCON 2); any other new account still pages |
 
 ---
 

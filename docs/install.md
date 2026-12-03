@@ -290,7 +290,7 @@ to logmon: defcon alerts [backup-export-failed](runbook.md#backup-export-failed)
 Two recipients, so that **losing either one loses nothing**:
 
 - **The YubiKey** (a YubiKey 5, PIV): your everyday restore identity. On your workstation
-  (`apt install age pcscd`, the pinned plugin: `tools/install-backup.sh --yubikey` installs
+  (`apt install age pcscd`, the pinned plugin: `tools/install-backup.sh --yubikey` builds
   it), with the YubiKey plugged in:
 
       age-plugin-yubikey --generate --slot 1 --name vanityhost --pin-policy once --touch-policy always
@@ -315,10 +315,14 @@ Two recipients, so that **losing either one loses nothing**:
 Put both **public** recipients in `[backup].recipients_file` on the host
 (`/etc/vanityhost/backup_recipients`, one per line, `#` comments allowed), and the puller's
 public SSH key (`ssh-keygen -t ed25519 -f ~/.ssh/vhbackup_ed25519 -N ''` on the puller) in
-`[backup].pull_authorized_keys_file`. For a YubiKey recipient, also download the pinned
-plugin for the host's architecture to `[backup].yubikey_plugin_file` and set
-`yubikey_plugin_sha256` (the sha256 of the unpacked binary; the release tarballs' are in
-`tools/install-backup.sh`).
+`[backup].pull_authorized_keys_file`. For a YubiKey recipient, also build the pinned plugin
+for the host's architecture and place it at `[backup].yubikey_plugin_file`. The pin is
+**age-plugin-yubikey 0.5.1**, the newest release at least 14 days old, built from its
+crates.io source because that release ships no Linux binaries; the crate's checksum is
+pinned in `tools/install-backup.sh`. On a Debian machine of the host's architecture (the
+puller, if it matches): `tools/install-backup.sh --yubikey` builds it into
+`~/.local/bin/age-plugin-yubikey`; copy that file to the host and set
+`yubikey_plugin_sha256` to its `sha256sum` (a build is pinned by its own sha256).
 
 **Check:** `sudo phases/11-backup.sh -c config.toml status`;
 `journalctl -t vh-backup-export -n 2` shows `ok …`; `ls -la /var/backups/vanityhost/current`;
@@ -346,8 +350,10 @@ the repository.
    It downloads the **pinned restic 0.19.1** for this machine's architecture (x86_64 or
    aarch64) and refuses it unless both the download's and the binary's sha256 match the
    pins (`components/backup/config.example.toml`, `[restic_sha256]`); `vh-backup` checks
-   the binary's sha256 again on every run. `--yubikey` adds the pinned age-plugin-yubikey
-   (restores with the YubiKey need it and `pcscd`).
+   the binary's sha256 again on every run. `--yubikey` builds age-plugin-yubikey 0.5.1
+   from crates.io (`cargo install --locked`; it refuses unless the registry's checksum
+   for the crate is the pinned one; needs `cargo pkg-config libpcsclite-dev`). Restores
+   with the YubiKey need it and `pcscd`.
 2. **Headless box:** `sudo loginctl enable-linger $USER` once, or the user timer only runs
    while you're logged in.
 3. **The repository password** (never in the config). Generate one

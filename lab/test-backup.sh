@@ -271,7 +271,7 @@ case4() {
   grep -q 'TEST HOOK' <<<"$out" || bad "the tamper hook didn't run: the refusal below would prove nothing"
   [[ $rc -eq 1 && $(snaps main) -eq $n0 ]] && ok "a tampered pull: exit 1, no new snapshot" || bad "tampered pull: rc $rc, snapshots $n0 -> $(snaps main)"
   posts_since "$p0" | grep -q 'backup-failed.*differs from the manifest' && ok "... and backup-failed posted (the manifest mismatch)" || bad "no backup-failed post for the tampered pull"
-  expect 6 "case 4"
+  expect 5 "case 4"
 }
 
 case5() {
@@ -411,7 +411,7 @@ case7() {
   run sh -c 'rm -rf /root/restore && install -d -m 0700 /root/restore && tar -C /root/restore -xf /root/r7.tar && rm -f /root/r7.tar'
   # what isn't in a backup: the pinned binaries (defcon; age-plugin-yubikey for the YubiKey recipient)
   "$HERE/lab-defcon.sh" >/dev/null
-  "$HERE/lab-put.sh" "$B/tools/age-plugin-yubikey-0.6.0" /usr/local/lib/vanityhost/age-plugin-yubikey-0.6.0 0755
+  "$HERE/lab-put.sh" "$B/tools/age-plugin-yubikey-0.5.1" /usr/local/lib/vanityhost/age-plugin-yubikey-0.5.1 0755
   local out rc
   out=$(run phases/restore.sh -c "$CFG" files --from /root/restore 2>&1) && rc=0 || rc=$?
   printf '%s\n' "$out" | grep -E 'FAIL|changed|file\(s\)' | indent

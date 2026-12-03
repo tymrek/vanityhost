@@ -51,6 +51,6 @@ if [[ $BRCP != - ]]; then
   [[ -f $BPKEY ]] || ssh-keygen -q -t ed25519 -N '' -C "vh-backup@lab" -f "$BPKEY"
   "$HERE/lab-put.sh" "$HERE/vbox/build/backup-recipients" "$BRCP" 0644 >/dev/null
   "$HERE/lab-put.sh" "$BPKEY.pub" "$BKEYS" 0644 >/dev/null
-  "$HERE/lab-put.sh" "$HERE/vbox/build/tools/age-plugin-yubikey-0.6.0" "$BPLUG" 0755 >/dev/null
+  "$HERE/lab-put.sh" "$HERE/vbox/build/tools/age-plugin-yubikey-0.5.1" "$BPLUG" 0755 >/dev/null
   echo "lab-secrets: backup recipients (3, public) -> VM:$BRCP; pull key $BPKEY.pub -> VM:$BKEYS; plugin -> VM:$BPLUG"
 fi
