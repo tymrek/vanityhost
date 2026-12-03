@@ -1,13 +1,12 @@
 # Configuration reference
 
-Two configuration files:
+Three configuration files:
 
 - **the host config** (`config.toml`; `config.example.toml` in the repository shows every
   key with a comment; real values in the git-ignored `private.toml`), read by every phase;
-- **clusterwatch's config** on the workstation (`~/.config/clusterwatch/config.toml`).
-
-This reference grows phase by phase (see CLAUDE.md: docs are part of done). Sections not
-yet written here are documented by the comments in `config.example.toml`.
+- **clusterwatch's config** on the workstation (`~/.config/clusterwatch/config.toml`);
+- **vh-digest's config** on the workstation (`~/.config/vh-digest/<name>.toml`; full guide
+  in [digest.md](digest.md)).
 
 ---
 
@@ -163,3 +162,171 @@ Alerts name their runbook entry ([runbook.md](runbook.md); defcon ≥ 0.4.2). A 
 defcon.service. `[defcon.heartbeat]`: `interval` (`"2min"`), `on_boot` (`"1min"`),
 `accuracy` (`"10s"`) of defcon-heartbeat.timer, which writes the status file the dead-man
 switch on crash reads ([runbook.md#dead-man-switch](runbook.md#dead-man-switch)).
+
+---
+
+## Host config: `[host]` (01-base)
+
+Top-level `schema_version` must be `1` (`config.py check` rejects any other value).
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `hostname` | string | `"irc"` | Short hostname (also `/etc/hosts` and the host's log source name on logmon). |
+| `admin_user` | string | `"admin"` | Non-root sudo admin user; admitted by sshd `AllowUsers`. |
+| `admin_dotfiles` | list of paths | `["/home/admin/.zshrc"]` | Files `ctinit` pushes to `/root` in containers. |
+| `admin_shell` | string | `"zsh"` | Shell `ctinit` installs in containers (`""` = skip rendering `ctinit`). |
+| `unattended_upgrades` | bool | `true` | Writes `/etc/apt/apt.conf.d/20auto-upgrades` (`1` or `0`) and enables `apt-daily-upgrade.timer` when `true`. |
+
+`[host.sshd]` (rendered to `/etc/ssh/sshd_config.d/10-hardening.conf`):
+`password_authentication` (`false`), `kbd_interactive_authentication` (`false`),
+`permit_root_login` (`false`), `x11_forwarding` (`false`).
+
+`[host.sysctl]` (rendered to `/etc/sysctl.d/90-quic.conf`): sysctl key/value pairs;
+defaults set `"net.core.rmem_max" = 7500000` and `"net.core.wmem_max" = 7500000` for
+Caddy HTTP/3 UDP buffers.
+
+---
+
+## Host config: `[uplink]` (02-uplink)
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `interface` | string | `"enp5s0f0"` | Public uplink NIC (`PUBIF`). |
+| `block` | CIDR | `"198.51.100.216/29"` | Provider's routed public IPv4 block. |
+| `gateway` | IPv4 | `"198.51.100.217"` | Default gateway on `interface`. |
+| `host_ip` | IPv4 | `"198.51.100.218"` | Primary host address on `interface` (never modified by `02-uplink`). |
+| `resolvers` | list of IPv4 | `["8.8.8.8"]` | `dns-nameservers` line in `/etc/network/interfaces`. |
+| `dns_search` | string | `[site].domain` | `dns-search` line in `/etc/network/interfaces`. |
+
+---
+
+## Host config: `[backnet]`, `[honeynet]` and `[incus]` (05-incus)
+
+| Section / Key | Type | Default | Meaning |
+|---|---|---|---|
+| `[backnet].bridge` | string | `"incusbr0"` | Managed Incus bridge for backnet containers (`www`, `ns`, `logmon`, `canary`, `znc`). |
+| `[backnet].cidr` | CIDR | `"10.10.10.0/24"` | Backnet IPv4 range (IPv6 disabled). |
+| `[backnet].host_ip` | IPv4 | `"10.10.10.218"` | Bridge address on the host. |
+| `[backnet].nat` | bool | `true` | `ipv4.nat` on the backnet bridge (containers → internet; never → WireGuard). |
+| `[honeynet].bridge` | string | `"honeynet"` | Isolated bridge for `honey` (`ipv4.nat` is always `false`, not configurable). |
+| `[honeynet].cidr` | CIDR | `"10.10.20.0/24"` | Honeynet IPv4 range. |
+| `[honeynet].host_ip` | IPv4 | `"10.10.20.218"` | Honeynet bridge address on the host. |
+| `[incus].storage_pool` | string | `"default"` | Incus storage pool name (driver must be `dir`). |
+| `[incus].image` | string | `"images:debian/13"` | Container image used to create new containers. |
+| `[incus].autostart` | bool | `true` | `boot.autostart` on Incus `default` profile. |
+| `[incus].snapshot_schedule` | string | `"@daily"` | `snapshots.schedule` on Incus `default` profile. |
+| `[incus].snapshot_expiry` | string | `"7d"` | `snapshots.expiry` on Incus `default` profile. |
+
+---
+
+## Host config: `[roles.*]` (06-logmon, 07-roles)
+
+Every role table supports `enabled` (bool) and `name` (container name and hostname;
+default is the role name; drawn by `tools/new-config`). `roles.logmon` and `roles.canary`
+are mandatory (`config.py check` and `render.py` fail if either is disabled).
+
+| Table | Keys and defaults |
+|---|---|
+| `[roles.www]` | `enabled` (`true`), `public_ip` (`"198.51.100.219"`), `backnet_ip` (`"10.10.10.219"`), `tcp_ports` (`[80, 443]`), `udp_ports` (`[443]`), `ping_limit_per_sec` (`5`; `0` = drop). |
+| `[roles.ns]` | `enabled` (`true`), `public_ip` (`"198.51.100.221"`, also SNAT source for NOTIFYs), `backnet_ip` (`"10.10.10.221"`). |
+| `[roles.logmon]` | `enabled` (`true`, required), `backnet_ip` (`"10.10.10.224"`). |
+| `[roles.znc]` | `enabled` (`true`), `backnet_ip` (`"10.10.10.223"`), `port` (`6697`), `datadir` (`"/var/lib/znc"`). |
+| `[roles.canary]` | `enabled` (`true`, required), `backnet_ip` (`"10.10.10.230"`). |
+| `[roles.honey]` | `enabled` (`true`), `public_ip` (`"198.51.100.220"`), `honeynet_ip` (`"10.10.20.220"`), `dns_name` (`"sql"`, lure A record). |
+
+---
+
+## Host config: `[admin]` and `[wireguard]` (03-firewall, 04-wireguard)
+
+| Section / Key | Type | Default | Meaning |
+|---|---|---|---|
+| `[admin].home_ip` | IPv4 | `"203.0.113.10"` | Trusted by defcon; source for break-glass SSH when `home_ssh_fallback = true`. |
+| `[admin].home_ssh_fallback` | bool | `false` | Admit direct SSH from `home_ip` to `[uplink].host_ip:22` in `inet edge`. |
+| `[admin].routed_networks` | list of CIDRs | `[]` | Networks already routed elsewhere (`new-config` avoids them; `check` fails overlaps). |
+| `[admin].workstation_wg_interface` | string | `"wg0"` | Workstation tunnel name guarded by `lab/route-guard.sh`. |
+| `[wireguard].interface` | string | `"wg0"` | Host WireGuard interface name (`wg-quick@<interface>`). |
+| `[wireguard].address` | IPv4/prefix | `"10.20.0.1/24"` | Host tunnel address and subnet (trusted by defcon; `04-wireguard confirm` requires a session inside this subnet). |
+| `[wireguard].listen_port` | int | `51820` | UDP listen port on `endpoint_ip`. |
+| `[wireguard].endpoint_ip` | IPv4 | `"198.51.100.222"` | Public address accepting `listen_port`/udp. |
+| `[wireguard].private_key_file` | path | `"/etc/wireguard/host.key"` | Host private key (0600, generated by `04-wireguard` if absent, loaded by `PostUp`). |
+| `[[wireguard.peers]]` | array of tables | — | Each peer has `name` (unique string), `public_key` (32-byte base64 WireGuard public key), `address` (unique `/32` inside `[wireguard].address` subnet). |
+| `[wireguard.forward]` | table of bools | all `true` | Interface-wide forwards from `[wireguard].interface`: `ssh_to_host`, `znc`, `logmon_ssh`, `ping`. |
+
+---
+
+## Host config: `[site]` and `[dns]` (07-roles)
+
+| Section / Key | Type | Default | Meaning |
+|---|---|---|---|
+| `[site].domain` | string | `"example.com"` | Site and BIND zone domain. |
+| `[site].canonical` | string | `"www"` | Subdomain Caddy serves on (`""` = serve on the apex itself). |
+| `[site].apex_redirect` | bool | `true` | Permanent redirect from `<domain>` to `https://<canonical>.<domain>{uri}` when `canonical` is non-empty. |
+| `[site].acme_email` | string | `"hostmaster@example.com"` | Caddy global `email`. |
+| `[site].tls` | string | `"acme"` | `"acme"` (public ACME certificates) or `"internal"` (Caddy `local_certs` CA, no ACME traffic). |
+| `[site].web_root` | path | `"/srv/www"` | Document root inside the `www` container (created `0755 root:root`, contents untouched). |
+| `[site].encode` | list of strings | `["zstd", "gzip"]` | Caddy `encode` directive order. |
+| `[site].strip_server_header` | bool | `true` | Adds `-Server` to Caddy's `(security_headers)` snippet. |
+| `[site.headers]` | table | HSTS, `nosniff`, `Referrer-Policy` | Response headers applied to normal responses and `handle_errors`. |
+| `[site.svg].content_security_policy` | string | `"script-src 'none'"` | CSP header applied to `*.svg` requests (`""` disables). |
+| `[site.access_log]` | table | `path = "/var/log/caddy/access.log"`, `roll_size = "50MiB"`, `roll_keep = 10` | Caddy JSON access log path and rotation (also read by `40-caddy.conf`, `weblog` and `attackcheck`). |
+| `[dns].ttl` | int | `300` | Zone `$TTL` in seconds. |
+| `[dns].soa_*` | strings / ints | `soa_mname = "ns1"`, `soa_contact = "hostmaster@example.com"`, `soa_refresh = 3600`, `soa_retry = 600`, `soa_expire = 1209600`, `soa_negative_ttl = 300` | Zone SOA fields (serial is generated as `YYYYMMDDnn` at render time and auto-incremented by `07-roles`). |
+| `[dns].ns_records` | list of FQDNs | `["ns1.he.net.", …, "ns5.he.net."]` | Published NS records in the zone (and targets queried by `dnscheck`). |
+| `[dns].transfer_from` | list of IPv4 | `["216.218.133.2"]` | BIND `allow-transfer` ACL and part of firewall `@dns_secondaries`. |
+| `[dns].notify_to` | list of IPv4 | `["216.218.130.2"]` | BIND `also-notify` targets and part of firewall `@dns_secondaries`. |
+| `[dns].primary_ns_name` | string | `"ns1"` | `A` record pointing to `[roles.ns].public_ip`. |
+| `[dns].host_name` | string | `"irc"` | `A` record pointing to `[uplink].host_ip` (`""` omits it). |
+| `[dns].recursion`, `hide_version`, `listen_ipv6`, `rate_limit_rps`, `log_queries`, `syslog_facility` | bools / int / string | `false`, `true`, `false`, `10`, `false`, `"local5"` | BIND options and syslog logging channel. |
+| `[dns.mail]` | table | `mx`, `spf`, `dmarc` | Apex `MX`, apex `SPF` TXT, and `_dmarc` TXT records (empty omits). |
+| `[dns.caa].issue` | list of strings | `["letsencrypt.org"]` | Apex `CAA 0 issue` records. |
+| `[dns].extra` | list of strings | `[]` | Verbatim zone lines appended to `/var/lib/bind/db.<domain>`. |
+
+---
+
+## Host config: `[firewall]` and `[logging]` (03-firewall, 06-logmon, 07-roles)
+
+| Section / Key | Type | Default | Meaning |
+|---|---|---|---|
+| `[firewall].telescope_log_per_sec` | int | `20` | `TELESCOPE:` log rate limit per second. |
+| `[firewall].fwd_drop_log_per_sec` | int | `10` | `FWD-DROP:` log rate limit per second in `inet edge`. |
+| `[firewall].isolate_log_per_sec` | int | `5` | `FWD-DROP:` log rate limit per second in `bridge isolate`. |
+| `[firewall].honey_out_log_per_sec` | int | `5` | `HONEY-OUT:` and `CANARY-OUT:` log rate limit per second. |
+| `[firewall].confirm_timeout_s` | int | `120` | Auto-revert timeout (seconds) for `02-uplink`, `03-firewall` and `04-wireguard`. |
+| `[logging].port` | int | `514` | TCP syslog receiver port on `logmon`. |
+| `[logging].max_message_size` | string | `"64k"` | rsyslog `$MaxMessageSize` on `logmon`. |
+| `[logging].remote_dir` | path | `"/var/log/remote"` | Received logs directory on `logmon` (`<host>/<program>.log`). |
+| `[logging.forward]` | table | `facilities = ["auth", "authpriv", "kern", "local5", "local6"]`, `programs = ["znc", "sshd"]`, `queue_max_disk = "100m"` | `/etc/rsyslog.d/50-forward.conf` on host and non-logmon containers. |
+| `[logging.receive_rotate]` | table | `frequency = "daily"`, `maxsize = "500M"`, `rotate = 30`, `compress = true` | `/etc/logrotate.d/remote` on `logmon`. |
+| `[logging.local]` | table | `journal_max_use = "200M"`, `rotate_files`, `rotate = 3`, `frequency = "daily"`, `maxsize = "100M"`, `compress = true`, `logrotate_timer = "hourly"` | Local journald and logrotate caps on host and every container. |
+| `[logging.heartbeat]` | table | `interval = "5min"`, `on_boot = "1min"`, `accuracy = "15s"`, `message = "alive"` | Per-host heartbeat timer (`local6.info`, tag `heartbeat`) on host and non-logmon containers. |
+
+---
+
+## Host config: `[alerts]`, `[secrets]`, `[honey]`, `[canary]` and `[preflight]`
+
+| Section / Key | Type | Default | Meaning |
+|---|---|---|---|
+| `[alerts].discord`, `[alerts].ntfy` | bool | `true`, `true` | Alert channel switches (`preflight.sh` checks `discord.com` reachability when `discord = true`; `defcon` reads all four credentials from `[secrets].alerts_file`). |
+| `[secrets].alerts_file` | path | `"/etc/vanityhost/secrets/defcon.toml"` | Inside `logmon`: defcon secrets (`discord_token`, `discord_channel`, `discord_user`, `ntfy_url`; must not be under `/home`, `/root` or `/run/user`). |
+| `[secrets].znc_config_file` | path | `"/etc/vanityhost/secrets/znc.conf"` | On host (0600): source `znc.conf` pushed to `znc` when its sha256 changes. |
+| `[secrets].honey_creds_file` | path | `"/etc/vanityhost/secrets/honeycreds.json"` | On host (0600): JSON list of `{username, password}` objects for OpenCanary telnet (generated if absent). |
+| `[honey]` | table | `node_id = "sql01"`, `install_dir = "/opt/opencanary"`, `version = "0.9.10"`, `constraints = "roles/honey/constraints.txt"`, `log_file = "/var/log/opencanary.log"`, `cred_usernames = ["admin"]` | Public honeypot OpenCanary settings (venv `install_dir`, `version` and `constraints` are shared with `canary`); `[honey.services.<svc>]` configures enabled modules (see [New keys](#new-keys)). |
+| `[canary]` | table | `node_id = "fs01"`, `log_file = "/var/log/opencanary.log"`, `smb_share = "finance"`, `smb_workgroup = "OFFICE"`, `smb_netbios_name = "FILESRV01"`, `smb_server_string = "File Server"`, `decoy_files` | Internal canary OpenCanary and Samba share settings; `[canary.services.<svc>]` must include `smb` and `http` (see [New keys](#new-keys)). |
+| `[preflight]` | table | `min_disk_free_gb = 10`, `warn_disk_free_gb = 20`, `min_ram_mb = 1024`, `warn_ram_mb = 2048`, `warn_clock_skew_s = 5`, `max_clock_skew_s = 60`, `net_timeout_s = 5`, `reachability_urls` | Read-only thresholds for `preflight.sh`. |
+
+---
+
+## vh-digest
+
+File: `--config FILE`, else `~/.config/vh-digest/config.toml` (installed per cluster by
+`tools/install-digest.sh --name NAME`). Unknown keys are a config error (exit 2). Full
+details and setup: [digest.md#config-keys-configvh-digestnametoml](digest.md#config-keys-configvh-digestnametoml).
+
+Top-level keys: `title` (`"cluster digest"`), `remote` (`"spool@10.10.10.224:./"`),
+`ssh_key` (`"~/.ssh/logmon_ed25519"`), `known_hosts` (`""`), `local_dir`
+(`"~/vh-digest/spool"`), `digest_dir` (`"~/vh-digest/digests"`), `webhook_file` (`""`),
+`host_label` (`"host"`).
+
+`[llm]` keys: `provider` (`"none"` | `"ollama"` | `"openai-compatible"` | `"anthropic"`),
+`endpoint`, `model`, `api_key_file` (`""`), `style` (`""`), `timeout_s` (`300`),
+`wait_hours` (`0`), `check_minutes` (`10`).

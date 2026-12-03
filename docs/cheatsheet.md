@@ -42,7 +42,11 @@ only these, through vh-view).
 | `tools/new-config -i input.toml -o config.toml` | a new host's config: names, ranges, ports, decoys, web fingerprint drawn once (prints your peers' addresses, endpoint:port); never overwrites |
 | `tools/new-config -i input.toml -o host2.toml --avoid config.toml` | a second host that shares no drawn value with the first |
 | `grep -A6 '^\[generated\]' config.toml` | what was drawn from which profile |
-| `sudo ./install.sh -c config.toml` | install or re-apply everything (validates the config first; stops at 02/03/04 for a confirm: keep the session open, run it again from a new one — 04 over the tunnel) |
+| `python3 -I -B lib/config.py check config.toml` | validate the config without touching the host |
+| `python3 -I -B lib/render.py [--serial YYYYMMDDNN] config.toml build/preview` | render every host/container template to an empty directory |
+| `sudo ./preflight.sh -c config.toml [--no-network] [--no-color]` | read-only readiness check on a target host |
+| `tools/build-defcon.sh [--src DIR] [--fixset DIR] [--tarballs DIR]` | (workstation) test and build `defcon` from a clean commit, pin sha256 in `private.toml`, archive tarball |
+| `sudo ./install.sh -c config.toml [--no-preflight]` | install or re-apply everything (validates the config first; stops at 02/03/04 for a confirm: keep the session open, run it again from a new one — 04 over the tunnel) |
 | `sudo ./install.sh -c config.toml --from 05` · `--only 07` | from a phase on · one phase |
 | `tail -f /var/log/vanityhost-install.log` | install.sh's log |
 | `sudo phases/NN-name.sh -c config.toml apply` | run a phase (idempotent) |
@@ -53,6 +57,7 @@ only these, through vh-view).
 | `sudo phases/10-selftest.sh -c config.toml apply --report-only` | health check: the passive self-test, writes nothing (safe on production) |
 | `sudo phases/10-selftest.sh -c config.toml status` | the last self-test results (`/run/vanityhost-selftest.txt`) |
 | `sudo phases/10-selftest.sh -c config.toml redteam` | the red-team round: **raises real alerts**; refused unless defcon is in `--dry-run` or `VH_SELFTEST_PAGES_OK=1` |
+| `incus exec <logmon> -- runuser -u defcon -- /usr/local/bin/defcon --config /etc/defcon/defcon.toml --replay /dev/null` | verify `defcon.toml` loads (or `--replay LOGFILE` to score a log without sending alerts) |
 | `cat /var/lib/vanityhost/state` | which phases have completed |
 
 ## The digest (workstation; [digest.md](digest.md))
