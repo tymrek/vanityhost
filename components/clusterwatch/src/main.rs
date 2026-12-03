@@ -1,0 +1,917 @@
+//! clusterwatch — desktop view of the example.com cluster logs.
+//!
+//! One tab per source, each fed by the read-only viewer scripts on irc over ssh
+//! (`ssh irc weblog -n 200` etc.). Tabs light up on new activity, the status bar
+//! shows WireGuard, the DEFCON level and disk use (from logmon's heartbeat), and
+//! the tunnel is started automatically if it is down when the app launches.
+
+use eframe::egui::{self, text::LayoutJob, Color32, FontId, RichText, TextFormat};
+use std::collections::{BTreeSet, VecDeque};
+use std::io::{BufRead, BufReader, Read};
+use std::process::{Child, Command, Stdio};
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+const HOST: &str = "irc";
+const WG_IF: &str = "wg0";
+const WG_UNIT: &str = "wg-quick@wg0";
+const MAX_LINES: usize = 5000;
+const HB_REMOTE: &str = "logmon@10.10.10.224:defcon/heartbeat";
+const HB_KEY: &str = ".ssh/logmon_ed25519";
+
+enum Msg {
+    Line(String),
+    Replace(Vec<String>),
+    Status(String),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Stream,
+    Every(u64),
+}
+
+struct Tab {
+    title: &'static str,
+    /// (sequence number, raw line). Sequence numbers survive the ring buffer
+    /// dropping old lines, so a selection stays on the lines it was made on.
+    lines: VecDeque<(u64, String)>,
+    next_seq: u64,
+    /// Selected lines (by sequence number) and the anchor for shift-click ranges.
+    picked: BTreeSet<u64>,
+    anchor: Option<u64>,
+    unread: usize,
+    alert: bool,
+    /// The problem lines the user has already looked at. The tab goes red again only
+    /// when that set changes (a new problem, or a count going up).
+    seen_problems: String,
+    status: String,
+    rx: mpsc::Receiver<Msg>,
+    filter: String,
+    follow: bool,
+    kind: Kind,
+}
+
+#[derive(Default, Clone)]
+struct Health {
+    wg_up: bool,
+    level: Option<u8>,
+    defcon: String,
+    disk: String,
+    hb_age: Option<u64>,
+    note: String,
+}
+
+struct App {
+    tabs: Vec<Tab>,
+    sel: usize,
+    health: Arc<Mutex<Health>>,
+    children: Arc<Mutex<Vec<Child>>>,
+    dark: bool,
+    wg_msg: String,
+    /// Kept alive for the whole run: on X11 the process itself serves the
+    /// PRIMARY selection, so the handle must outlive the copy.
+    primary: Option<arboard::Clipboard>,
+    copy_note: String,
+    /// Mouse sweep across lines: the line the button went down on, and whether the sweep
+    /// has left that line (then it selects whole lines instead of text).
+    drag_from: Option<u64>,
+    drag_multi: bool,
+    /// X convention: whatever is selected is the PRIMARY selection, no Ctrl+C needed.
+    /// A text selection inside one line is fetched by injecting a Copy event next frame.
+    auto_primary_next: bool,
+}
+
+fn home() -> String {
+    std::env::var("HOME").unwrap_or_else(|_| ".".into())
+}
+
+fn wg_up() -> bool {
+    Command::new("ip")
+        .args(["link", "show", WG_IF])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+/// Uses polkit: no prompt with the clusterwatch polkit rule, else the desktop asks for a password.
+fn start_wg() -> String {
+    match Command::new("systemctl").args(["start", WG_UNIT]).output() {
+        Ok(o) if o.status.success() => "WireGuard started".into(),
+        Ok(o) => format!("WireGuard start failed: {}", String::from_utf8_lossy(&o.stderr).trim()),
+        Err(e) => format!("WireGuard start failed: {e}"),
+    }
+}
+
+fn ssh_cmd(remote: &[String]) -> Command {
+    let mut c = Command::new("ssh");
+    c.args(["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", HOST]);
+    c.args(remote);
+    c
+}
+
+fn spawn_stream(remote: Vec<String>, tx: mpsc::Sender<Msg>, children: Arc<Mutex<Vec<Child>>>, ctx: egui::Context) {
+    thread::spawn(move || {
+        let mut first = true;
+        loop {
+            if !wg_up() {
+                let _ = tx.send(Msg::Status("waiting for WireGuard".into()));
+                ctx.request_repaint();
+                thread::sleep(Duration::from_secs(5));
+                continue;
+            }
+            let mut args = remote.clone();
+            args.extend(["-n".to_string(), if first { "200" } else { "20" }.to_string()]);
+            let child = ssh_cmd(&args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
+            let mut child = match child {
+                Ok(c) => c,
+                Err(e) => {
+                    let _ = tx.send(Msg::Status(format!("cannot run ssh: {e}")));
+                    thread::sleep(Duration::from_secs(30));
+                    continue;
+                }
+            };
+            let out = child.stdout.take().unwrap();
+            let mut err = child.stderr.take().unwrap();
+            let pid = child.id();
+            children.lock().unwrap().push(child);
+            let _ = tx.send(Msg::Status("live".into()));
+            ctx.request_repaint();
+            for line in BufReader::new(out).lines().map_while(Result::ok) {
+                if tx.send(Msg::Line(line)).is_err() {
+                    return;
+                }
+                ctx.request_repaint();
+            }
+            let mut e = String::new();
+            let _ = err.read_to_string(&mut e);
+            {
+                let mut ch = children.lock().unwrap();
+                if let Some(i) = ch.iter().position(|c| c.id() == pid) {
+                    let mut c = ch.remove(i);
+                    let _ = c.wait();
+                }
+            }
+            let reason = e.lines().last().unwrap_or("connection closed").to_string();
+            let hint = if reason.contains("Permission denied") { " (ssh key not loaded? run ssh-add)" } else { "" };
+            let _ = tx.send(Msg::Status(format!("disconnected: {reason}{hint}; retrying in 10 s")));
+            ctx.request_repaint();
+            first = false;
+            thread::sleep(Duration::from_secs(10));
+        }
+    });
+}
+
+fn spawn_every(remote: Vec<String>, secs: u64, tx: mpsc::Sender<Msg>, ctx: egui::Context) {
+    thread::spawn(move || loop {
+        if !wg_up() {
+            let _ = tx.send(Msg::Status("waiting for WireGuard".into()));
+        } else {
+            let _ = tx.send(Msg::Status("running…".into()));
+            ctx.request_repaint();
+            match ssh_cmd(&remote).stdin(Stdio::null()).output() {
+                Ok(o) if o.status.success() => {
+                    let lines = String::from_utf8_lossy(&o.stdout).lines().map(String::from).collect();
+                    let _ = tx.send(Msg::Replace(lines));
+                    let _ = tx.send(Msg::Status(format!("updated, refreshes every {secs} s")));
+                }
+                Ok(o) => {
+                    let e = String::from_utf8_lossy(&o.stderr);
+                    let _ = tx.send(Msg::Status(format!("failed: {}", e.lines().last().unwrap_or("?"))));
+                }
+                Err(e) => {
+                    let _ = tx.send(Msg::Status(format!("cannot run ssh: {e}")));
+                }
+            }
+        }
+        ctx.request_repaint();
+        thread::sleep(Duration::from_secs(secs));
+    });
+}
+
+fn spawn_health(h: Arc<Mutex<Health>>, ctx: egui::Context) {
+    thread::spawn(move || loop {
+        let up = wg_up();
+        let mut new = Health { wg_up: up, ..Default::default() };
+        if up {
+            let dst = std::env::temp_dir().join(format!("clusterwatch-hb-{}", std::process::id()));
+            let key = format!("{}/{}", home(), HB_KEY);
+            let ok = Command::new("rsync")
+                .args(["--timeout=20", "-e", &format!("ssh -i {key} -o BatchMode=yes -o ConnectTimeout=10"), HB_REMOTE])
+                .arg(&dst)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            if ok {
+                if let Ok(t) = std::fs::read_to_string(&dst) {
+                    for l in t.lines() {
+                        match l.split_once('=') {
+                            Some(("level", v)) => new.level = v.trim().parse().ok(),
+                            Some(("defcon", v)) => new.defcon = v.trim().into(),
+                            Some(("disk_pct", v)) => new.disk = format!("{}%", v.trim()),
+                            Some(("ts", v)) => {
+                                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+                                new.hb_age = v.trim().parse::<u64>().ok().map(|t| now.saturating_sub(t));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            } else {
+                new.note = "heartbeat unreachable".into();
+            }
+        }
+        *h.lock().unwrap() = new;
+        ctx.request_repaint();
+        thread::sleep(Duration::from_secs(30));
+    });
+}
+
+// ---------- colouring ----------
+
+fn ansi_color(code: &str) -> Option<Color32> {
+    Some(match code {
+        "31" => Color32::from_rgb(255, 110, 110),
+        "32" => Color32::from_rgb(120, 220, 120),
+        "33" => Color32::from_rgb(240, 200, 80),
+        "35" => Color32::from_rgb(220, 130, 220),
+        "36" => Color32::from_rgb(110, 200, 235),
+        "97" => Color32::WHITE,
+        _ => return None,
+    })
+}
+
+/// Lines without ANSI colour get keyword colouring (defcon's journal, attackcheck).
+fn should_be_zero(line: &str) -> Option<bool> {
+    if !line.contains("(should be 0)") {
+        return None;
+    }
+    Some(line.split(':').nth(1).and_then(|v| v.split_whitespace().next()).and_then(|n| n.parse::<u64>().ok()).unwrap_or(0) == 0)
+}
+
+fn keyword_color(line: &str, base: Color32) -> Color32 {
+    if let Some(ok) = should_be_zero(line) {
+        return if ok { Color32::from_rgb(120, 220, 120) } else { Color32::from_rgb(255, 90, 90) };
+    }
+    if line.contains("DEFCON 1") || line.contains("HONEY-OUT") {
+        Color32::from_rgb(255, 90, 90)
+    } else if line.contains("DEFCON 2") || line.contains("silent") || line.contains("failed") {
+        Color32::from_rgb(255, 165, 60)
+    } else if line.contains("DEFCON 3") {
+        Color32::from_rgb(240, 200, 80)
+    } else if line.contains("acknowledged") || line.contains("logging again") {
+        Color32::from_rgb(120, 220, 120)
+    } else if line.starts_with("---") || line.starts_with("===") {
+        Color32::from_rgb(110, 200, 235)
+    } else {
+        base
+    }
+}
+
+fn layout(line: &str, base: Color32) -> LayoutJob {
+    let font = FontId::monospace(13.0);
+    let mut job = LayoutJob::default();
+    if !line.contains('\u{1b}') {
+        job.append(line, 0.0, TextFormat { font_id: font, color: keyword_color(line, base), ..Default::default() });
+        return job;
+    }
+    let (mut fg, mut bg) = (base, Color32::TRANSPARENT);
+    let mut rest = line;
+    while !rest.is_empty() {
+        match rest.find("\u{1b}[") {
+            Some(0) => {
+                let end = rest.find('m').unwrap_or(rest.len() - 1);
+                for code in rest[2..end].split(';') {
+                    match code {
+                        "" | "0" => (fg, bg) = (base, Color32::TRANSPARENT),
+                        "41" => bg = Color32::from_rgb(150, 30, 30),
+                        c => fg = ansi_color(c).unwrap_or(fg),
+                    }
+                }
+                rest = &rest[end + 1..];
+            }
+            Some(i) => {
+                job.append(&rest[..i], 0.0, TextFormat { font_id: font.clone(), color: fg, background: bg, ..Default::default() });
+                rest = &rest[i..];
+            }
+            None => {
+                job.append(rest, 0.0, TextFormat { font_id: font.clone(), color: fg, background: bg, ..Default::default() });
+                break;
+            }
+        }
+    }
+    job
+}
+
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut it = s.chars().peekable();
+    while let Some(c) = it.next() {
+        if c == '\u{1b}' {
+            for d in it.by_ref() {
+                if d == 'm' {
+                    break;
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// IPv4/IPv6 addresses in a log line, in order, without duplicates. Handles
+/// `SRC=1.2.3.4`, `1.2.3.4:443`, `[2001:db8::1]:443` and plain tokens.
+/// http(s) URLs in a log line (byte ranges in the ANSI-stripped text). A URL ends at
+/// whitespace, a quote or a closing bracket; trailing punctuation is not part of it.
+fn url_ranges(text: &str) -> Vec<std::ops::Range<usize>> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while let Some(off) = text[i..].find("http") {
+        let start = i + off;
+        let rest = &text[start..];
+        if !(rest.starts_with("http://") || rest.starts_with("https://")) {
+            i = start + 4;
+            continue;
+        }
+        let len = rest.find(|c: char| c.is_whitespace() || "\"'<>()[]{}`".contains(c)).unwrap_or(rest.len());
+        let url = rest[..len].trim_end_matches(|c: char| ".,;:!?".contains(c));
+        if url.len() > "https://".len() {
+            out.push(start..start + url.len());
+        }
+        i = start + len.max(1);
+    }
+    out
+}
+
+fn find_urls(line: &str) -> Vec<String> {
+    let t = strip_ansi(line);
+    let mut v: Vec<String> = Vec::new();
+    for r in url_ranges(&t) {
+        let u = t[r].to_string();
+        if !v.contains(&u) {
+            v.push(u);
+        }
+    }
+    v
+}
+
+/// Underline URLs in a laid-out line (works on the visible text, so ANSI colours stay).
+fn mark_urls(job: &mut LayoutJob, link: Color32) {
+    let urls = url_ranges(&job.text);
+    if urls.is_empty() {
+        return;
+    }
+    let mut out = Vec::new();
+    for sec in job.sections.drain(..) {
+        let mut cuts = vec![sec.byte_range.start, sec.byte_range.end];
+        for u in &urls {
+            for b in [u.start, u.end] {
+                if b > sec.byte_range.start && b < sec.byte_range.end {
+                    cuts.push(b);
+                }
+            }
+        }
+        cuts.sort_unstable();
+        cuts.dedup();
+        for w in cuts.windows(2) {
+            let mut f = sec.format.clone();
+            if urls.iter().any(|u| u.start <= w[0] && w[1] <= u.end) {
+                f.color = link;
+                f.underline = egui::Stroke::new(1.0_f32, link);
+            }
+            out.push(egui::text::LayoutSection { leading_space: 0.0_f32, byte_range: w[0]..w[1], format: f });
+        }
+    }
+    job.sections = out;
+}
+
+fn find_ips(line: &str) -> Vec<String> {
+    let clean = strip_ansi(line);
+    let mut out: Vec<String> = Vec::new();
+    for tok in clean.split(|c: char| !(c.is_ascii_hexdigit() || c == '.' || c == ':')) {
+        let tok = tok.trim_matches('.').trim_end_matches(':');
+        let cand = if tok.parse::<std::net::IpAddr>().is_ok() {
+            Some(tok)
+        } else {
+            // a.b.c.d:port
+            tok.rsplit_once(':').map(|(a, _)| a).filter(|a| a.parse::<std::net::Ipv4Addr>().is_ok())
+        };
+        if let Some(ip) = cand {
+            // Bare numbers, times (12:34:56) and MACs don't parse as addresses, so a
+            // successful parse is an address; "::" alone is not interesting.
+            if ip != "::" && !out.iter().any(|o| o == ip) {
+                out.push(ip.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// The non-zero "(should be 0)" lines, ANSI stripped: identifies the current problem set.
+fn problem_signature(lines: &[String]) -> String {
+    lines.iter().filter(|l| should_be_zero(l) == Some(false)).map(|l| strip_ansi(l)).collect::<Vec<_>>().join("\n")
+}
+
+
+impl App {
+    fn new(cc: &eframe::CreationContext) -> Self {
+        let ctx = cc.egui_ctx.clone();
+        ctx.set_theme(egui::Theme::Dark);
+        let children = Arc::new(Mutex::new(Vec::new()));
+        let health = Arc::new(Mutex::new(Health::default()));
+        let mut wg_msg = String::new();
+        if !wg_up() {
+            wg_msg = start_wg();
+        }
+        let defs: [(&'static str, &str, Kind); 6] = [
+            ("Web · www", "weblog -w", Kind::Stream),
+            ("Telescope · irc", "scopelog", Kind::Stream),
+            ("Honeypot · honey", "honeylog", Kind::Stream),
+            ("defcon · logmon", "defconlog", Kind::Stream),
+            ("Attack check", "attackcheck 10", Kind::Every(60)),
+            ("DNS · ns", "dnscheck", Kind::Every(300)),
+        ];
+        let tabs = defs
+            .into_iter()
+            .map(|(title, cmd, kind)| {
+                let (tx, rx) = mpsc::channel();
+                let remote: Vec<String> = cmd.split(' ').map(String::from).collect();
+                match kind {
+                    Kind::Stream => spawn_stream(remote, tx, children.clone(), ctx.clone()),
+                    Kind::Every(s) => spawn_every(remote, s, tx, ctx.clone()),
+                }
+                Tab { title, lines: VecDeque::new(), next_seq: 0, picked: BTreeSet::new(), anchor: None, unread: 0, alert: false, seen_problems: String::new(), status: "starting".into(), rx, filter: String::new(), follow: true, kind }
+            })
+            .collect();
+        spawn_health(health.clone(), ctx);
+        let sel = std::env::args().skip_while(|a| a != "--tab").nth(1).and_then(|n| n.parse::<usize>().ok()).unwrap_or(0).min(5);
+        App { tabs, sel, health, children, dark: true, wg_msg, primary: arboard::Clipboard::new().ok(), copy_note: String::new(), drag_from: None, drag_multi: false, auto_primary_next: false }
+    }
+
+    /// Copy to CLIPBOARD (Ctrl+V) through egui and to PRIMARY (middle-click) through arboard.
+    /// Whatever egui put on CLIPBOARD this frame (our buttons or a text selection's
+    /// Ctrl+C) is mirrored to PRIMARY, so middle-click paste gets it too.
+    /// `auto`: this frame's copy came from a mouse selection, not from the user asking to
+    /// copy. It goes to PRIMARY only and is taken back off CLIPBOARD, as X apps do.
+    fn mirror_to_primary(&mut self, ctx: &egui::Context, auto: bool) {
+        let copied = ctx.output(|o| {
+            o.commands.iter().rev().find_map(|c| match c {
+                egui::OutputCommand::CopyText(t) => Some(t.clone()),
+                _ => None,
+            })
+        });
+        let Some(text) = copied else { return };
+        if auto {
+            ctx.output_mut(|o| o.commands.retain(|c| !matches!(c, egui::OutputCommand::CopyText(_))));
+        }
+        let ok = self.set_primary(&text);
+        self.note(&text, if auto { "selected (middle-click pastes)" } else { "copied" }, ok);
+    }
+
+    fn set_primary(&mut self, text: &str) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            use arboard::{LinuxClipboardKind, SetExtLinux};
+            self.primary.as_mut().map(|c| c.set().clipboard(LinuxClipboardKind::Primary).text(text.to_string()).is_ok()).unwrap_or(false)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = text;
+            false
+        }
+    }
+
+    fn note(&mut self, text: &str, what: &str, primary_ok: bool) {
+        let n = text.lines().count();
+        let shown: String = text.chars().take(60).collect::<String>().replace('\n', " ⏎ ");
+        let more = if text.chars().count() > 60 { "…" } else { "" };
+        let lines = if n > 1 { format!(" ({n} lines)") } else { String::new() };
+        self.copy_note = format!("{what}{lines}: {shown}{more}{}", if primary_ok { "" } else { " (PRIMARY unavailable)" });
+    }
+
+    fn drain(&mut self) {
+        for (i, t) in self.tabs.iter_mut().enumerate() {
+            while let Ok(m) = t.rx.try_recv() {
+                match m {
+                    Msg::Line(l) => {
+                        t.lines.push_back((t.next_seq, l));
+                        t.next_seq += 1;
+                        if t.lines.len() > MAX_LINES {
+                            if let Some((old, _)) = t.lines.pop_front() {
+                                t.picked.remove(&old);
+                            }
+                        }
+                        if i != self.sel {
+                            t.unread += 1;
+                        }
+                    }
+                    Msg::Replace(v) => {
+                        let sig = problem_signature(&v);
+                        if sig.is_empty() {
+                            t.seen_problems.clear();
+                        }
+                        // Viewing the tab right now counts as seeing it.
+                        if i == self.sel {
+                            t.seen_problems = sig.clone();
+                        }
+                        t.alert = !sig.is_empty() && sig != t.seen_problems;
+                        // Keep the selection across a refresh only if nothing is selected;
+                        // otherwise hold the old content so a copy in progress isn't lost.
+                        if t.picked.is_empty() {
+                            t.lines = v.into_iter().enumerate().map(|(i, l)| (i as u64, l)).collect();
+                            t.next_seq = t.lines.len() as u64;
+                        }
+                    }
+                    Msg::Status(s) => t.status = s,
+                }
+            }
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.drain();
+        // Fetch last frame's in-line text selection for PRIMARY (see auto_primary_next).
+        let auto = std::mem::take(&mut self.auto_primary_next);
+        if auto {
+            ctx.input_mut(|i| i.events.push(egui::Event::Copy));
+        }
+        ctx.request_repaint_after(Duration::from_millis(500));
+        let base = if self.dark { Color32::from_gray(215) } else { Color32::from_gray(30) };
+
+        egui::TopBottomPanel::top("tabs").show(ctx, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for i in 0..self.tabs.len() {
+                    let t = &self.tabs[i];
+                    let sel = i == self.sel;
+                    let label = if t.unread > 0 && !sel { format!("{}  ({})", t.title, t.unread) } else { t.title.to_string() };
+                    let mut btn = egui::Button::new(RichText::new(label).size(15.0).strong()).selected(sel).min_size(egui::vec2(150.0, 30.0));
+                    if t.alert {
+                        btn = btn.fill(Color32::from_rgb(150, 30, 30));
+                    } else if t.unread > 0 && !sel {
+                        btn = btn.fill(Color32::from_rgb(170, 100, 20));
+                    }
+                    if ui.add(btn).clicked() {
+                        self.sel = i;
+                        self.tabs[i].unread = 0;
+                    }
+                }
+            });
+        });
+
+        egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
+            let h = self.health.lock().unwrap().clone();
+            ui.horizontal(|ui| {
+                if h.wg_up {
+                    ui.label(RichText::new("WireGuard: up").color(Color32::from_rgb(120, 220, 120)));
+                } else {
+                    ui.label(RichText::new("WireGuard: DOWN").color(Color32::from_rgb(255, 110, 110)));
+                    if ui.button("Start WireGuard").clicked() {
+                        self.wg_msg = start_wg();
+                    }
+                }
+                ui.separator();
+                match h.level {
+                    Some(l) => {
+                        let c = match l {
+                            1 => Color32::from_rgb(255, 80, 80),
+                            2 => Color32::from_rgb(255, 150, 50),
+                            3 => Color32::from_rgb(240, 200, 80),
+                            _ => Color32::from_rgb(120, 220, 120),
+                        };
+                        ui.label(RichText::new(format!("DEFCON {l}")).strong().color(c));
+                    }
+                    None => {
+                        ui.label("DEFCON ?");
+                    }
+                }
+                if !h.defcon.is_empty() && h.defcon != "active" {
+                    ui.label(RichText::new(format!("defcon {}", h.defcon)).color(Color32::from_rgb(255, 110, 110)));
+                }
+                ui.separator();
+                ui.label(format!("disk {}", if h.disk.is_empty() { "?" } else { &h.disk }));
+                if let Some(a) = h.hb_age {
+                    ui.separator();
+                    let txt = format!("heartbeat {a} s ago");
+                    ui.label(if a > 900 { RichText::new(txt).color(Color32::from_rgb(255, 150, 50)) } else { RichText::new(txt) });
+                }
+                if !h.note.is_empty() {
+                    ui.separator();
+                    ui.label(RichText::new(&h.note).color(Color32::from_rgb(255, 150, 50)));
+                }
+                if !self.wg_msg.is_empty() {
+                    ui.separator();
+                    ui.label(&self.wg_msg);
+                }
+                if !self.copy_note.is_empty() {
+                    ui.separator();
+                    ui.label(RichText::new(&self.copy_note).color(Color32::from_rgb(120, 220, 120)));
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button(if self.dark { "Light mode" } else { "Dark mode" }).clicked() {
+                        self.dark = !self.dark;
+                        ctx.set_theme(if self.dark { egui::Theme::Dark } else { egui::Theme::Light });
+                    }
+                });
+            });
+        });
+
+        let mut to_copy: Option<String> = None;
+        let mut pick_changed = false;
+        let (pressed, down, released, ppos) =
+            ctx.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down(), i.pointer.primary_released(), i.pointer.interact_pos()));
+        let drag_from = &mut self.drag_from;
+        let drag_multi = &mut self.drag_multi;
+        let mut new_filter: Option<String> = None;
+        let text_sel = egui::text_selection::LabelSelectionState::load(ctx).has_selection();
+        egui::CentralPanel::default().show(ctx, |ui| {
+            let t = &mut self.tabs[self.sel];
+            t.unread = 0;
+            if t.alert {
+                // Looking at the tab acknowledges what it shows now.
+                let v: Vec<String> = t.lines.iter().map(|(_, l)| l.clone()).collect();
+                t.seen_problems = problem_signature(&v);
+                t.alert = false;
+            }
+            let f = t.filter.to_lowercase();
+            let idx: Vec<usize> = if f.is_empty() {
+                (0..t.lines.len()).collect()
+            } else {
+                (0..t.lines.len()).filter(|&i| strip_ansi(&t.lines[i].1).to_lowercase().contains(&f)).collect()
+            };
+            let picked_text = |t: &Tab| -> String {
+                t.lines.iter().filter(|(q, _)| t.picked.contains(q)).map(|(_, l)| strip_ansi(l)).collect::<Vec<_>>().join("\n")
+            };
+            let visible_text = |t: &Tab, idx: &[usize]| -> String {
+                idx.iter().map(|&i| strip_ansi(&t.lines[i].1)).collect::<Vec<_>>().join("\n")
+            };
+
+            ui.horizontal(|ui| {
+                ui.label("filter:");
+                ui.add(egui::TextEdit::singleline(&mut t.filter).desired_width(260.0).hint_text("text to match"));
+                if t.kind == Kind::Stream {
+                    ui.checkbox(&mut t.follow, "follow");
+                    if ui.button("clear").clicked() {
+                        t.lines.clear();
+                        t.picked.clear();
+                        t.anchor = None;
+                    }
+                }
+                ui.separator();
+                if ui.add_enabled(!t.picked.is_empty(), egui::Button::new(format!("copy selected ({})", t.picked.len()))).clicked() {
+                    to_copy = Some(picked_text(t));
+                }
+                if ui.button("copy visible").clicked() {
+                    to_copy = Some(visible_text(t, &idx));
+                }
+                if !t.picked.is_empty() && ui.button("deselect").clicked() {
+                    t.picked.clear();
+                    t.anchor = None;
+                }
+                ui.separator();
+                ui.label(RichText::new(&t.status).italics());
+                ui.label(format!("· {} lines", t.lines.len()));
+                if !t.picked.is_empty() || text_sel {
+                    ui.label(RichText::new("· paused while something is selected (Esc clears)").color(Color32::from_rgb(240, 200, 80)));
+                }
+            });
+            ui.separator();
+
+            // Keyboard: Ctrl+C copies the selection (egui turns Ctrl+C into Event::Copy),
+            // unless a text field has focus; Esc clears; Ctrl+A selects everything visible.
+            let typing = ui.ctx().memory(|m| m.focused().is_some());
+            if !typing {
+                let (copy, esc, all) = ui.input(|i| {
+                    (
+                        i.events.iter().any(|e| matches!(e, egui::Event::Copy)),
+                        i.key_pressed(egui::Key::Escape),
+                        i.modifiers.command && i.key_pressed(egui::Key::A),
+                    )
+                });
+                if all {
+                    t.picked = idx.iter().map(|&i| t.lines[i].0).collect();
+                    pick_changed = true;
+                }
+                if esc {
+                    t.picked.clear();
+                    t.anchor = None;
+                    let mut st = egui::text_selection::LabelSelectionState::load(ui.ctx());
+                    st.clear_selection();
+                    st.store(ui.ctx());
+                }
+                // A text selection inside a line wins: egui copies it itself.
+                if copy && !auto && !text_sel && !t.picked.is_empty() {
+                    to_copy = Some(picked_text(t));
+                }
+            }
+
+            let row_h = ui.text_style_height(&egui::TextStyle::Monospace).max(16.0);
+            let link = if self.dark { Color32::from_rgb(110, 170, 255) } else { Color32::from_rgb(20, 80, 200) };
+            let hl = if self.dark { Color32::from_rgb(40, 70, 120) } else { Color32::from_rgb(180, 205, 245) };
+            // A selection freezes the view so the lines don't scroll out from under the mouse.
+            let dragging = ui.input(|i| i.pointer.primary_down());
+            let follow = t.follow && t.kind == Kind::Stream && t.picked.is_empty() && !text_sel && !dragging;
+            egui::ScrollArea::both()
+                .auto_shrink([false, false])
+                .stick_to_bottom(follow)
+                .show_rows(ui, row_h, idx.len(), |ui, range| {
+                    let mut under: Option<u64> = None;
+                    for row in range {
+                        let i = idx[row];
+                        let (seq, ref line) = t.lines[i];
+                        let on = t.picked.contains(&seq);
+                        // Reserve a slot behind the text so the highlight is drawn under it.
+                        let bg = ui.painter().add(egui::Shape::Noop);
+                        let mut job = layout(line, base);
+                        mark_urls(&mut job, link);
+                        let resp = ui.add(egui::Label::new(job).selectable(true).extend());
+                        if on {
+                            let r = egui::Rect::from_min_max(egui::pos2(ui.max_rect().left(), resp.rect.top()), egui::pos2(ui.max_rect().right(), resp.rect.bottom()));
+                            ui.painter().set(bg, egui::Shape::rect_filled(r, 0.0, hl));
+                        }
+                        // Which line is the pointer on (by height only, so a sweep past the
+                        // end of a short line still counts)?
+                        if let Some(p) = ppos {
+                            if p.y >= resp.rect.top() && p.y < resp.rect.bottom() {
+                                under = Some(seq);
+                                if pressed && ui.max_rect().contains(p) {
+                                    *drag_from = Some(seq);
+                                    *drag_multi = false;
+                                }
+                            }
+                        }
+                        if resp.clicked() {
+                            let m = ui.input(|i| i.modifiers);
+                            if m.shift {
+                                if let Some(a) = t.anchor {
+                                    let (lo, hi) = if a <= seq { (a, seq) } else { (seq, a) };
+                                    if !m.command {
+                                        t.picked.clear();
+                                    }
+                                    for &j in &idx {
+                                        let q = t.lines[j].0;
+                                        if q >= lo && q <= hi {
+                                            t.picked.insert(q);
+                                        }
+                                    }
+                                    pick_changed = true;
+                                } else {
+                                    t.picked.insert(seq);
+                                    t.anchor = Some(seq);
+                                }
+                            } else if m.command {
+                                if !t.picked.remove(&seq) {
+                                    t.picked.insert(seq);
+                                }
+                                t.anchor = Some(seq);
+                                pick_changed = true;
+                            } else {
+                                t.picked.clear();
+                                t.picked.insert(seq);
+                                t.anchor = Some(seq);
+                            }
+                        }
+                        resp.context_menu(|ui| {
+                            for url in find_urls(line) {
+                                let shown: String = if url.chars().count() > 70 { format!("{}…", url.chars().take(70).collect::<String>()) } else { url.clone() };
+                                if ui.button(format!("Open {shown}")).on_hover_text(&url).clicked() {
+                                    ui.ctx().open_url(egui::OpenUrl::new_tab(url.clone()));
+                                    ui.close_menu();
+                                }
+                                if ui.button("Copy link").clicked() {
+                                    to_copy = Some(url.clone());
+                                    ui.close_menu();
+                                }
+                            }
+                            let ips = find_ips(line);
+                            for ip in &ips {
+                                if ui.button(format!("Copy {ip}")).clicked() {
+                                    to_copy = Some(ip.clone());
+                                    ui.close_menu();
+                                }
+                                if ui.button(format!("Filter on {ip}")).clicked() {
+                                    new_filter = Some(ip.clone());
+                                    ui.close_menu();
+                                }
+                            }
+                            if !ips.is_empty() {
+                                ui.separator();
+                            }
+                            if ui.button("Copy line").clicked() {
+                                to_copy = Some(strip_ansi(line));
+                                ui.close_menu();
+                            }
+                            if t.picked.len() > 1 && ui.button(format!("Copy {} selected lines", t.picked.len())).clicked() {
+                                to_copy = Some(picked_text(t));
+                                ui.close_menu();
+                            }
+                        });
+                    }
+                    // Sweep: once the button is held and the pointer has left the starting
+                    // line, select whole lines from there to here (text selection can't span
+                    // separately laid-out lines reliably).
+                    if down {
+                        if let (Some(a), Some(b)) = (*drag_from, under) {
+                            if a != b || *drag_multi {
+                                *drag_multi = true;
+                                let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+                                let sel: BTreeSet<u64> = idx.iter().map(|&j| t.lines[j].0).filter(|q| *q >= lo && *q <= hi).collect();
+                                if sel != t.picked {
+                                    t.picked = sel;
+                                    t.anchor = Some(a);
+                                    pick_changed = true;
+                                }
+                            }
+                        }
+                    }
+                });
+            if let Some(f) = new_filter {
+                t.filter = f;
+                t.picked.clear();
+                t.anchor = None;
+            }
+        });
+        if let Some(text) = to_copy {
+            ctx.copy_text(text);
+        }
+        self.mirror_to_primary(ctx, auto);
+
+        // Line sweep in progress: drop egui's partial text highlight so only whole lines show.
+        if self.drag_multi {
+            let mut st = egui::text_selection::LabelSelectionState::load(ctx);
+            if st.has_selection() {
+                st.clear_selection();
+                st.store(ctx);
+            }
+        }
+        // Whatever was just selected becomes PRIMARY (middle-click), as in any X app.
+        if pick_changed && !self.drag_multi {
+            let t = &self.tabs[self.sel];
+            let text = t.lines.iter().filter(|(q, _)| t.picked.contains(q)).map(|(_, l)| strip_ansi(l)).collect::<Vec<_>>().join("\n");
+            if !text.is_empty() {
+                let ok = self.set_primary(&text);
+                self.note(&text, "selected (middle-click pastes)", ok);
+            }
+        }
+        if released {
+            if self.drag_multi {
+                let t = &self.tabs[self.sel];
+                let text = t.lines.iter().filter(|(q, _)| t.picked.contains(q)).map(|(_, l)| strip_ansi(l)).collect::<Vec<_>>().join("\n");
+                if !text.is_empty() {
+                    let ok = self.set_primary(&text);
+                    self.note(&text, "selected (middle-click pastes)", ok);
+                }
+            } else if text_sel || egui::text_selection::LabelSelectionState::load(ctx).has_selection() {
+                // Text selected inside one line: have egui hand it over next frame.
+                self.auto_primary_next = true;
+                ctx.request_repaint();
+            }
+            self.drag_from = None;
+            self.drag_multi = false;
+        }
+    }
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        for c in self.children.lock().unwrap().iter_mut() {
+            let _ = c.kill();
+        }
+    }
+}
+
+fn main() -> eframe::Result<()> {
+    let opts = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1250.0, 780.0])
+            .with_title("clusterwatch · example.com"),
+        ..Default::default()
+    };
+    eframe::run_native("clusterwatch", opts, Box::new(|cc| Ok(Box::new(App::new(cc)))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::find_ips;
+    #[test]
+    fn ips() {
+        assert_eq!(find_ips("TELESCOPE: IN=enp5s0f0 SRC=203.0.113.9 DST=198.51.100.219 PROTO=TCP SPT=443 DPT=23"), vec!["203.0.113.9", "198.51.100.219"]);
+        assert_eq!(find_ips("12:34:56 conn from 192.0.2.7:51544 mac aa:bb:cc:dd:ee:ff"), vec!["192.0.2.7"]);
+        assert_eq!(find_ips("v6 [2001:db8::1]:443 and ::1 and \u{1b}[31m10.0.0.1\u{1b}[0m."), vec!["2001:db8::1", "::1", "10.0.0.1"]);
+        assert!(find_ips("status 404 1234 bytes 2026-11-30").is_empty());
+    }
+    #[test]
+    fn urls() {
+        use super::find_urls;
+        assert_eq!(find_urls("Mozilla/5.0 (compatible; OAI-SearchBot/1.0; +https://openai.com/searchbot)"), vec!["https://openai.com/searchbot"]);
+        assert_eq!(find_urls("see http://a.example/x?y=1, and \"https://b.example/\"."), vec!["http://a.example/x?y=1", "https://b.example/"]);
+        assert!(find_urls("GET /http-check httpd https:// plain").is_empty());
+    }
+}
