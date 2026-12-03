@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # test-10-selftest.sh: the 10-selftest lab cases, each starting from snapshot 09-viewers.
 #
-# usage: lab/test-10-selftest.sh [CASE...]      CASE = 1 to 5 (default: all)
+# usage: lab/test-10-selftest.sh [CASE...]      CASE = 1 to 6 (default: all)
 #   1  apply: every passive check passes (tests/passive) and the phase is recorded
 #   2  exposure scan from crash (through lab/route-guard.sh): on every public address only
 #      the expected TCP ports answer — host: 22 (break-glass, crash is [admin].home_ip in
@@ -11,6 +11,9 @@
 #   4  idempotent second run: lab/idempotency-check.sh 10-selftest
 #   5  a broken host is caught: with the bridge isolate table deleted, apply fails, names
 #      it, and doesn't record the phase
+#   6  apply --report-only: every check passes, and nothing is written (no state line, no
+#      results file, no file newer than a marker under /etc, /var/lib/vanityhost, /usr/local);
+#      refused with redteam
 #
 # Exit: 0 every case passed · 1 a case failed · 2 usage.
 
@@ -100,9 +103,26 @@ case5() {
   run grep -q '^10-selftest' /var/lib/vanityhost/state && bad "phase recorded although a check failed" || ok "phase not recorded"
 }
 
-CASES=("$@"); [[ ${#CASES[@]} -gt 0 ]] || CASES=(1 2 3 4 5)
+case6() {
+  hr "case 6: apply --report-only writes nothing"
+  fresh
+  run bash -c 'sleep 2; touch /run/vh-report-marker' >/dev/null
+  local before out rc
+  before=$(run sha256sum /var/lib/vanityhost/state)
+  out=$(run phases/10-selftest.sh -c "$CFG" apply --report-only 2>&1) && rc=0 || rc=$?
+  printf '%s\n' "$out" | grep -vE '  PASS  ' | indent
+  [[ $rc -eq 0 ]] && grep -q 'report only: healthy; nothing recorded' <<<"$out" && ok "report-only: all passive checks pass" || bad "report-only failed (rc=$rc)"
+  [[ $(run sha256sum /var/lib/vanityhost/state) == "$before" ]] && ok "state file unchanged (10-selftest not recorded)" || bad "state file changed"
+  run test -e /run/vanityhost-selftest.txt && bad "a results file was written" || ok "no results file"
+  out=$(run bash -c 'find /etc /var/lib/vanityhost /usr/local -xdev -newer /run/vh-report-marker -print 2>/dev/null')
+  [[ -z $out ]] && ok "no file under /etc, /var/lib/vanityhost or /usr/local changed" || bad "files changed: $out"
+  out=$(run phases/10-selftest.sh -c "$CFG" redteam --report-only 2>&1) && rc=0 || rc=$?
+  [[ $rc -eq 2 ]] && grep -q -- '--report-only goes with apply' <<<"$out" && ok "--report-only is refused with redteam" || bad "--report-only with redteam: rc=$rc"
+}
+
+CASES=("$@"); [[ ${#CASES[@]} -gt 0 ]] || CASES=(1 2 3 4 5 6)
 for CASE in "${CASES[@]}"; do
-  case $CASE in 1) case1 ;; 2) case2 ;; 3) case3 ;; 4) case4 ;; 5) case5 ;; *) sed -n '2,/^$/s/^# \{0,1\}//p' "$0" >&2; exit 2 ;; esac
+  case $CASE in 1) case1 ;; 2) case2 ;; 3) case3 ;; 4) case4 ;; 5) case5 ;; 6) case6 ;; *) sed -n '2,/^$/s/^# \{0,1\}//p' "$0" >&2; exit 2 ;; esac
 done
 hr "summary"
 if [[ ${#FAILED[@]} -eq 0 ]]; then echo "all cases passed: ${CASES[*]}"; exit 0; fi

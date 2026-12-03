@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 10-selftest: does the installed host do what the earlier phases promised?
 #
-# usage: phases/10-selftest.sh [-c CONFIG] [apply|redteam|status]     (as root)
+# usage: phases/10-selftest.sh [-c CONFIG] [apply [--report-only]|redteam|status]     (as root)
 #
 # apply (default): the passive checks in tests/passive, safe on any host, production
 #   included: they read state and trigger only harmless activity (a heartbeat, a refused
@@ -16,9 +16,13 @@
 #     40-logging     logmon listening, srchost.json, a fresh heartbeat from every sender
 #                    reaching logmon, log caps and no LLMNR in every container
 #     50-defcon      the pinned binary, its config accepted, a level, a fresh heartbeat
-#     60-services    www (https, headers, Caddy 2.6), ns (the rendered serial), OpenCanary
+#     60-services    www (https, headers, Caddy 2.6), ns (the installed zone's serial), OpenCanary
 #                    on the canary and honey, znc
 #   Records the phase only when nothing FAILed. Results: /run/vanityhost-selftest.txt.
+#   --report-only: the same checks, nothing written (no state line, no results file): a
+#   health check for a running host, production included. The checks themselves still log a
+#   heartbeat from every host and one refused vh-view request (auth log), and refresh
+#   defcon's heartbeat file, as the timers would.
 # redteam: the active tests in tests/active (the 2026-11-29 red-team round): honeypot
 #   egress, a new account, a forged log line, lateral movement, a canary hit, a stale DNS
 #   secondary. THEY RAISE REAL ALERTS (a canary hit is DEFCON 1): refused unless defcon runs
@@ -30,10 +34,19 @@
 PHASE=10-selftest
 # shellcheck source=phases/lib.sh
 . "$(dirname -- "${BASH_SOURCE[0]}")/lib.sh"
-phase_init "$@"
+# --report-only (with apply): run the passive checks, record nothing (no state line, no
+# results file): a health check for a running host, production included
+REPORT_ONLY=0
+ARGS=()
+for a in "$@"; do
+  if [[ $a == --report-only ]]; then REPORT_ONLY=1; else ARGS+=("$a"); fi
+done
+phase_init "${ARGS[@]}"
+[[ $REPORT_ONLY -eq 0 || $ACTION == apply ]] || { echo "$PHASE: --report-only goes with apply" >&2; exit 2; }
 
 TESTS=$ROOT/tests
 OUT=/run/vanityhost-selftest.txt
+[[ $REPORT_ONLY -eq 0 ]] || OUT=$WORK/selftest.txt   # removed on exit
 
 run_set() { # DIR: every test in it, results to $OUT and stdout
   local dir=$1 t rc=0 n_pass n_fail n_skip
@@ -48,14 +61,16 @@ run_set() { # DIR: every test in it, results to $OUT and stdout
     [[ ${PIPESTATUS[0]} -eq 0 ]] || rc=1
   done
   n_pass=$(grep -c '^PASS' "$OUT" || true); n_fail=$(grep -c '^FAIL' "$OUT" || true); n_skip=$(grep -c '^SKIP' "$OUT" || true)
-  say "$n_pass passed, $n_fail failed, $n_skip skipped (results: $OUT)"
+  if [[ $REPORT_ONLY -eq 1 ]]; then say "$n_pass passed, $n_fail failed, $n_skip skipped"
+  else say "$n_pass passed, $n_fail failed, $n_skip skipped (results: $OUT)"; fi
   return $rc
 }
 
 do_apply() {
   if run_set "$TESTS/passive"; then
-    phase_done
+    if [[ $REPORT_ONLY -eq 1 ]]; then say "report only: healthy; nothing recorded"; else phase_done; fi
   else
+    if [[ $REPORT_ONLY -eq 1 ]]; then fail "self-test failed (report only: nothing recorded): see the FAIL lines above and docs/troubleshooting.md#selftest"; fi
     fail "self-test failed: see the FAIL lines above and docs/troubleshooting.md#selftest"
   fi
 }

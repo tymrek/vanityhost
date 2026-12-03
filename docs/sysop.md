@@ -87,3 +87,17 @@ own), then `sudo phases/09-viewers.sh -c config.toml apply`.
 
 **Who did what:** refusals are in the host journal and forwarded to logmon
 (`journalctl -t vh-view`); every viewer run is an `sshd` login of `viewer` in the auth log.
+
+## Health check: 10-selftest --report-only
+
+    sudo phases/10-selftest.sh -c config.toml apply --report-only
+
+Runs the passive self-test (`tests/passive`: firewall, access, containers, the log pipeline,
+defcon, services) and **writes nothing**: no state line, no results file. Safe to run on a
+production host any time, e.g. after maintenance or before a change. It ends with
+`report only: healthy; nothing recorded` (exit 0) or the FAIL lines (exit 1; see
+[troubleshooting.md#selftest](troubleshooting.md#selftest)). The checks themselves log a
+heartbeat from every host, one refused vh-view request (auth log) and refresh defcon's
+heartbeat file, as the timers would. On a host installed before a check's feature existed
+(e.g. production before the canary fix set), that check reports FAIL: a difference from
+the vanityhost config, not necessarily a fault.
