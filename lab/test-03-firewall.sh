@@ -122,6 +122,7 @@ case3() {
   grep -q "^tables: \[\]" <<<"$out" && ok "tables rolled back to the previous state (none)" || bad "tables not rolled back"
   grep -q "rolled-back.env" <<<"$out" && ok "pending marked rolled back" || bad "no rolled-back marker"
   grep -q "previous tables restored" <<<"$out" && ok "rollback logged (auth.warning, tag vanityhost-firewall)" || bad "no rollback log line"
+  grep -q "previous tables restored (see docs/runbook.md#rollback-firewall)" <<<"$out" && ok "the rollback line names its runbook entry" || bad "no runbook anchor in the rollback line"
   grep -q "phase state: 0 line(s); /etc/nftables.conf: 0 edge" <<<"$out" && ok "nothing written to /etc, phase not recorded" ||
     bad "unconfirmed apply left traces in /etc or the state file"
 }

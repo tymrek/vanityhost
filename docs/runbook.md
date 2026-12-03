@@ -1,14 +1,360 @@
 # Runbook
 
 What to do when an alert, page or lockdown event fires. Every alert names its entry here
-(`see docs/runbook.md#<event>`): an event without an entry is a documentation bug (CLAUDE.md:
-docs are part of done).
+(`see docs/runbook.md#<event>`, or `Runbook: docs/runbook.md#<rule>` in a defcon page): an
+event without an entry is a documentation bug (CLAUDE.md: docs are part of done). The
+heading of each entry is its anchor.
 
-The DEFCON doctrine (defcon 0.4.1): **DEFCON 1 = confirmed compromise; the response is a full
-rebuild on a clean server**, not a cleanup in place (the DEFCON 1 runbook is planned, see
-docs/ROADMAP.md). **DEFCON 2 = investigate now.**
+**The DEFCON doctrine** (defcon 0.4.1+):
+
+- **DEFCON 1 — confirmed compromise. The response is a full rebuild on a clean server**, not
+  a cleanup in place. Discord @everyone + ntfy priority 5, repeated every 5 min until ✅.
+- **DEFCON 2 — investigate now.** Discord @you + ntfy priority 4, repeated every 30 min,
+  priority 5 after an hour, until ✅.
+- **DEFCON 3 — notable.** One Discord summary every 15 min, no ping.
+- **DEFCON 4/5 — routine.** Hourly summary files only (the nightly digest).
+
+Acknowledge a page by reacting ✅ to it in Discord: the repeats stop, and the same rule and
+key stay quiet for `suppress_hours` unless they get worse. The viewers named below are in
+[cheatsheet.md](cheatsheet.md); `defconlog` shows what defcon itself did.
+
+Contents: [DEFCON 1](#defcon-1) · [DEFCON 2](#defcon-2) · [DEFCON 3](#defcon-3) ·
+[DEFCON 4 and 5](#defcon-4-and-5) · [Rollback timers](#rollback-timers) ·
+[Dead-man switch](#dead-man-switch) · [Viewer user](#viewer-user)
 
 ---
+
+# DEFCON 1
+
+## What DEFCON 1 means for you, in every case
+
+1. **Don't clean up and carry on.** Assume the attacker can do anything root can on the
+   host, in every container, with every secret those can read.
+2. **Preserve evidence before it rotates away:** from crash, copy logmon's
+   `/var/log/remote/` and defcon's spool (`rsync` over WireGuard), and take Incus snapshots of
+   the affected containers (`incus snapshot create <c> incident-<date>`); export them off the
+   box if you can.
+3. **Contain:** if the attacker may still be active, cut the public paths (the provider's
+   console: take the uplink down, or firewall it) — your access stays over WireGuard or the
+   provider console.
+4. **Rebuild on a clean server** from the config and off-box backups (vanityhost install,
+   [install.md](install.md)); **rotate every secret** the host held: WireGuard keys, the admin
+   and viewer SSH keys, ZNC passwords, alert tokens and webhooks, honeycreds.
+5. Move DNS to the new server only when it passes 10-selftest.
+
+(A full written DEFCON 1 runbook is planned: see docs/ROADMAP.md.)
+
+## ssh-login-untrusted
+
+**Fires:** a **successful** SSH login from an address that isn't in defcon's `trusted`
+list (home address, WireGuard network, backnet). The firewall only admits SSH from
+WireGuard and the break-glass home address, so either the firewall was bypassed or a
+trusted path was used from an address defcon doesn't know.
+**Check first:** is it you from a new address (a changed home IP, a new WireGuard peer
+outside the configured network)? `journalctl -u ssh -g Accepted` on the host shows the
+login, user and key fingerprint. If it is unmistakably you: fix `trusted`
+(`[defcon].extra_trusted` / `[admin].home_ip`), re-run 08, ✅. **Otherwise:** DEFCON 1
+procedure above.
+
+## canary-hit
+
+**Fires:** anything connected to the **internal canary** (backnet .230: fake SSH, SMB,
+MySQL, admin page). Nothing legitimate talks to it; it has no public address. A hit from a
+container means something inside is exploring the network; from a WireGuard address, a
+peer (or its device) is.
+**Do:** the source address in the page says where: a container (srchost name in logmon) or
+a WireGuard peer. If it was you testing the canary: ✅ and note it. Otherwise: DEFCON 1
+procedure, starting with the source (a container: snapshot it, stop it; a peer: remove its
+key from `[wireguard].peers`, re-run 04).
+
+## honey-internal
+
+**Fires:** a **container** touched the public honeypot. Containers have no reason to; the
+public honeypot is for the internet.
+**Do:** as `canary-hit`: the page names the container's address. DEFCON 1 procedure.
+
+---
+
+# DEFCON 2
+
+## internal-blocked
+
+**Fires:** the bridge isolation table dropped a **unicast** packet between containers
+(`FWD-DROP` with a container source): DEFCON 2. From a WireGuard source it is DEFCON 3.
+Multicast and broadcast never count (dropped unlogged).
+**Means:** a container tried to reach another container (or port) it may not — lateral
+movement, or a misconfiguration (a new service talking to another without a rule).
+**Do:** `scopelog` / logmon's `irc/kernel.log`: source, destination, port. A known new
+dependency between roles: that is a design change (a rule in `bridge isolate`, phase 03),
+✅. Unknown: inspect the source container (`incus exec <c> -- ss -tnp`, its processes, its
+recent package changes). Doctrine: after a few weeks with no false positives this becomes
+DEFCON 1.
+
+## canary-egress
+
+**Fires:** the internal canary tried to connect out (`CANARY-OUT`): anything but logmon:514
+and DHCP. It has no legitimate egress at all.
+**Do:** `incus exec canary -- ss -tnp` and its processes; check its package changes
+(`refresh-canary` runs apt only monthly, on a dynamic address, so that isn't CANARY-OUT).
+Unexplained egress = the canary is compromised: stop it (`incus stop canary`), snapshot it
+first, then DEFCON 1 thinking for whatever reached it.
+
+## honeypot-egress
+
+**Fires:** the public honeypot sent a new outbound connection (`HONEY-OUT`, a SYN; stale
+replies are dropped unlogged since 2026-12-01; DNS and NTP are ignored).
+**Do:** `honeylog` and `incus exec honey -- ss -tnp`. OpenCanary itself never connects out;
+an outbound SYN means something else runs in the container. Stop the container, snapshot
+it, rebuild it (07-roles recreates it from the pinned environment).
+
+## ssh-fail-untrusted
+
+**Fires:** an SSH authentication attempt from an untrusted address **reached sshd** — the
+firewall should only let WireGuard and the break-glass address through.
+**Do:** check the firewall: `nft list table inet edge` (is the break-glass rule wider than
+`[admin].home_ip`?), `sshd -T | grep -i listen`. If the home address changed, the attempt
+may be you; if not, fix the firewall (03) now.
+
+## user-added
+
+**Fires:** `useradd`/`adduser` created an account on the host or in a container.
+**Do:** was it a phase (09 creates `viewer`; package installs create system users)? The
+page names the host and the account. If not yours: who has root there? Treat as
+compromise of that host or container.
+
+## host-silence
+
+**Fires:** no log line or heartbeat from a host or container for its allowed silence
+(`[defcon.expect_hosts]`, 15 min by default).
+**Do:** `incus list` (is it running?), `incus exec <c> -- systemctl status rsyslog
+heartbeat.timer`, the forwarding queue (`/var/spool/rsyslog`). A stopped container:
+`incus start`. Running but silent: rsyslog or its forwarding is broken — or someone
+stopped it.
+
+## log-silence
+
+**Fires:** defcon received **no log line at all** for `silence_minutes` (15).
+**Do:** logmon's rsyslog: `incus exec logmon -- systemctl status rsyslog`, its listener
+(`ss -ltn 'sport = :514'`), disk space in logmon. Everything going quiet at once is either
+logmon's receiver or the network between the bridges.
+
+## dns-primary-down
+
+**Fires:** dnscheck can't get an answer from the hidden primary (ns).
+**Do:** `incus exec ns -- systemctl status named`, `named-checkconf`; the secondaries keep
+serving the old zone until the SOA expire, so there is time, but no change reaches them.
+
+## test
+
+**Fires:** a test alert injected with `defcon --test LEVEL`. ✅ it.
+
+---
+
+# DEFCON 3
+
+## telescope-surge
+
+The telescope log limiter is saturated (≥ 1000 hits/min): heavy scanning or a flood at the
+public addresses. Watch `scopelog`; check the uplink isn't saturated (`attackcheck`).
+Nothing reaches a service from the telescope; act only if bandwidth suffers (provider).
+
+## dns-flood
+
+300+ blocked port-53 packets to ns in a minute: reflection or flood traffic; the firewall
+admits DNS only from the secondaries and is dropping it. Act only if bandwidth suffers.
+
+## dns-refused-burst
+
+200+ REFUSED or rate-limited answers from BIND in a minute: queries are **reaching** BIND,
+so the port-53 firewall rule (only the secondaries) isn't working. Check `nft list table
+inet edge` for the `dns_secondaries` rule (03).
+
+## dns-secondary-stale
+
+A secondary still serves an old serial long after a new one (`stale_minutes`). It missed
+the NOTIFY or the transfer: `dnscheck` for details; check `also-notify`/`allow-transfer` and
+the secondary's status page; a manual NOTIFY: `incus exec ns -- rndc notify <zone>`.
+
+## dns-xfer-fail
+
+A zone transfer or NOTIFY failed (named's log via dnscheck). Same checks as
+`dns-secondary-stale`.
+
+## sudo-fail
+
+A sudo password failure on a host or container. You (a typo)? Otherwise someone with a
+shell is trying root: find the session (`journalctl -t sudo`).
+
+## znc-auth-fail
+
+Failed logins to ZNC (reachable over WireGuard only). A client with an old password, or
+a WireGuard peer guessing. Check the source address.
+
+## multi-vector
+
+One address both probed the web server and hit the honeypot: a targeted scanner rather
+than background noise. Note it; block it at the provider if it persists.
+
+## web-probe-burst
+
+15+ exploit probes from one address in 10 min (WordPress, `.env`, path traversal …). The
+site is static, so these fail; watch `weblog -w` for anything returning 200.
+
+## web-5xx-burst
+
+20+ server errors in 5 min: the site may be broken. `weblog -w`, `incus exec www --
+journalctl -u caddy -n 50`, disk space, the web root.
+
+## web-4xx-burst
+
+60+ client errors from one address in 5 min: a scanner or fuzzer. Usually nothing to do.
+
+## honey-brute
+
+25+ login attempts on the honeypot from one address in 10 min: a brute-forcer found it.
+Nothing to do; it's what the honeypot is for.
+
+---
+
+# DEFCON 4 and 5
+
+Not paged; in the hourly summaries and the nightly digest. Look only if a trend is odd.
+
+## scanner
+200+ telescope hits from one address in 10 min (DEFCON 4).
+
+## ssh-fail-trusted
+An SSH failure from a trusted address (DEFCON 4): usually a wrong key or user.
+
+## dns-axfr-denied
+A zone transfer refused for an address that isn't a secondary (DEFCON 4).
+
+## dns-secondary-unreachable
+A published secondary didn't answer dnscheck's SOA query (DEFCON 4); it becomes
+`dns-secondary-stale` if it stays behind.
+
+## web-probe
+One exploit probe (DEFCON 4).
+
+## web-5xx
+One server error (DEFCON 4).
+
+## honey-login
+A login attempt on the honeypot (DEFCON 4). Passwords are never forwarded.
+
+## honey-touch
+A connection to the honeypot without a login (DEFCON 4).
+
+## telescope
+One probe to a public address with no service (DEFCON 5).
+
+## fwd-drop
+A dropped forwarded packet from outside (DEFCON 5).
+
+## ssh-login
+A successful SSH login from a trusted address (DEFCON 5).
+
+## dns-axfr-ok
+A zone transfer to a secondary (DEFCON 5).
+
+## web-4xx
+A client error, e.g. a 404 (DEFCON 5).
+
+## web-crawler
+A request from a well-behaved crawler (`crawlers` in defcon.toml) (DEFCON 5).
+
+## web-ok
+An ordinary successful request (DEFCON 5).
+
+## honey-test
+A trusted address touched the honeypot (DEFCON 5): you testing it.
+
+---
+
+# Rollback timers
+
+Phases 02, 03 and 04 apply under a PID-1 rollback timer; without a `confirm` from a new SSH
+session (04: over the tunnel) within `[firewall].confirm_timeout_s`, the previous state
+comes back by itself and logs a line (auth.warning, forwarded to logmon) naming one of these.
+
+## rollback-uplink
+
+`02-uplink not confirmed within Ns: previous addresses on <if> restored`. The secondary
+addresses are as they were before the apply; `/etc/network/interfaces` was never written.
+**Do:** if you meant to keep the change, `apply` again and `confirm` from a new SSH session
+in time. If you couldn't reach the host to confirm: that's what the timer is for — find why
+(the new addresses broke your route?) before retrying.
+
+## rollback-firewall
+
+`03-firewall not confirmed within Ns: previous tables restored`. The three vanityhost tables
+are back as they were; `/etc/nftables.conf` was never written.
+**Do:** as above. If the new ruleset locked you out, the restore is what let you back in:
+check the rendered `nftables.conf` (admin paths: WireGuard SSH, break-glass) before the next
+apply.
+
+## rollback-wireguard
+
+`04-wireguard not confirmed within Ns: previous wg0 restored`. wg0 is as it was (unit,
+manual or absent); `/etc/wireguard/wg0.conf` was never written.
+**Do:** the confirm must come **over the tunnel** — from a new SSH session whose source is
+inside the WireGuard network. If you couldn't connect over the new tunnel, check the peer
+keys and the endpoint before retrying.
+
+## rollback-failed
+
+`NN-name rollback FAILED (<dir>/rollback.sh)` at auth.crit: the timer fired but the
+restore itself failed. The host may be in the half-applied state.
+**Do:** get in by any path that works (WireGuard, break-glass, the provider console), run
+`sh /var/lib/vanityhost/<phase>/rollback.sh` by hand and read its errors; `nft list
+ruleset` / `ip addr` / `wg show` to see the actual state; then fix and re-apply.
+
+---
+
+# Dead-man switch
+
+`logmon-deadman` on crash pulls logmon's heartbeat every few minutes and pages (ntfy +
+Discord) when the alerting itself is in trouble — then **defcon's pages may not reach you**.
+Each problem in the page names one of these.
+
+## deadman-unreachable
+
+crash can't fetch logmon's heartbeat for several runs: the server, WireGuard (crash's side or
+the host's), or logmon is down. **Do:** `wg show` on crash; `ping` the host's tunnel address;
+the provider's console. Until it's back, nothing alerts you.
+
+## deadman-stale
+
+The heartbeat file is older than 15 min: logmon's `defcon-heartbeat.timer` stopped, or logmon
+is stuck. **Do:** `incus exec logmon -- systemctl status defcon-heartbeat.timer`; logmon's
+load and disk.
+
+## deadman-defcon
+
+defcon isn't running in logmon. **Do:** `incus exec logmon -- systemctl status defcon`,
+`journalctl -u defcon -n 50` (a config it rejected? the secrets file?); restart it; nothing
+pages while it's down.
+
+## deadman-silence
+
+No log line has reached logmon for 20 min: rsyslog or the forwarding stopped. See
+[log-silence](#log-silence).
+
+## deadman-disk
+
+The host's root filesystem (every container lives on it) is filling up. **Do:**
+`incus exec logmon -- du -sh /var/log/remote/*` (a log flood?), `incus info --resources`,
+container snapshots (`incus snapshot list`); logrotate caps should keep this from happening —
+find what escaped them.
+
+## deadman-recovered
+
+The heartbeat, defcon and log flow are OK again. Check what happened while the alerting was
+down: the hourly summaries and `defconlog`.
+
+---
+
+# Viewer user
 
 ## vh-view-refused
 
@@ -39,15 +385,3 @@ own arguments.
 
 The account can't do more than this: no shell, no pty, no forwarding, root-owned files, and
 sudo only for the six read-only viewers ([sysop.md](sysop.md#the-viewer-user-and-vh-view)).
-
----
-
-## To write (existing alerts without an entry yet)
-
-These events exist and don't name a runbook entry yet; each gets one, and its alert text
-gets the anchor, the next time its phase or component changes: defcon's rules
-(`canary-hit`, `honey-internal`, `ssh-login-untrusted`, `internal-blocked`, `canary-egress`,
-`honeypot-egress`, `user-added`, `host-silence`, `log-silence`, `ssh-fail-untrusted`,
-`dns-*`, the DEFCON 3/4 batch rules), the rollback-timer events of 02/03/04
-(`vanityhost-uplink`, `vanityhost-firewall`, `vanityhost-wireguard`), and the dead-man switch on
-crash.

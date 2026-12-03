@@ -24,7 +24,8 @@
 #
 # rollback.sh, on success, renames pending.env to rolled-back.env, removes the other
 # pending.* files and logs at auth.warning (forwarded to logmon); on failure it logs at
-# auth.crit. Tag: vanityhost-<phase>.
+# auth.crit. Tag: vanityhost-<phase>. Both lines name their runbook entry
+# (docs/runbook.md#rollback-<phase> / #rollback-failed).
 
 revert_timer_state() { systemctl is-active "$REV_TIMER.timer" 2>/dev/null || true; }
 revert_uptime() { awk '{print int($1)}' /proc/uptime; }
@@ -53,9 +54,9 @@ $body
 if restore; then
   mv -f "\$D/pending.env" "\$D/rolled-back.env" 2>/dev/null
   rm -rf "\$D"/pending.*
-  logger -p auth.warning -t $tag "$PHASE not confirmed within ${REV_TIMEOUT}s: $REV_DONE_MSG"
+  logger -p auth.warning -t $tag "$PHASE not confirmed within ${REV_TIMEOUT}s: $REV_DONE_MSG (see docs/runbook.md#rollback-${PHASE#*-})"
 else
-  logger -p auth.crit -t $tag "$PHASE rollback FAILED (\$D/rollback.sh)"
+  logger -p auth.crit -t $tag "$PHASE rollback FAILED (\$D/rollback.sh) (see docs/runbook.md#rollback-failed)"
   exit 1
 fi
 EOF

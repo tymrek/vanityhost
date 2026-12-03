@@ -60,3 +60,46 @@ to syslog (local6, tag `dnscheck`), which defcon turns into `dns-secondary-stale
 | `timer_interval` | systemd time | `"15min"` | `OnUnitActiveSec`. |
 | `timer_on_boot` | systemd time | `"5min"` | `OnBootSec`. |
 | `timer_accuracy` | systemd time | `"1min"` | `AccuracySec`. |
+
+---
+
+## Host config: `[defcon]` (08-defcon)
+
+defcon runs in logmon; 08 renders `/etc/defcon/defcon.toml` with every key explicit.
+Alerts name their runbook entry ([runbook.md](runbook.md); defcon ≥ 0.4.2).
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `binary_file` | path | `"/usr/local/lib/vanityhost/defcon-0.4.2"` | On the host: the defcon binary 08 installs into logmon. Build it with `tools/build-defcon.sh`. |
+| `binary_sha256` | string | `""` | The binary's sha256; 08 refuses any other (and an empty pin). `tools/build-defcon.sh` writes it into private.toml. |
+| `dry_run` | bool | `false` | `--dry-run`: alerts go to defcon's journal, never to Discord/ntfy (the lab sets it). |
+| `out_dir` | path | `"/var/spool/logmon/defcon"` | In logmon: hourly summaries and the heartbeat file crash pulls. |
+| `state_dir` | path | `"/var/lib/defcon"` | In logmon: the `level` file. Must be `/var/lib/<name>` (systemd StateDirectory). |
+| `extra_trusted` | list | `[]` | Sources trusted in addition to the generated list (`[admin].home_ip`, the WireGuard network, the backnet, 127.0.0.0/8). `internal` (backnet, honeynet, WireGuard) and `containers` (backnet, honeynet) are generated. |
+| `silence_minutes` | int | `15` | No log line at all for this long → `log-silence` (DEFCON 2). |
+| `batch_minutes` | int | `15` | DEFCON 3 summary interval. |
+| `suppress_hours` | int | `6` | After an ack or a summary, the same rule and key stay quiet this long unless they get worse. |
+| `d2_repeat_minutes` | int | `30` | Unacknowledged DEFCON 2 repeats. |
+| `d2_escalate_minutes` | int | `60` | Unacknowledged DEFCON 2 escalates to ntfy priority 5. |
+| `d1_repeat_minutes` | int | `5` | Unacknowledged DEFCON 1 repeats. |
+| `ack_poll_seconds` | int | `30` | How often Discord is polled for ✅. |
+| `keep_days` | int | `30` | Hourly summaries kept. |
+| `honey_out_ignore_ports` | list of int | `[53, 123]` | HONEY-OUT destination ports that aren't `honeypot-egress` (DNS, NTP). |
+| `attack_paths` | list | (the probe list) | Lowercase request-URI substrings that mark a `web-probe`. |
+| `crawlers` | list | (the crawler list) | Lowercase user-agent substrings of well-behaved crawlers (`web-crawler`). |
+
+`[defcon.thresholds]`: `scanner_per_ip_10m` (200), `telescope_global_1m` (1000),
+`web_4xx_per_ip_5m` (60), `web_probe_per_ip_10m` (15), `web_5xx_global_5m` (20),
+`honey_logins_per_ip_10m` (25 by default; production 250), `dns_drops_per_min` (300),
+`dns_refused_per_min` (200) — the counts behind `scanner`, `telescope-surge`,
+`web-4xx-burst`, `web-probe-burst`, `web-5xx-burst`, `honey-brute`, `dns-flood` and
+`dns-refused-burst`.
+
+`[defcon.expect_hosts]`: `<host> = <minutes>` overrides the allowed silence per host
+(`host-silence`); the table is generated from the host and every enabled role except logmon
+(15 min each).
+
+`[defcon.service]`: `memory_max` (`"64M"`), `cpu_quota` (`"25%"`), `restart_sec` (10) for
+defcon.service. `[defcon.heartbeat]`: `interval` (`"2min"`), `on_boot` (`"1min"`),
+`accuracy` (`"10s"`) of defcon-heartbeat.timer, which writes the status file the dead-man
+switch on crash reads ([runbook.md#dead-man-switch](runbook.md#dead-man-switch)).

@@ -42,8 +42,18 @@ if that file doesn't exist yet (never overwriting it), checks the build with
 
     clusterwatch --check 10        # runs every tab once (streams for 10 s)
 
-It prints each line as `<tab>⇥<line>`, then one `SUMMARY` line per tab with the line
-count and how the command ended; exit 0 when every tab got at least one line.
+It prints each line as `<tab>⇥<line>`, then one `SUMMARY` line per tab:
+`SUMMARY⇥<tab>⇥<lines>⇥<state>⇥<detail>`, where state is
+
+- `OK` — lines arrived;
+- `QUIET` — connected (ssh logged in), nothing to show: a stream with no recent activity,
+  or a command that exited cleanly without output. Fine.
+- `FAIL` — no connection (ssh exited 255, or hadn't logged in by the end: tunnel down or
+  stalled), or the viewer failed (non-zero exit: `vh-view: not allowed`, a sudo error, a
+  script error). The detail shows the error.
+
+Exit 0 when no tab FAILed, 1 otherwise. A tab with no lines is given at least 12 s.
+`tools/install-clusterwatch.sh` refuses to install only on FAIL.
 
 **Source of truth:** `components/clusterwatch` in this repository (imported with its
 history, scrubbed of production values). `~/Rust/clusterwatch` on crash is an older copy.

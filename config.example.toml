@@ -287,10 +287,10 @@ message  = "alive"
 [defcon]
 out_dir   = "/var/spool/logmon/defcon"   # hourly summaries; also holds the heartbeat file
 state_dir = "/var/lib/defcon"
-# The binary (08-defcon): built from defcon's source (0.4.1, no built-in trusted list) and
+# The binary (08-defcon): built from defcon's source (0.4.2: the doctrine, runbook anchors) and
 # placed on the host at binary_file; 08 refuses any other sha256. dry_run (the lab): alerts
 # go to defcon's journal, never to Discord/ntfy.
-binary_file   = "/usr/local/lib/vanityhost/defcon-0.4.1"
+binary_file   = "/usr/local/lib/vanityhost/defcon-0.4.2"
 binary_sha256 = ""
 dry_run       = false
 # internal (backnet, honeynet, WireGuard) and containers (backnet, honeynet) are generated.

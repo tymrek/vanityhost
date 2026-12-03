@@ -36,9 +36,12 @@ viewer fault.
 with `heartbeat_key` fails: try the same `rsync -e "ssh -i <key>" <heartbeat_remote> /tmp/hb`
 by hand.
 
-**`clusterwatch --check` exits 1** — at least one tab got no line in the window. The
-`SUMMARY` lines say which and how its command ended; a stream with no recent activity on a
-fresh host may legitimately be empty (generate some, e.g. a web request).
+**`clusterwatch --check` exits 1** — at least one tab FAILed; its `SUMMARY` line says why:
+`ssh failed: …` or `no connection: ssh hadn't logged in by the end` (WireGuard down or
+stalled, wrong `ssh_host`, key not accepted: see above), or `viewer error (exit status: N):
+…` (`vh-view: not allowed` = version mismatch or viewer not installed; `sudo: a password is
+required` = sudoers.d/viewers missing: re-run 09). `QUIET` tabs are not a failure: they
+connected and had nothing new to show.
 
 ## The phases
 

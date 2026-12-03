@@ -24,8 +24,8 @@ only these, through vh-view).
 | `clusterwatch` | the window (settings: `~/.config/clusterwatch/config.toml`) |
 | `clusterwatch --config FILE` | with another settings file |
 | `clusterwatch --tab N` | open on tab N (0-5) |
-| `clusterwatch --check 10` | no window: run every tab once (streams for 10 s), print what each got, one `SUMMARY` line per tab; exit 0 when every tab got lines |
-| `tools/install-clusterwatch.sh` | (in the repo, on the workstation) build, check, install to `/usr/local/bin` |
+| `clusterwatch --check 10` | no window: run every tab once (streams for 10 s), print what each got, one `SUMMARY` line per tab (OK / QUIET = connected, nothing new / FAIL); exit 0 when no tab failed |
+| `tools/install-clusterwatch.sh` | (in the repo, on the workstation) build, `--check 10` (refuses on FAIL), install to `/usr/local/bin` (sudo) |
 
 ## Viewer user (09-viewers)
 

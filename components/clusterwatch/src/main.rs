@@ -195,8 +195,14 @@ fn start_wg() -> String {
 }
 
 fn ssh_cmd(remote: &[String]) -> Command {
+    ssh_cmd_with(remote, &[])
+}
+
+/// ssh to `ssh_host`; `extra` are ssh options placed before the configured ssh_args.
+fn ssh_cmd_with(remote: &[String], extra: &[&str]) -> Command {
     let mut c = Command::new("ssh");
     c.args(["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"]);
+    c.args(extra);
     c.args(&cfg().ssh_args);
     c.arg(&cfg().ssh_host);
     c.args(remote);
@@ -1039,25 +1045,46 @@ impl Drop for App {
 
 /// `--check SECONDS`: no window. Runs every tab's command once, as the app does (streams
 /// with -n 200, read for SECONDS; the others once), prints each line as "<tab>\t<line>",
-/// then "SUMMARY\t<tab>\t<lines>\t<status>" per tab. Exit 0 when every tab got a line.
-/// For tests and for checking a new config.
+/// then "SUMMARY\t<tab>\t<lines>\t<OK|QUIET|FAIL>\t<detail>" per tab:
+///   OK     lines arrived
+///   QUIET  connected, no lines (a stream still running at the end, or a command that
+///          exited 0 with no output): fine, the source is just quiet
+///   FAIL   ssh couldn't connect (exit 255), or the viewer failed (non-zero exit: vh-view
+///          refused it, sudo or the script errored)
+/// "Connected" means ssh logged in: in this mode ssh runs with LogLevel=VERBOSE, and a tab
+/// with no output is QUIET only if ssh printed "Authenticated to"; still waiting for that
+/// at the end (a stalled tunnel, a slow key exchange) is FAIL. A tab with no lines is
+/// never stopped before 12 s. Exit 0 when no tab FAILed.
 fn run_check(secs: u64) -> i32 {
     if !wg_up() {
         eprintln!("clusterwatch --check: WireGuard interface {} is down", cfg().wg_interface);
         return 2;
     }
-    let deadline = std::time::Instant::now() + Duration::from_secs(secs);
+    let start = std::time::Instant::now();
+    let deadline = start + Duration::from_secs(secs);
+    let quiet_floor = start + Duration::from_secs(12);
     let mut handles = Vec::new();
     for (title, cmd, kind) in TABS {
         let mut remote: Vec<String> = cmd.split(' ').map(String::from).collect();
-        handles.push(thread::spawn(move || -> (String, Vec<String>, String) {
+        handles.push(thread::spawn(move || -> (String, Vec<String>, &'static str, String) {
             if kind == Kind::Stream {
                 remote.extend(["-n".to_string(), "200".to_string()]);
             }
-            let mut child = match ssh_cmd(&remote).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() {
+            let mut child = match ssh_cmd_with(&remote, &["-o", "LogLevel=VERBOSE"])
+                .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
+            {
                 Ok(c) => c,
-                Err(e) => return (title.to_string(), Vec::new(), format!("cannot run ssh: {e}")),
+                Err(e) => return (title.to_string(), Vec::new(), "FAIL", format!("cannot run ssh: {e}")),
             };
+            // ssh's stderr, read as it comes: "Authenticated to" = logged in; the rest is the error
+            let errlog = Arc::new(Mutex::new(Vec::<String>::new()));
+            let err = child.stderr.take().unwrap();
+            let el = errlog.clone();
+            thread::spawn(move || {
+                for l in BufReader::new(err).lines().map_while(Result::ok) {
+                    el.lock().unwrap().push(l);
+                }
+            });
             let (tx, rx) = mpsc::channel();
             let out = child.stdout.take().unwrap();
             thread::spawn(move || {
@@ -1068,46 +1095,74 @@ fn run_check(secs: u64) -> i32 {
                 }
             });
             let mut lines = Vec::new();
+            let mut closed = false;
             loop {
-                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                let until = if lines.is_empty() { deadline.max(quiet_floor) } else { deadline };
+                let left = until.saturating_duration_since(std::time::Instant::now());
                 match rx.recv_timeout(left.min(Duration::from_millis(500))) {
                     Ok(l) => lines.push(l),
                     Err(mpsc::RecvTimeoutError::Timeout) if left.is_zero() => break,
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        closed = true;
+                        break;
+                    }
                 }
             }
-            let _ = child.kill();
-            let status = match child.wait() {
-                Ok(s) if s.success() => "exited ok".to_string(),
-                Ok(_) if kind == Kind::Stream && !lines.is_empty() => "streaming (stopped at the deadline)".to_string(),
-                Ok(_) if !lines.is_empty() => "still running at the deadline (output so far)".to_string(),
-                Ok(s) => {
-                    let mut e = String::new();
-                    if let Some(mut er) = child.stderr.take() {
-                        let _ = er.read_to_string(&mut e);
-                    }
-                    format!("{s}: {}", e.lines().last().unwrap_or("").trim())
-                }
-                Err(e) => format!("wait failed: {e}"),
+            let authed = || errlog.lock().unwrap().iter().any(|l| l.starts_with("Authenticated to "));
+            // the error, without ssh's verbose chatter
+            let err_tail = || {
+                thread::sleep(Duration::from_millis(200)); // let the reader catch up
+                let log = errlog.lock().unwrap();
+                log.iter()
+                    .rev()
+                    .find(|l| !(l.starts_with("Authenticated to ") || l.starts_with("Transferred: ") || l.starts_with("Bytes per second")))
+                    .map(|l| l.trim().to_string())
+                    .unwrap_or_default()
             };
-            (title.to_string(), lines, status)
+            // stdout closed = the command ended: wait for its status (it closes stdout a moment
+            // before it can be reaped, so try_wait() could still say "running")
+            let status = if closed { child.wait().map(Some) } else { child.try_wait() };
+            let (state, detail) = match status {
+                // still running: streaming or computing, if ssh logged in
+                Ok(None) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    if lines.is_empty() && !authed() {
+                        ("FAIL", "no connection: ssh hadn't logged in by the end (tunnel down or stalled?)".to_string())
+                    } else if lines.is_empty() {
+                        ("QUIET", "connected, no lines".to_string())
+                    } else if kind == Kind::Stream {
+                        ("OK", "streaming (stopped at the deadline)".to_string())
+                    } else {
+                        ("OK", "still running at the deadline (output so far)".to_string())
+                    }
+                }
+                Ok(Some(st)) if st.success() => {
+                    if lines.is_empty() { ("QUIET", "exited ok, no output".to_string()) } else { ("OK", "exited ok".to_string()) }
+                }
+                Ok(Some(st)) if st.code() == Some(255) => ("FAIL", format!("ssh failed: {}", err_tail())),
+                Ok(Some(st)) => ("FAIL", format!("viewer error ({st}): {}", err_tail())),
+                Err(e) => ("FAIL", format!("wait failed: {e}")),
+            };
+            (title.to_string(), lines, state, detail)
         }));
     }
-    let mut all_ok = true;
+    let mut failed = false;
     let mut summary = Vec::new();
     for h in handles {
-        let (title, lines, status) = h.join().unwrap_or_else(|_| ("?".into(), Vec::new(), "panicked".into()));
+        let (title, lines, state, detail) =
+            h.join().unwrap_or_else(|_| ("?".into(), Vec::new(), "FAIL", "panicked".into()));
         for l in &lines {
             println!("{title}\t{l}");
         }
-        all_ok &= !lines.is_empty();
-        summary.push(format!("SUMMARY\t{title}\t{}\t{status}", lines.len()));
+        failed |= state == "FAIL";
+        summary.push(format!("SUMMARY\t{title}\t{}\t{state}\t{detail}", lines.len()));
     }
     for s in summary {
         println!("{s}");
     }
-    if all_ok { 0 } else { 1 }
+    if failed { 1 } else { 0 }
 }
 
 fn main() -> eframe::Result<()> {

@@ -129,7 +129,7 @@ EOF
   wait $act || true
   grep '^SUMMARY' "$B/clusterwatch-check.txt" | indent
   [[ $c -eq 0 ]] && [[ $(grep -c '^SUMMARY' "$B/clusterwatch-check.txt") -eq 6 ]] &&
-    ok "clusterwatch: all six tabs got lines over the tunnel" || bad "clusterwatch --check: a tab got nothing (rc=$c)"
+    ok "clusterwatch: no tab failed over the tunnel (OK or QUIET)" || bad "clusterwatch --check: a tab failed (rc=$c)"
   grep -q "^Web · www	.*/$tag" "$B/clusterwatch-check.txt" && ok "the tagged web request streamed into the Web tab" || bad "web request not streamed"
   grep -q "^Honeypot · honey	.*$tag" "$B/clusterwatch-check.txt" && ok "the tagged FTP login streamed into the Honeypot tab" || bad "honeypot login not streamed"
 }

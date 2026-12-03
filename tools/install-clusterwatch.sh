@@ -12,9 +12,10 @@
 #      is never read or changed).
 #   2. ~/.config/clusterwatch/config.toml: if it doesn't exist yet, a copy of the git-ignored
 #      components/clusterwatch/clusterwatch.toml (0600). An existing file is NEVER overwritten.
-#   3. The new build runs `clusterwatch --check 10` with that config: every tab must get
-#      lines (it connects to the host the config names and runs the read-only viewers
-#      there). A failed check stops here: nothing is installed.
+#   3. The new build runs `clusterwatch --check 10` with that config (it connects to the
+#      host the config names and runs the read-only viewers there). Each tab is OK (lines),
+#      QUIET (connected, nothing to show: fine) or FAIL (no connection, or the viewer
+#      failed). Any FAIL stops here: nothing is installed.
 #   4. sudo install -m 0755 … /usr/local/bin/clusterwatch.new, then sudo mv over
 #      /usr/local/bin/clusterwatch (a running clusterwatch keeps its old binary: restart it).
 #
@@ -63,10 +64,10 @@ say "checking the build: clusterwatch --config $CHECK_CONF --check 10"
 OUT=$(mktemp); trap 'rm -f "$OUT"' EXIT
 if "$BIN" --config "$CHECK_CONF" --check 10 > "$OUT" 2>&1; then
   grep '^SUMMARY' "$OUT" | sed 's/^SUMMARY\t/    /'
-  say "check passed: every tab got lines"
+  say "check passed: no tab failed (QUIET = connected, nothing to show)"
 else
   grep -E '^SUMMARY|^clusterwatch' "$OUT" | sed 's/^SUMMARY\t/    /' >&2
-  die "check failed: not installing (see the tabs above; docs/troubleshooting.md)"
+  die "check failed: a tab couldn't connect or its viewer failed; not installing (docs/troubleshooting.md)"
 fi
 
 [[ $INSTALL -eq 1 ]] || { say "--no-install: stopping before sudo"; exit 0; }

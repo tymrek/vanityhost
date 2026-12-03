@@ -531,9 +531,23 @@ VM on crash, which stays on 23.10 for now.
     phase commands), runbook.md (`vh-view-refused`, whose log line carries the anchor; a
     to-write list for the existing alerts, defcon's rules first), troubleshooting.md,
     developer.md (architecture, writing a phase, adding a container role with ns as the
-    example). **Doc debt:** the existing alerts (defcon rules, rollback-timer events, the
-    dead-man switch) don't name a runbook entry yet; config-reference covers clusterwatch and
-    `[viewers]` only so far.
+    example).
+    **Doc debt paid (2026-12-02):** runbook.md has an entry for every defcon rule (40, checked
+    against defcon's source), the rollback-timer events (`rollback-uplink`, `-firewall`,
+    `-wireguard`, `-failed`) and the dead-man switch (`deadman-unreachable`, `-stale`,
+    `-defcon`, `-silence`, `-disk`, `-recovered`), each heading its anchor. The alerts carry
+    the anchors: **defcon 0.4.2** adds `Runbook: docs/runbook.md#<rule>` to every page and
+    DEFCON 3 summary line (local repo v0.4.2, pinned via tools/build-defcon.sh; the canary-defcon
+    fix set's part 5 now installs 0.4.2); `phases/revert.sh`'s rollback lines name theirs;
+    the dead-man switch on crash needs `~/cluster_docs/fixes/2026-12-02-deadman-runbook/`
+    (written, dry-run tested, not applied: `/usr/local/bin/logmon-deadman` is a system file
+    on crash). config-reference.md now also covers `[defcon]`.
+    **clusterwatch 0.1.9:** `--check` tells OK (lines), QUIET (ssh logged in, nothing to show)
+    and FAIL (no connection, or the viewer failed) apart; it exits 1 only on FAIL, and
+    tools/install-clusterwatch.sh refuses only then. "Connected" means ssh printed
+    "Authenticated to" (LogLevel=VERBOSE in check mode): a stalled tunnel is FAIL, not QUIET.
+    Lab: normal (quiet streams pass), an unreachable address, a stalled tunnel and a missing
+    sudoers file all classified correctly.
 16. Plan step 4 onward: 10-selftest next.
 17. After P1: **P2, customer console** (added to `docs/ROADMAP.md` 2026-11-30). A restricted
    viewer user (`restrict,command="vh-view"`; the dispatcher allows only
