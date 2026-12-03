@@ -93,7 +93,11 @@ impl Rules {
                 }
                 "useradd" | "adduser" => {
                     if l.msg.contains("new user") {
-                        push(2, "user-added", "", format!("new account created on {}: {}", l.host, sanitize(l.msg)));
+                        // keyed per host and account: a second new account is its own incident,
+                        // not folded into (and hidden by) an earlier one that is still open
+                        let name = l.msg.split("name=").nth(1).and_then(|r| r.split([',', ' ']).next()).unwrap_or("?");
+                        let key = format!("{}:{}", l.host, name);
+                        push(2, "user-added", &key, format!("new account created on {}: {}", l.host, sanitize(l.msg)));
                     }
                 }
                 "named" => self.named(l.msg, now, &mut push),
@@ -386,6 +390,15 @@ mod tests {
         assert_eq!((e[0].rule, e[0].level), ("internal-blocked", 2));
         assert_eq!((e[1].rule, e[1].level), ("internal-blocked", 3));
         assert!(e[2..].iter().all(|x| x.level >= 3));
+    }
+    #[test]
+    fn user_added_per_account() {
+        let e = run(&[
+            "2026-12-01T20:00:00+00:00 znc useradd: new user: name=viewer, UID=1000, GID=1000, home=/home/viewer, shell=/bin/sh",
+            "2026-12-01T20:01:00+00:00 znc useradd: new user: name=evil, UID=1001, GID=1001, home=/home/evil, shell=/bin/sh",
+        ]);
+        assert_eq!((e[0].rule, e[0].level, e[0].key.as_str()), ("user-added", 2, "znc:viewer"));
+        assert_eq!(e[1].key, "znc:evil");
     }
     #[test]
     fn canary_egress_and_honey_internal() {

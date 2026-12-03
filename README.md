@@ -36,3 +36,5 @@ for 6 h unless they get worse.
 - Every alert names its runbook entry: pages (Discord and ntfy) carry
   `Runbook: docs/runbook.md#<rule>`, and each line of the DEFCON 3 summary ends with it.
   The rule name is the anchor; vanityhost's docs/runbook.md has a section per rule.
+- `user-added` is keyed per host and account (it was keyless): a second new account is its
+  own incident and pages, instead of being folded into an earlier one still open.
