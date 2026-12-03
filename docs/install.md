@@ -25,6 +25,7 @@ then **from a new SSH session** run `confirm` within `[firewall].confirm_timeout
 | 07-roles | canary, honey, ns, www, znc containers; forwards; log forwarding, heartbeats | 06 |
 | 08-defcon | defcon in logmon | 07, a pinned defcon binary |
 | 09-viewers | viewer scripts, sudoers, the restricted viewer user | 07 (08 for defconlog) |
+| 10-selftest | checks that everything above does what it promised | all |
 
 ---
 
@@ -154,3 +155,25 @@ From your workstation, over WireGuard:
     clusterwatch --check 10                       # every tab reports lines; exit 0
 
 A second run of the phase reports `0 changed`.
+
+## 10-selftest
+
+**Does:** checks the installed host; changes nothing (it records itself only when every
+check passes; results in `/run/vanityhost-selftest.txt`).
+
+- `apply` — the passive checks (`tests/passive`), safe on any host, production included:
+  the firewall tables and the rules the 2026-11-29 findings depend on; sshd, WireGuard and the
+  viewer user; every container running on the right bridge; the log pipeline end to end (a
+  fresh heartbeat from every sender reaches logmon) and the log caps; defcon (the pinned
+  binary, its config, its heartbeat); each service answering (www with its headers, ns with
+  the installed serial, OpenCanary on the canary and honey, znc).
+- `redteam` — the active red-team round (`tests/active`): honeypot egress, a new account, a
+  forged log line from the honeypot, lateral movement www → znc, a canary hit, a stale DNS
+  secondary. **These raise real alerts** (the canary hit is DEFCON 1): the phase refuses
+  unless defcon runs with `--dry-run` (`[defcon].dry_run`, the lab) or you set
+  `VH_SELFTEST_PAGES_OK=1` — then expect the pages and acknowledge them. A case whose rule and
+  key already have an open incident is folded into it (no new page until the repeat).
+
+**Check:** `sudo phases/10-selftest.sh -c config.toml apply` ends with `N passed, 0 failed`;
+`status` shows the last results. In the lab, `lab/test-10-selftest.sh` also scans the public
+addresses from outside (only the expected ports open) and runs the red-team round.

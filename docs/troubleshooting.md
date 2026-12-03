@@ -53,3 +53,27 @@ Fix the cause and run the phase again: every phase is idempotent.
 **02/03/04: the change disappeared after two minutes** — no `confirm` from a new SSH
 session (04: over the tunnel) within `[firewall].confirm_timeout_s`; the rollback timer
 restored the previous state on purpose. Run `apply` again and confirm in time.
+
+## selftest
+
+10-selftest prints one line per check; a `FAIL` names the area (the test file in
+`tests/passive` or `tests/active`) and what was wrong. The usual causes:
+
+- **10-firewall** — a table missing or a rule gone: someone ran `nft flush ruleset` or
+  edited the tables by hand. Re-run 03 (apply + confirm).
+- **20-access** — sshd settings changed by another file in `sshd_config.d`, a peer count
+  different from the config, or the viewer user changed: re-run 01, 04 or 09.
+- **30-containers** — a container stopped (`incus start <c>`), or a bridge setting changed:
+  re-run 05/07.
+- **40-logging** — `no fresh heartbeat from <host>`: that host's rsyslog or forwarding is
+  broken ([runbook.md#host-silence](runbook.md#host-silence)); `srchost.json lacks <host>`:
+  re-run 06.
+- **50-defcon** — `defcon binary isn't the pinned one`: someone replaced it, or the pin moved
+  (`tools/build-defcon.sh`) without re-running 08; `rejects its configuration`: see
+  `journalctl -u defcon` in logmon.
+- **60-services** — a service down: its container's journal (`incus exec <c> -- journalctl -u
+  <unit>`).
+- **redteam** refuses to start — defcon isn't in `--dry-run` (the alerts would be real); set
+  `VH_SELFTEST_PAGES_OK=1` only if you mean it. A case that says "didn't raise <rule>" right
+  after another run: the incident from the previous run is still open (not acknowledged), so
+  the new event was folded into it — acknowledge it, or in the lab restore the snapshot.

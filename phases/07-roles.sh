@@ -463,6 +463,29 @@ do_refresh_canary() {
 # ---------------------------------------------------------------------------
 # ns
 # ---------------------------------------------------------------------------
+ns_zone() { # CONTAINER ZONEPATH -> $WORK/zone: what to install
+  local c=$1 zone=$2
+  ct_x "$c" cat "$zone" > "$WORK/zone.installed" 2>/dev/null || : > "$WORK/zone.installed"
+  python3 -I - "$RENDER/ns$zone" "$WORK/zone.installed" "$WORK/zone" <<'PY' || fail "ns: can't work out the zone serial"
+import re, sys
+rendered, installed, out = sys.argv[1:4]
+SER = re.compile(r"^(\s*)(\d{10})(\s*; serial.*)$", re.M)
+new = open(rendered).read()
+old = open(installed).read()
+m_new, m_old = SER.search(new), SER.search(old)
+if not m_new:
+    sys.exit("rendered zone has no serial line")
+strip = lambda t: SER.sub(r"\1SERIAL\3", t)
+if m_old and strip(new) == strip(old):
+    open(out, "w").write(old)                   # only the serial differs: keep the installed zone
+else:
+    serial = int(m_new.group(2))
+    if m_old and serial <= int(m_old.group(2)):
+        serial = int(m_old.group(2)) + 1        # same day (or a clock behind): above the installed one
+    open(out, "w").write(SER.sub(lambda m: f"{m.group(1)}{serial}{m.group(3)}", new, count=1))
+PY
+}
+
 role_ns() {
   local c=ns zone domain
   domain=$VH_SITE_DOMAIN
@@ -474,7 +497,11 @@ role_ns() {
   local conf=0 zch=0
   ct_install_file "$c" ns /etc/bind/named.conf.local && conf=1
   ct_install_file "$c" ns /etc/bind/named.conf.options && conf=1
-  ct_install_file "$c" ns "$zone" && zch=1
+  # the zone's serial is rendered from today's date: a zone that differs from the installed
+  # one only in its serial stays as it is (no rewrite, no reload, the same serial for the
+  # secondaries); a zone whose content changed gets a serial above the installed one
+  ns_zone "$c" "$zone"
+  ct_install_src "$c" "$WORK/zone" "$zone" 0644 && zch=1
   if [[ $conf -eq 1 || $zch -eq 1 ]]; then
     if ! ct_x "$c" named-checkconf >"$WORK/chk" 2>&1 ||
        ! ct_x "$c" named-checkzone "$domain" "$zone" >>"$WORK/chk" 2>&1; then
@@ -489,7 +516,7 @@ role_ns() {
     if [[ $zch -eq 1 ]]; then ct_x "$c" rndc reload "$domain" >/dev/null; changed "ns: rndc reload $domain"; fi
   fi
   local want have i
-  want=$(awk '/SOA/ {f=1} f && /[0-9]{10}/ {match($0, /[0-9]{10}/); print substr($0, RSTART, 10); exit}' "$RENDER/ns$zone")
+  want=$(awk '/SOA/ {f=1} f && /[0-9]{10}/ {match($0, /[0-9]{10}/); print substr($0, RSTART, 10); exit}' "$WORK/zone")
   for ((i = 0; i < 10; i++)); do
     have=$(dig +short +time=2 +tries=1 @"$VH_ROLES_NS_BACKNET_IP" "$domain" SOA 2>/dev/null | awk '{print $3}')
     [[ $have == "$want" ]] && break

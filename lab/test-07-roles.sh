@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # test-07-roles.sh: the 07-roles lab cases, each starting from snapshot 06-logmon.
 #
-# usage: lab/test-07-roles.sh [CASE...]      CASE = 1 to 8 (default: all)
+# usage: lab/test-07-roles.sh [CASE...]      CASE = 1 to 9 (default: all)
 #   1  normal run, then behaviour, from crash through lab/route-guard.sh:
 #      www   https on its public address (Caddy's local CA in the lab): HSTS, no Server
 #            header; the apex redirects to www; Debian's caddy 2.6.x; the access log
@@ -36,6 +36,9 @@
 #      the host: CANARY-OUT; www: FWD-DROP)
 #   8  refresh-canary: apt full-upgrade on a dynamic address, then back at its address with
 #      OpenCanary running and no egress
+#   9  the zone serial: a re-run keeps it (the rendered serial is today's date, but only the
+#      serial differs); a changed zone (TTL) gets a higher one; the same change again is
+#      unchanged
 #
 # Exit: 0 every case passed · 1 a case failed · 2 usage.
 
@@ -58,6 +61,8 @@ print(c["uplink"]["host_ip"], c["host"]["hostname"], c["site"]["domain"], r["www
       c["secrets"]["znc_config_file"], r["znc"]["datadir"], r["canary"]["backnet_ip"], r["www"]["backnet_ip"],
       r["ns"]["backnet_ip"], r["logmon"]["backnet_ip"], c["backnet"]["host_ip"],
       ipaddress.ip_interface(me).ip, c["backnet"]["cidr"])')
+ADMIN=$(python3 -I -c 'import tomllib; print(tomllib.load(open("lab/lab.toml","rb"))["host"]["admin_user"])')
+SSH=(ssh -o BatchMode=yes -o ConnectTimeout=10 -o UserKnownHostsFile="$HERE/vbox/build/known_hosts" "$ADMIN@$IP")
 FAILED=()
 
 hr() { printf '\n======== %s\n' "$*"; }
@@ -357,9 +362,27 @@ case8() {
     ok "canary back at $CANARY, OpenCanary running, no egress" || bad "canary not back as it was"
 }
 
-CASES=("$@"); [[ ${#CASES[@]} -gt 0 ]] || CASES=(1 2 3 4 5 6 7 8)
+case9() {
+  hr "case 9: the zone serial moves only when the zone's content does"
+  fresh
+  apply | tail -n 1
+  local s0 s1 s2 out
+  s0=$(dig +short +time=3 @"$NS_PUB" "$DOMAIN" SOA | awk '{print $3}')
+  out=$(run phases/07-roles.sh -c "$CFG" apply 2>&1)
+  grep -q "unchanged  ns:/var/lib/bind/db.$DOMAIN" <<<"$out" && ok "re-run with the same zone: unchanged (serial $s0 kept)" || bad "re-run rewrote the zone"
+  sed 's/^ttl          = 300/ttl          = 301/' "$CFG" | "${SSH[@]}" 'cat > ~/vanityhost/lab/zonechange.toml'
+  run bash -c 'grep -E "^ttl +=" lab/zonechange.toml' | indent
+  run phases/07-roles.sh -c lab/zonechange.toml apply 2>&1 | grep -E "db\.$DOMAIN|rndc reload|serial" | indent
+  s1=$(dig +short +time=3 @"$NS_PUB" "$DOMAIN" SOA | awk '{print $3}')
+  [[ $s1 -gt $s0 ]] && ok "a changed zone (TTL 301) is served with a higher serial ($s0 -> $s1)" || bad "serial didn't go up ($s0 -> $s1)"
+  out=$(run phases/07-roles.sh -c lab/zonechange.toml apply 2>&1)
+  s2=$(dig +short +time=3 @"$NS_PUB" "$DOMAIN" SOA | awk '{print $3}')
+  grep -q "unchanged  ns:/var/lib/bind/db.$DOMAIN" <<<"$out" && [[ $s2 == "$s1" ]] && ok "the same change again: unchanged, serial $s2" || bad "second run changed the zone ($s1 -> $s2)"
+}
+
+CASES=("$@"); [[ ${#CASES[@]} -gt 0 ]] || CASES=(1 2 3 4 5 6 7 8 9)
 for CASE in "${CASES[@]}"; do
-  case $CASE in 1) case1 ;; 2) case2 ;; 3) case3 ;; 4) case4 ;; 5) case5 ;; 6) case6 ;; 7) case7 ;; 8) case8 ;; *) sed -n '2,/^$/s/^# \{0,1\}//p' "$0" >&2; exit 2 ;; esac
+  case $CASE in 1) case1 ;; 2) case2 ;; 3) case3 ;; 4) case4 ;; 5) case5 ;; 6) case6 ;; 7) case7 ;; 8) case8 ;; 9) case9 ;; *) sed -n '2,/^$/s/^# \{0,1\}//p' "$0" >&2; exit 2 ;; esac
 done
 hr "summary"
 if [[ ${#FAILED[@]} -eq 0 ]]; then echo "all cases passed: ${CASES[*]}"; exit 0; fi

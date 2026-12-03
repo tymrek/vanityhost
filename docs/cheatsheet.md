@@ -43,4 +43,7 @@ only these, through vh-view).
 | `sudo phases/NN-name.sh -c config.toml confirm` | 02/03/04: keep the change (from a new SSH session; 04: over the tunnel) |
 | `sudo phases/NN-name.sh -c config.toml status` | what the phase manages, pending/confirmed |
 | `sudo phases/07-roles.sh -c config.toml refresh-canary` | monthly: security updates for the canary |
+| `sudo phases/10-selftest.sh -c config.toml apply` | the passive self-test (safe anywhere): `N passed, 0 failed` |
+| `sudo phases/10-selftest.sh -c config.toml status` | the last self-test results (`/run/vanityhost-selftest.txt`) |
+| `sudo phases/10-selftest.sh -c config.toml redteam` | the red-team round: **raises real alerts**; refused unless defcon is in `--dry-run` or `VH_SELFTEST_PAGES_OK=1` |
 | `cat /var/lib/vanityhost/state` | which phases have completed |

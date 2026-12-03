@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# 10-selftest: does the installed host do what the earlier phases promised?
+#
+# usage: phases/10-selftest.sh [-c CONFIG] [apply|redteam|status]     (as root)
+#
+# apply (default): the passive checks in tests/passive, safe on any host, production
+#   included: they read state and trigger only harmless activity (a heartbeat, a refused
+#   vh-view request).
+#     10-firewall    the three vanityhost tables, policy drop, the isolation and egress
+#                    rules the 2026-11-29 findings depend on, no flush ruleset
+#     20-access      sshd (no passwords, no root, AllowUsers), WireGuard (port, peers, no
+#                    key in the config), the viewer user (no password, no groups, sudo for
+#                    exactly the viewers, keys forced to vh-view, vh-view refusing)
+#     30-containers  every role running, bridges (NAT, no IPv6), honey on the honeynet, the
+#                    canary at its address, incus-user masked
+#     40-logging     logmon listening, srchost.json, a fresh heartbeat from every sender
+#                    reaching logmon, log caps and no LLMNR in every container
+#     50-defcon      the pinned binary, its config accepted, a level, a fresh heartbeat
+#     60-services    www (https, headers, Caddy 2.6), ns (the rendered serial), OpenCanary
+#                    on the canary and honey, znc
+#   Records the phase only when nothing FAILed. Results: /run/vanityhost-selftest.txt.
+# redteam: the active tests in tests/active (the 2026-11-29 red-team round): honeypot
+#   egress, a new account, a forged log line, lateral movement, a canary hit, a stale DNS
+#   secondary. THEY RAISE REAL ALERTS (a canary hit is DEFCON 1): refused unless defcon runs
+#   with --dry-run ([defcon].dry_run, the lab) or VH_SELFTEST_PAGES_OK=1 is set.
+# status: the last results.
+#
+# Exit: 0 every check passed · 1 a check failed or refused · 2 usage or config error.
+
+PHASE=10-selftest
+# shellcheck source=phases/lib.sh
+. "$(dirname -- "${BASH_SOURCE[0]}")/lib.sh"
+phase_init "$@"
+
+TESTS=$ROOT/tests
+OUT=/run/vanityhost-selftest.txt
+
+run_set() { # DIR: every test in it, results to $OUT and stdout
+  local dir=$1 t rc=0 n_pass n_fail n_skip
+  [[ -d $dir ]] || fail "no tests in $dir"
+  # the tests read the config (VH_*), the render and the config path from the environment
+  local v
+  for v in $(compgen -v VH_); do export "${v?}"; done
+  export RENDER CONFIG
+  : > "$OUT"
+  for t in "$dir"/*.sh; do
+    bash "$t" 2>&1 | tee -a "$OUT" | sed "s/^/$PHASE  /"
+    [[ ${PIPESTATUS[0]} -eq 0 ]] || rc=1
+  done
+  n_pass=$(grep -c '^PASS' "$OUT" || true); n_fail=$(grep -c '^FAIL' "$OUT" || true); n_skip=$(grep -c '^SKIP' "$OUT" || true)
+  say "$n_pass passed, $n_fail failed, $n_skip skipped (results: $OUT)"
+  return $rc
+}
+
+do_apply() {
+  if run_set "$TESTS/passive"; then
+    phase_done
+  else
+    fail "self-test failed: see the FAIL lines above and docs/troubleshooting.md#selftest"
+  fi
+}
+
+do_redteam() {
+  local dry
+  dry=$(incus exec logmon -- systemctl show -p ExecStart --value defcon 2>/dev/null || true)
+  if [[ $dry != *--dry-run* && ${VH_SELFTEST_PAGES_OK:-0} != 1 ]]; then
+    fail "redteam raises real alerts (a canary hit is DEFCON 1) and defcon is not in --dry-run: set VH_SELFTEST_PAGES_OK=1 to run it anyway, and expect pages"
+  fi
+  run_set "$TESTS/active" || fail "red-team test failed: see the FAIL lines above"
+  say "red-team round passed"
+}
+
+do_status() {
+  if [[ -f $OUT ]]; then
+    say "last results ($(stat -c %y "$OUT" | cut -d. -f1)):"
+    grep -E '^(FAIL|SKIP)' "$OUT" | sed "s/^/$PHASE  /"
+    say "$(grep -c '^PASS' "$OUT" || true) passed, $(grep -c '^FAIL' "$OUT" || true) failed"
+  else
+    say "no results since the last boot"
+  fi
+}
+
+case $ACTION in
+  apply) do_apply ;;
+  redteam) do_redteam ;;
+  status) do_status ;;
+  *) echo "$PHASE: unknown action '$ACTION' (apply, redteam, status)" >&2; exit 2 ;;
+esac

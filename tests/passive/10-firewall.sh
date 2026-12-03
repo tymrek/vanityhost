@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2015  # "A && ok || bad": ok always succeeds
+# 10-firewall: the vanityhost nftables tables and the rules the 2026-11-29 findings depend on.
+# shellcheck source=tests/lib.sh
+. "$(dirname "$0")/../lib.sh"
+T=$(nft list ruleset 2>/dev/null)
+for t in "inet edge" "ip edge_nat" "bridge isolate"; do
+  grep -q "^table $t {" <<<"$T" && ok "table $t loaded" || bad "table $t missing"
+done
+E=$(nft list table inet edge 2>/dev/null)
+grep -q 'hook input priority filter; policy drop;' <<<"$E" && ok "input policy drop" || bad "input policy is not drop"
+grep -q 'hook forward priority filter; policy drop;' <<<"$E" && ok "forward policy drop" || bad "forward policy is not drop"
+grep -q 'log prefix "TELESCOPE: "' <<<"$E" && ok "telescope logging" || bad "no TELESCOPE log rule"
+I=$(nft list table bridge isolate 2>/dev/null)
+grep -q "tcp dport $VH_LOGGING_PORT accept" <<<"$I" && ok "isolate: containers -> logmon:$VH_LOGGING_PORT allowed" || bad "isolate: no logmon rule"
+grep -q 'meta pkttype { broadcast, multicast } drop' <<<"$I" && ok "isolate: broadcast/multicast dropped unlogged" || bad "isolate: no pkttype drop"
+grep -q 'log prefix "FWD-DROP: "' <<<"$I" && ok "isolate: everything else logged FWD-DROP" || bad "isolate: no FWD-DROP log"
+grep -q "ip daddr $VH_ROLES_CANARY_BACKNET_IP accept" <<<"$I" && ok "isolate: backnet -> canary allowed" || bad "isolate: no canary rule"
+[[ $(grep -c 'log prefix "CANARY-OUT: "' <<<"$E") -eq 2 ]] && ok "canary egress logged (input and forward)" || bad "CANARY-OUT rules missing"
+if on honey; then
+  grep -q 'log prefix "HONEY-OUT: "' <<<"$E" && ok "honeypot egress logged (HONEY-OUT)" || bad "no HONEY-OUT rule"
+  grep -q 'tcp flags & (syn | ack) != syn drop' <<<"$E" && ok "honeypot stale replies dropped unlogged" || bad "no stale-reply rule"
+else skip "honey not enabled"; fi
+if on ns; then
+  grep -q 'ip saddr @dns_secondaries' <<<"$E" && ok "port 53 only from the DNS secondaries (no reflection)" || bad "DNS not restricted to the secondaries"
+else skip "ns not enabled"; fi
+grep -qE '^[^#]*flush ruleset' /etc/nftables.conf && bad "/etc/nftables.conf flushes the whole ruleset" || ok "no flush ruleset (Incus keeps its tables)"
+check "nftables.service enabled" systemctl is-enabled --quiet nftables.service
+done_

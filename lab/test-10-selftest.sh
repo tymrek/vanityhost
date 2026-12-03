@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# test-10-selftest.sh: the 10-selftest lab cases, each starting from snapshot 09-viewers.
+#
+# usage: lab/test-10-selftest.sh [CASE...]      CASE = 1 to 5 (default: all)
+#   1  apply: every passive check passes (tests/passive) and the phase is recorded
+#   2  exposure scan from crash (through lab/route-guard.sh): on every public address only
+#      the expected TCP ports answer — host: 22 (break-glass, crash is [admin].home_ip in
+#      the lab); www: 80, 443; honey: its enabled services; ns: 53 (crash is a configured
+#      secondary in the lab); the WireGuard endpoint: none. ~45 common ports per address.
+#   3  redteam (defcon in --dry-run): every red-team case passes (tests/active)
+#   4  idempotent second run: lab/idempotency-check.sh 10-selftest
+#   5  a broken host is caught: with the bridge isolate table deleted, apply fails, names
+#      it, and doesn't record the phase
+#
+# Exit: 0 every case passed · 1 a case failed · 2 usage.
+
+# shellcheck disable=SC2015,SC2016  # "A && ok || bad" (ok always succeeds); single quotes expand in the VM
+set -euo pipefail
+HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+ROOT=$(dirname -- "$HERE")
+LAB=("$HERE/vbox-lab.sh")
+CFG=lab/lab.toml
+cd "$ROOT"
+read -r HOST_IP WWW NS HONEY WG HONEY_PORTS < <(python3 -I -c '
+import tomllib; c = tomllib.load(open("lab/lab.toml", "rb")); r = c["roles"]
+ports = ",".join(str(s["port"]) for s in sorted(c["honey"]["services"].values(), key=lambda s: s["port"]) if s.get("enabled"))
+print(c["uplink"]["host_ip"], r["www"]["public_ip"], r["ns"]["public_ip"], r["honey"]["public_ip"],
+      c["wireguard"]["endpoint_ip"], ports)')
+FAILED=()
+
+hr() { printf '\n======== %s\n' "$*"; }
+ok() { printf 'PASS  %s\n' "$*"; }
+bad() { printf 'FAIL  %s\n' "$*"; FAILED+=("$CASE: $*"); }
+run() { "${LAB[@]}" run "$@"; }
+indent() { sed 's/^/    /'; }
+fresh() {
+  "${LAB[@]}" restore 09-viewers 2>&1 | grep -v '%' || true
+  "${LAB[@]}" push >/dev/null
+}
+
+case1() {
+  hr "case 1: apply: every passive check passes"
+  fresh
+  local out rc
+  out=$(run phases/10-selftest.sh -c "$CFG" apply 2>&1) && rc=0 || rc=$?
+  printf '%s\n' "$out" | grep -vE '  PASS  ' | indent
+  [[ $rc -eq 0 ]] && ! grep -q '  FAIL  ' <<<"$out" && ok "all passive checks passed ($(grep -c '  PASS  ' <<<"$out"))" || bad "a passive check failed (rc=$rc)"
+  run grep -q '^10-selftest' /var/lib/vanityhost/state && ok "phase recorded" || bad "phase not recorded"
+}
+
+case2() {
+  hr "case 2: exposure scan from crash"
+  fresh
+  local ports="21 22 23 25 53 80 110 111 135 139 143 389 443 445 465 514 587 631 993 995 1433 1521 2049 2222 2375 3000 3306 3389 4444 5000 5355 5432 5900 6379 6443 6697 8000 8080 8443 8888 9000 9090 9200 10250 11211 27017"
+  local a
+  for a in "$HOST_IP" "$WWW" "$NS" "$HONEY" "$WG"; do "$HERE/route-guard.sh" "$a" >/dev/null || { bad "route guard refused $a"; return; }; done
+  scan() { # ADDR -> open ports, sorted
+    local p
+    for p in $ports; do echo "$1 $p"; done |
+      xargs -P 32 -n 2 sh -c 'if nc -z -w 2 "$0" "$1" 2>/dev/null; then echo "$1"; fi; exit 0' | sort -n | tr '\n' ' '
+  }
+  expect() { # ADDR WANT
+    local got
+    got=$(scan "$1")
+    [[ $got == "$2" ]] && ok "$1: open = ${2:-nothing}" || bad "$1: open = '${got}', expected '${2}'"
+  }
+  expect "$HOST_IP" "22 "
+  expect "$WWW" "80 443 "
+  local hp
+  hp=$(tr ',' '\n' <<<"$HONEY_PORTS" | grep -xF -f <(tr ' ' '\n' <<<"$ports") | sort -n | tr '\n' ' ')
+  expect "$HONEY" "$hp"
+  expect "$NS" "53 "
+  if [[ $WG != "$HOST_IP" && $WG != "$WWW" && $WG != "$NS" && $WG != "$HONEY" ]]; then expect "$WG" ""; fi
+}
+
+case3() {
+  hr "case 3: redteam (defcon in --dry-run)"
+  fresh
+  local out rc
+  out=$(run phases/10-selftest.sh -c "$CFG" redteam 2>&1) && rc=0 || rc=$?
+  printf '%s\n' "$out" | grep -E '  (PASS|FAIL|SKIP)  ' | sed 's/^10-selftest  //' | indent
+  [[ $rc -eq 0 ]] && grep -q 'red-team round passed' <<<"$out" && ok "every red-team case passed" || bad "a red-team case failed (rc=$rc)"
+}
+
+case4() {
+  hr "case 4: idempotent second run"
+  fresh
+  run phases/10-selftest.sh -c "$CFG" apply 2>&1 | tail -n 1 | indent
+  if "$HERE/idempotency-check.sh" 10-selftest | indent; then ok "second run changed nothing"; else bad "second run changed something"; fi
+}
+
+case5() {
+  hr "case 5: a broken host is caught"
+  fresh
+  run nft delete table bridge isolate
+  local out rc
+  out=$(run phases/10-selftest.sh -c "$CFG" apply 2>&1) && rc=0 || rc=$?
+  grep -E '  FAIL  ' <<<"$out" | indent
+  [[ $rc -ne 0 ]] && grep -q 'FAIL  10-firewall: table bridge isolate missing' <<<"$out" && ok "apply failed and named the missing isolate table" || bad "the broken firewall wasn't caught (rc=$rc)"
+  run grep -q '^10-selftest' /var/lib/vanityhost/state && bad "phase recorded although a check failed" || ok "phase not recorded"
+}
+
+CASES=("$@"); [[ ${#CASES[@]} -gt 0 ]] || CASES=(1 2 3 4 5)
+for CASE in "${CASES[@]}"; do
+  case $CASE in 1) case1 ;; 2) case2 ;; 3) case3 ;; 4) case4 ;; 5) case5 ;; *) sed -n '2,/^$/s/^# \{0,1\}//p' "$0" >&2; exit 2 ;; esac
+done
+hr "summary"
+if [[ ${#FAILED[@]} -eq 0 ]]; then echo "all cases passed: ${CASES[*]}"; exit 0; fi
+printf 'FAILED: %s\n' "${FAILED[@]}"; exit 1

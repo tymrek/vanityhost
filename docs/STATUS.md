@@ -548,8 +548,27 @@ VM on crash, which stays on 23.10 for now.
     "Authenticated to" (LogLevel=VERBOSE in check mode): a stalled tunnel is FAIL, not QUIET.
     Lab: normal (quiet streams pass), an unreachable address, a stalled tunnel and a missing
     sudoers file all classified correctly.
-16. Plan step 4 onward: 10-selftest next.
-17. After P1: **P2, customer console** (added to `docs/ROADMAP.md` 2026-11-30). A restricted
+16. **Phase 10-selftest: done in the lab (2026-12-03).** `phases/10-selftest.sh`: `apply` runs
+    the passive checks in `tests/passive` (firewall, access, containers, logging end to end,
+    defcon, services; 85 checks in the lab), safe on production; records the phase only when
+    nothing fails; results in /run. `redteam` runs `tests/active/redteam.sh` (the 2026-11-29
+    round: honeypot egress, a new account, a forged honeypot log line, lateral www -> znc, a
+    canary hit, a stale DNS secondary; 14 checks), refused unless defcon is in --dry-run or
+    VH_SELFTEST_PAGES_OK=1, because the alerts are real. `lab/test-10-selftest.sh`: passive
+    all pass; an exposure scan from crash finds exactly the expected ports on every public
+    address; the red-team round passes; idempotent; a deleted isolate table is caught and
+    the phase isn't recorded. Snapshot `10-selftest` taken.
+    Found and fixed on the way: **defcon `user-added` was keyless**, so a second new account
+    while the first incident was open was folded into it, unpaged and unnamed (defcon 0.4.2
+    now keys it per host and account; 0.4.2 amended, never released). **07's zone serial**
+    was rendered from today's date, so a re-run on a new day rewrote the zone and reloaded
+    named for a serial alone; now a zone that differs only in its serial is kept, and a
+    changed zone gets a serial above the installed one (07 case 9).
+    Not automated yet (ROADMAP 1c): F3 host silence (needs 15 min), F4 the dead-man switch
+    (runs on crash), DNS secondaries in sync (the lab has no second BIND standing in for HE).
+17. Plan: M1 acceptance (fresh VM → `install.sh` → all tests pass; second run changes
+    nothing): `install.sh` itself is next.
+18. After P1: **P2, customer console** (added to `docs/ROADMAP.md` 2026-11-30). A restricted
    viewer user (`restrict,command="vh-view"`; the dispatcher allows only
    `weblog -w -n N`, `attackcheck N`, `dnscheck`, `status`, with validated arguments;
    sudoers limited to those scripts), WireGuard viewer peers firewalled to host SSH only,
