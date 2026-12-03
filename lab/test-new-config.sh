@@ -78,7 +78,7 @@ need_tunnel() { # CONFIG: crash's wg-lab must route this config's tunnel net
   if [[ $(ip -4 route show "$net" | grep -c 'dev wg-lab') -eq 0 ]]; then
     echo
     echo "crash's lab tunnel isn't set up for $(basename "$1") ($net). Run, then re-run this test:"
-    echo "    sudo lab/wg-lab.sh -c $1 up"
+    echo "    sudo $ROOT/lab/wg-lab.sh -c $(realpath "$1") up"
     exit 3
   fi
 }

@@ -1,0 +1,451 @@
+#!/usr/bin/env python3
+"""vh-digest: the nightly digest of a vanityhost cluster, on the operator's workstation.
+
+Pulls defcon's hourly summary files and heartbeat from logmon (read-only rsync over
+WireGuard), computes every number itself, and writes a digest: counts per DEFCON level,
+the rules that fired, the busiest hostile sources, disk use and the heartbeat. By default
+(provider "none") the prose is a plain-text template: no language model is involved and
+nothing leaves the workstation. A language model is opt-in ([llm].provider): it is given
+only the aggregated numbers (counts, rule names, validated IP addresses), never a log line
+and never attacker-controlled text (URIs, user names), and it only writes the prose; the
+numbers block printed under it is always computed here.
+
+usage: vh-digest [--config FILE] [--date YYYY-MM-DD] [--dry-run] [--no-pull] [--no-llm]
+  --config   default ~/.config/vh-digest/config.toml (one file per cluster)
+  --date     the UTC day to digest (default: yesterday)
+  --dry-run  print, don't post
+  --no-pull  use what's already in local_dir
+  --no-llm   the template text even if a provider is set
+
+The digest is written to digest_dir/digest-<day>.md and, if webhook_file names a file with
+an https:// Discord webhook, posted there. See components/digest/config.example.toml.
+Exit: 0 written (and posted) · 1 no data or the post failed · 2 config error.
+"""
+import argparse
+import collections
+import datetime as dt
+import ipaddress
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import tomllib
+import urllib.error
+import urllib.request
+
+VERSION = "0.1.0"
+DEFAULTS = {
+    "title": "cluster digest",
+    "remote": "spool@10.10.10.224:./",      # rsync source: 08-defcon's read-only pull user on logmon
+    "ssh_key": "~/.ssh/logmon_ed25519",
+    "known_hosts": "",                      # "" = ssh's own; else a file holding logmon's host key
+    "local_dir": "~/vh-digest/spool",
+    "digest_dir": "~/vh-digest/digests",
+    "webhook_file": "",                     # "" = write the file only
+    "host_label": "host",                   # how the host is named in the disk line
+}
+LLM_DEFAULTS = {
+    "provider": "none",          # none | ollama | openai-compatible | anthropic
+    "endpoint": "",              # ollama: http://127.0.0.1:11434; anthropic: https://api.anthropic.com
+    "model": "",                 # anthropic: claude-opus-5-5
+    "api_key_file": "",          # 0600 file holding the key (openai-compatible, anthropic)
+    "style": "",                 # e.g. "Dr. Seuss": verse; the numbers block stays exact
+    "timeout_s": 300,
+    "wait_hours": 0,             # ollama only: wait this long for the server (e.g. a game holds the GPU)
+    "check_minutes": 10,
+}
+PROVIDERS = ("none", "ollama", "openai-compatible", "anthropic")
+LEVEL_NAME = {1: "critical", 2: "serious", 3: "notable", 4: "hostile-routine", 5: "normal"}
+
+
+def log(msg):
+    print(f"vh-digest: {msg}", file=sys.stderr, flush=True)
+
+
+class ConfigError(Exception):
+    pass
+
+
+def load_config(path):
+    cfg, llm = dict(DEFAULTS), dict(LLM_DEFAULTS)
+    if os.path.exists(path):
+        with open(path, "rb") as f:
+            data = tomllib.load(f)
+        unknown = set(data) - set(DEFAULTS) - {"llm"}
+        unknown |= {f"llm.{k}" for k in data.get("llm", {})} - {f"llm.{k}" for k in LLM_DEFAULTS}
+        if unknown:
+            raise ConfigError(f"{path}: unknown key(s) {', '.join(sorted(unknown))}")
+        cfg.update({k: v for k, v in data.items() if k != "llm"})
+        llm.update(data.get("llm", {}))
+    elif path != os.path.expanduser("~/.config/vh-digest/config.toml"):
+        raise ConfigError(f"{path}: no such file")
+    for k in ("ssh_key", "known_hosts", "local_dir", "digest_dir", "webhook_file"):
+        cfg[k] = os.path.expanduser(cfg[k]) if cfg[k] else ""
+    llm["api_key_file"] = os.path.expanduser(llm["api_key_file"]) if llm["api_key_file"] else ""
+    if llm["provider"] not in PROVIDERS:
+        raise ConfigError(f"[llm].provider {llm['provider']!r}: one of {', '.join(PROVIDERS)}")
+    if llm["provider"] == "ollama":
+        llm["endpoint"] = llm["endpoint"] or "http://127.0.0.1:11434"
+    if llm["provider"] == "anthropic":
+        llm["endpoint"] = llm["endpoint"] or "https://api.anthropic.com"
+        llm["model"] = llm["model"] or "claude-opus-5-5"
+    if llm["provider"] in ("ollama", "openai-compatible") and not llm["model"]:
+        raise ConfigError(f"[llm].model is required for provider {llm['provider']}")
+    if llm["provider"] == "openai-compatible" and not llm["endpoint"]:
+        raise ConfigError("[llm].endpoint is required for openai-compatible (e.g. https://host/v1)")
+    if llm["provider"] == "anthropic" and not llm["api_key_file"]:
+        raise ConfigError("[llm].api_key_file is required for anthropic")
+    cfg["llm"] = llm
+    return cfg
+
+
+# ---------------------------------------------------------------------------
+# data
+# ---------------------------------------------------------------------------
+def pull(cfg):
+    os.makedirs(cfg["local_dir"], mode=0o700, exist_ok=True)
+    ssh = f"ssh -i {cfg['ssh_key']} -o BatchMode=yes -o ConnectTimeout=15 -o IdentitiesOnly=yes"
+    if cfg["known_hosts"]:
+        ssh += f" -o UserKnownHostsFile={cfg['known_hosts']} -o StrictHostKeyChecking=yes"
+    cmd = ["rsync", "-a", "--timeout=60", "-e", ssh, cfg["remote"], cfg["local_dir"] + "/"]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        log(f"rsync failed ({r.returncode}): {r.stderr.strip()[:300]}")
+        return False
+    return True
+
+
+def read_day(cfg, day):
+    path = os.path.join(cfg["local_dir"], f"defcon-{day}.jsonl")
+    if not os.path.exists(path):
+        return None
+    rows = []
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            try:
+                rows.append(json.loads(line))
+            except json.JSONDecodeError:
+                pass
+    return rows
+
+
+def read_heartbeat(cfg):
+    try:
+        with open(os.path.join(cfg["local_dir"], "heartbeat"), encoding="utf-8") as f:
+            return dict(l.strip().split("=", 1) for l in f if "=" in l)
+    except OSError:
+        return None
+
+
+def is_ip(s):
+    try:
+        ipaddress.ip_address(s)
+        return True
+    except ValueError:
+        return False
+
+
+def summarize(rows):
+    by_level = collections.Counter()
+    by_rule = collections.defaultdict(lambda: {"level": 5, "count": 0, "keys": set()})
+    hostile = collections.defaultdict(lambda: {"count": 0, "rules": set()})
+    notable, visitors, hours, silent = [], set(), set(), set()
+    for r in rows:
+        lvl, rule, key, n = int(r.get("level", 5)), str(r.get("rule", "?")), str(r.get("key", "")), int(r.get("count", 0))
+        hours.add(r.get("hour"))
+        by_level[lvl] += n
+        br = by_rule[rule]
+        br["level"] = min(br["level"], lvl)
+        br["count"] += n
+        if key:
+            br["keys"].add(key)
+        if rule in ("web-ok", "web-crawler") and key:
+            visitors.add(key)
+        if rule == "host-silence" and key:
+            silent.add(key)
+        if lvl <= 4 and is_ip(key):
+            hostile[key]["count"] += n
+            hostile[key]["rules"].add(rule)
+        if lvl <= 3:
+            notable.append({"level": lvl, "rule": rule, "key": key or "-", "count": n})
+    top = sorted(hostile.items(), key=lambda kv: -kv[1]["count"])[:10]
+    return {
+        "hours_covered": len(hours),
+        "events_by_level": {lvl: by_level[lvl] for lvl in sorted(by_level)},
+        "rules": {k: {"level": v["level"], "count": v["count"], "distinct_sources": len(v["keys"])}
+                  for k, v in sorted(by_rule.items(), key=lambda kv: (kv[1]["level"], -kv[1]["count"]))},
+        "web_distinct_visitor_ips": len(visitors),
+        "top_hostile_ips": [{"ip": ip, "events": v["count"], "rules": sorted(v["rules"])} for ip, v in top],
+        "defcon3_or_worse": sorted(notable, key=lambda x: (x["level"], -x["count"]))[:25],
+        "silent_hosts": sorted(silent),
+    }
+
+
+def heartbeat_line(cfg, hb, now=None):
+    if not hb:
+        return "heartbeat: none pulled (is logmon reachable?)"
+    now = now or time.time()
+    try:
+        age = int(now - int(hb.get("ts", "0")))
+    except ValueError:
+        age = -1
+    return (f"heartbeat: {age // 60} min old, defcon {hb.get('defcon', '?')}, level {hb.get('level', '?')}, "
+            f"newest log {hb.get('newest_log_age', '?')} s old; disk: {cfg['host_label']} "
+            f"{hb.get('disk_pct', '?')}% used, log archive {hb.get('remote_logs_mb', '?')} MB")
+
+
+def numbers_block(cfg, day, s, prev, hb):
+    def delta(lvl):
+        if not prev:
+            return ""
+        d = s["events_by_level"][lvl] - prev["events_by_level"].get(lvl, 0)
+        return f" ({'+' if d >= 0 else ''}{d} vs the day before)"
+    out = [f"Day {day} UTC, {s['hours_covered']}/24 hours of data"]
+    for lvl in s["events_by_level"]:
+        out.append(f"DEFCON {lvl} ({LEVEL_NAME.get(lvl, '?')}): {s['events_by_level'][lvl]}{delta(lvl)}")
+    out.append(f"web visitor IPs: {s['web_distinct_visitor_ips']}")
+    out.append(heartbeat_line(cfg, hb))
+    if s["silent_hosts"]:
+        out.append("silent hosts (host-silence): " + ", ".join(s["silent_hosts"]))
+    if s["rules"]:
+        out.append("rules fired:")
+        for k, v in list(s["rules"].items())[:12]:
+            out.append(f"  D{v['level']} {k:<22} {v['count']:>7}  from {v['distinct_sources']} source(s)")
+    if s["top_hostile_ips"]:
+        out.append("top hostile sources:")
+        for t in s["top_hostile_ips"][:5]:
+            out.append(f"  {t['ip']:<15} {t['events']:>7}  {', '.join(t['rules'])}")
+    if s["defcon3_or_worse"]:
+        out.append("DEFCON 3 or worse:")
+        for n in s["defcon3_or_worse"][:10]:
+            out.append(f"  D{n['level']} {n['rule']} {n['key']} x{n['count']}")
+    return "\n".join(out)
+
+
+def template_text(s, prev):
+    """The prose without a language model: deterministic, from the numbers only."""
+    worst = min(s["events_by_level"]) if s["events_by_level"] else 5
+    sent = []
+    if worst <= 2:
+        n = sum(c for l, c in s["events_by_level"].items() if l <= 2)
+        sent.append(f"Needs attention: {n} DEFCON {'1/2' if worst == 1 else '2'} event(s) yesterday; "
+                    "each was paged when it happened (see its runbook entry).")
+    elif worst == 3:
+        sent.append(f"Nothing paged; {s['events_by_level'][3]} notable (DEFCON 3) event(s) worth a look.")
+    else:
+        sent.append("Nothing needs attention: no event above routine hostile noise.")
+    if s["silent_hosts"]:
+        sent.append(f"Gone quiet at some point: {', '.join(s['silent_hosts'])}.")
+    total4 = s["events_by_level"].get(4, 0)
+    if total4:
+        line = f"{total4} routine hostile events"
+        if prev and prev["events_by_level"].get(4):
+            p = prev["events_by_level"][4]
+            line += f" ({(total4 - p) * 100 // p:+d}% against the day before)"
+        if s["top_hostile_ips"]:
+            t = s["top_hostile_ips"][0]
+            line += f"; the busiest source was {t['ip']} with {t['events']} ({', '.join(t['rules'][:3])})"
+        sent.append(line + ".")
+    sent.append(f"{s['web_distinct_visitor_ips']} distinct visitors reached the website.")
+    return " ".join(sent)
+
+
+# ---------------------------------------------------------------------------
+# language models (opt-in): numbers only
+# ---------------------------------------------------------------------------
+PROMPT = """You write the morning security digest for a small server cluster \
+(web server, DNS, a few services, a public honeypot, an internal canary, and a network telescope \
+that logs unsolicited scans). DEFCON 5 is normal, 4 routine hostile noise, 3 notable, \
+2 serious, 1 critical.
+
+Using ONLY the JSON below, write 4 to 7 short sentences for the owner, an experienced admin:
+- open with one sentence on whether anything needs attention today;
+- then what stood out: unusual volumes, the busiest hostile sources, any DEFCON 3 or worse;
+- mention change against the previous day when it is given.
+Do not invent numbers, addresses, causes or recommendations the data does not support.
+Plain text, no headings, no lists, no markdown.
+
+JSON:
+"""
+
+
+def llm_payload(s, prev):
+    """What a model may see: counts, rule names, IP addresses; no other key text."""
+    return {
+        "today": {
+            "hours_covered": s["hours_covered"],
+            "events_by_level": {f"{k} ({LEVEL_NAME.get(k, '?')})": v for k, v in s["events_by_level"].items()},
+            "rules": s["rules"],
+            "web_distinct_visitor_ips": s["web_distinct_visitor_ips"],
+            "top_hostile_ips": s["top_hostile_ips"],
+            "defcon3_or_worse": [{**n, "key": n["key"] if is_ip(n["key"]) else "(not shown)"} for n in s["defcon3_or_worse"]],
+            "silent_host_count": len(s["silent_hosts"]),
+        },
+        "previous_day_events_by_level": (
+            {f"{k} ({LEVEL_NAME.get(k, '?')})": v for k, v in prev["events_by_level"].items()} if prev else None),
+    }
+
+
+def prompt(llm, s, prev):
+    head = PROMPT
+    style = str(llm.get("style") or "").strip()
+    if style:
+        head = (PROMPT.rpartition("JSON:\n")[0] + f"Write it as original verse in the style of {style}: "
+                "playful rhythm and rhyme, your own words, no quotations from any published work. Every "
+                "number, address and rule name must still be exactly as in the data.\nJSON:\n")
+    return head + json.dumps(llm_payload(s, prev), indent=1)
+
+
+def api_key(llm):
+    if not llm["api_key_file"]:
+        return ""
+    with open(llm["api_key_file"], encoding="utf-8") as f:
+        key = f.read().strip()
+    if not key:
+        raise ConfigError(f"{llm['api_key_file']} is empty")
+    return key
+
+
+def post_json(url, body, headers, timeout):
+    req = urllib.request.Request(url, data=json.dumps(body).encode(),
+                                 headers={"Content-Type": "application/json", **headers})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.load(r)
+
+
+def ask(llm, text):
+    p, ep, t = llm["provider"], llm["endpoint"].rstrip("/"), llm["timeout_s"]
+    if p == "ollama":
+        d = post_json(f"{ep}/api/chat", {"model": llm["model"], "stream": False, "think": False,
+                                          "messages": [{"role": "user", "content": text}]}, {}, t)
+        out = d["message"]["content"]
+    elif p == "openai-compatible":
+        key = api_key(llm)
+        d = post_json(f"{ep}/chat/completions", {"model": llm["model"], "messages": [{"role": "user", "content": text}]},
+                      {"Authorization": f"Bearer {key}"} if key else {}, t)
+        out = d["choices"][0]["message"]["content"]
+    else:   # anthropic: the Messages API
+        d = post_json(f"{ep}/v1/messages", {
+            "model": llm["model"], "max_tokens": 4000,
+            "output_config": {"effort": "low"},
+            "fallbacks": "default",
+            "messages": [{"role": "user", "content": text}],
+        }, {"x-api-key": api_key(llm), "anthropic-version": "2026-10-21",
+            "anthropic-beta": "server-side-fallback-2026-07-01"}, t)
+        if d.get("stop_reason") == "refusal":
+            raise RuntimeError("the model declined")
+        out = "".join(b.get("text", "") for b in d.get("content", []) if b.get("type") == "text")
+    out = re.sub(r"<think>.*?</think>", "", out, flags=re.S).strip()
+    if not out:
+        raise RuntimeError("empty answer")
+    return out
+
+
+def wait_for_ollama(llm):
+    deadline = time.time() + llm["wait_hours"] * 3600
+    while True:
+        try:
+            with urllib.request.urlopen(llm["endpoint"].rstrip("/") + "/api/tags", timeout=10):
+                return True
+        except Exception:
+            if time.time() >= deadline:
+                return False
+            log(f"Ollama not reachable; retrying in {llm['check_minutes']} min")
+            time.sleep(llm["check_minutes"] * 60)
+
+
+# ---------------------------------------------------------------------------
+# delivery
+# ---------------------------------------------------------------------------
+def post_discord(cfg, text):
+    try:
+        with open(cfg["webhook_file"], encoding="utf-8") as f:
+            url = next((l.strip() for l in f if l.strip().startswith("https://")), None)
+    except OSError as e:
+        log(f"cannot read webhook_file: {e.strerror}")
+        return False
+    if not url:
+        log("no https:// webhook URL in webhook_file")
+        return False
+    chunks, cur = [], ""
+    for line in text.split("\n"):
+        if len(cur) + len(line) + 1 > 1900:
+            chunks.append(cur)
+            cur = ""
+        cur += line + "\n"
+    chunks.append(cur)
+    for c in chunks:
+        try:
+            post_json(url, {"content": c, "allowed_mentions": {"parse": []}}, {"User-Agent": f"vh-digest/{VERSION}"}, 30)
+        except urllib.error.HTTPError as e:
+            if e.code != 204:
+                log(f"Discord webhook failed: HTTP {e.code}")
+                return False
+        except json.JSONDecodeError:
+            pass   # 204 No Content
+        time.sleep(1)
+    return True
+
+
+def main():
+    ap = argparse.ArgumentParser(add_help=False)
+    ap.add_argument("--config", default=os.path.expanduser("~/.config/vh-digest/config.toml"))
+    ap.add_argument("--date")
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--no-pull", action="store_true")
+    ap.add_argument("--no-llm", action="store_true")
+    ap.add_argument("-h", "--help", action="store_true")
+    a = ap.parse_args()
+    if a.help:
+        print(__doc__.strip())
+        return 0
+    try:
+        cfg = load_config(os.path.expanduser(a.config))
+    except (ConfigError, tomllib.TOMLDecodeError, OSError) as e:
+        log(str(e))
+        return 2
+    llm = cfg["llm"]
+    day = a.date or (dt.datetime.now(dt.timezone.utc).date() - dt.timedelta(days=1)).isoformat()
+    prev_day = (dt.date.fromisoformat(day) - dt.timedelta(days=1)).isoformat()
+    pulled = True if a.no_pull else pull(cfg)
+    rows = read_day(cfg, day)
+    if rows is None:
+        msg = f"{cfg['title']} {day}: no summary file" + ("" if pulled else " (and the pull from logmon failed)")
+        log(msg)
+        if not a.dry_run and cfg["webhook_file"]:
+            post_discord(cfg, "⚠️ " + msg)
+        return 1
+    s = summarize(rows)
+    prev_rows = read_day(cfg, prev_day)
+    prev = summarize(prev_rows) if prev_rows else None
+    hb = read_heartbeat(cfg)
+    numbers = numbers_block(cfg, day, s, prev, hb)
+
+    prose, by = template_text(s, prev), "template"
+    if llm["provider"] != "none" and not a.no_llm:
+        try:
+            if llm["provider"] == "ollama" and not wait_for_ollama(llm):
+                raise RuntimeError("Ollama not reachable")
+            prose, by = ask(llm, prompt(llm, s, prev)), f"{llm['provider']} {llm['model']}"
+        except urllib.error.HTTPError as e:
+            log(f"{llm['provider']}: HTTP {e.code}; the template text instead")
+            prose += f" (The {llm['provider']} summary failed: HTTP {e.code}.)"
+        except Exception as e:   # noqa: BLE001 - any failure falls back to the template
+            log(f"{llm['provider']}: {type(e).__name__}: {e}; the template text instead")
+            prose += f" (The {llm['provider']} summary failed: {type(e).__name__}.)"
+
+    title = f"📋 **{cfg['title']} — {day} (UTC)**" + ("" if pulled else "  ⚠️ pull from logmon failed, data may be stale")
+    text = "\n".join([title, prose, "```\n" + numbers + "\n```", f"-# prose: {by} · numbers: computed · vh-digest {VERSION}"])
+    os.makedirs(cfg["digest_dir"], mode=0o700, exist_ok=True)
+    with open(os.path.join(cfg["digest_dir"], f"digest-{day}.md"), "w", encoding="utf-8") as f:
+        f.write(text + "\n")
+    if a.dry_run or not cfg["webhook_file"]:
+        print(text)
+        return 0
+    return 0 if post_discord(cfg, text) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

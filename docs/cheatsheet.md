@@ -54,3 +54,15 @@ only these, through vh-view).
 | `sudo phases/10-selftest.sh -c config.toml status` | the last self-test results (`/run/vanityhost-selftest.txt`) |
 | `sudo phases/10-selftest.sh -c config.toml redteam` | the red-team round: **raises real alerts**; refused unless defcon is in `--dry-run` or `VH_SELFTEST_PAGES_OK=1` |
 | `cat /var/lib/vanityhost/state` | which phases have completed |
+
+## The digest (workstation; [digest.md](digest.md))
+
+| Command | What it does |
+|---|---|
+| `tools/install-digest.sh --name NAME [--at HH:MM] [--enable]` | install or update vh-digest for one cluster (your user, no sudo; config kept) |
+| `vh-digest --config ~/.config/vh-digest/NAME.toml --dry-run` | yesterday's digest, printed, not posted |
+| `vh-digest --config … --date 2026-12-02 --no-pull --no-llm` | a given day, from what's already pulled, template prose |
+| `systemctl --user list-timers 'vh-digest*'` | when it runs next |
+| `journalctl --user -u vh-digest-NAME -n 20` | the last run's messages |
+| `ls ~/vh-digest/digests/` | every digest written |
+| `python3 -I components/digest/test_digest.py` | the offline test (no network, no model) |

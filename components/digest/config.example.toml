@@ -1,0 +1,29 @@
+# vh-digest config: ~/.config/vh-digest/config.toml (or --config FILE; one file per cluster).
+# Every key is optional; these are the defaults unless noted.
+
+title = "cluster digest"
+# The read-only pull user 08-defcon creates in logmon ([defcon].pull_user and
+# pull_authorized_keys_file in the host config), over WireGuard: rsync source of defcon's
+# hourly summaries and heartbeat. Address: [roles.logmon].backnet_ip. Path: always ./
+remote = "spool@10.10.10.224:./"
+ssh_key = "~/.ssh/logmon_ed25519"     # its public half goes in pull_authorized_keys_file
+known_hosts = ""                      # "" = ~/.ssh/known_hosts; else a file with logmon's host key
+local_dir = "~/vh-digest/spool"
+digest_dir = "~/vh-digest/digests"
+webhook_file = ""          # a 0600 file holding a Discord webhook URL; "" = write the file only
+host_label = "host"        # how the host is called in the disk line
+
+[llm]
+# Who writes the prose above the numbers. "none" (default): a plain-text template, no model,
+# nothing leaves this machine. Any other provider is an explicit opt-in: it receives the
+# aggregated numbers only (counts, rule names, IP addresses), never log lines or
+# attacker-controlled text. The numbers block is always computed here.
+provider = "none"          # none | ollama | openai-compatible | anthropic
+endpoint = ""              # ollama: http://127.0.0.1:11434 · openai-compatible: https://host/v1 (required)
+                           # anthropic: https://api.anthropic.com
+model = ""                 # required for ollama and openai-compatible; anthropic: claude-opus-5-5
+api_key_file = ""          # 0600 file with the API key (anthropic: required; openai-compatible: optional)
+style = ""                 # e.g. "Dr. Seuss": the prose in verse; the numbers stay exact
+timeout_s = 300
+wait_hours = 0             # ollama: keep retrying this long if the server is down (a game holds the GPU)
+check_minutes = 10

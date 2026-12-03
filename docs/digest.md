@@ -1,0 +1,105 @@
+# The digest (vh-digest)
+
+Once a day, a short report on the previous UTC day: how many events at each DEFCON level
+(and the change against the day before), the rules that fired, the busiest hostile sources,
+anything at DEFCON 3 or worse, hosts that went quiet, disk use and the heartbeat. It runs on
+**your workstation**, not on the host: it pulls defcon's hourly summaries from logmon over
+WireGuard, and the host never sends anything out for it.
+
+Source: `components/digest/vh-digest` (one Python file, standard library only, Python ≥ 3.11).
+Its config: `components/digest/config.example.toml`.
+
+## Who writes the text: `[llm].provider`
+
+| provider | What happens | What leaves your workstation |
+|---|---|---|
+| `none` (default) | A fixed template turns the numbers into 3–5 sentences. | Nothing (unless you set a Discord webhook). |
+| `ollama` | A local model writes the prose. | Nothing, if `endpoint` is on your machine or LAN. |
+| `openai-compatible` | Any `/v1/chat/completions` endpoint (vLLM, llama.cpp server, LM Studio, a hosted API). | The aggregated numbers, to `endpoint`. |
+| `anthropic` | Claude, through the Messages API (`model` default `claude-opus-5-5`, low effort). | The aggregated numbers, to Anthropic. |
+
+A model is an explicit opt-in, and it only writes the prose: the numbers block under it is
+always computed by vh-digest, and the footer says who wrote the prose (`prose: template` or
+`prose: <provider> <model>`). What a model receives: counts per level, rule names with their
+counts and number of distinct sources, the top hostile IP addresses with their counts, and
+the DEFCON 3+ list with keys that aren't IP addresses replaced by `(not shown)`. It never
+receives a log line, a URI, a user name, a host name or anything else an attacker can write
+into a log: those can't steer the model. If the model fails (unreachable, HTTP error,
+refusal, empty answer), the digest still goes out with the template prose and a note.
+
+`style` (e.g. `"Dr. Seuss"`) asks the model for original verse in that style; the numbers
+block stays exact. It has no effect with `none`.
+
+API keys live in a file of their own (`api_key_file`, mode 0600), never in the config.
+For Anthropic: create a key in the Claude Console (console.anthropic.com → API keys) and
+put it in that file.
+
+## Set it up
+
+1. **Pull access on the host.** Make a key pair on your workstation, e.g.
+   `ssh-keygen -t ed25519 -N '' -C vh-digest -f ~/.ssh/vh-pull_ed25519`, put the public
+   half on the host in the file `[defcon].pull_authorized_keys_file` names (bare public keys,
+   one per line; 08 adds the options), and run `sudo ./install.sh -c config.toml` (or
+   `--only 08`). 08 creates `[defcon].pull_user` (default `spool`) in logmon, whose key can
+   only `rsync` `[defcon].out_dir`, read-only, over WireGuard
+   ([install.md#08-defcon](install.md#08-defcon)). `[wireguard.forward].logmon_ssh` must be
+   true (the default).
+2. **Install vh-digest** on your workstation, as yourself (no sudo), from a checkout:
+   `tools/install-digest.sh --name mycluster` (one name per cluster; `--at HH:MM` UTC,
+   default 06:30). It installs `~/.local/bin/vh-digest`, creates
+   `~/.config/vh-digest/mycluster.toml` (0600) from the example only if it doesn't exist, and
+   a systemd user timer (`Persistent=true`: a run missed while the machine was off happens at
+   the next boot).
+3. **Edit the config:** `remote = "spool@<[roles.logmon].backnet_ip>:./"`,
+   `ssh_key = "~/.ssh/vh-pull_ed25519"`, and optionally `webhook_file` (a 0600 file holding a
+   Discord webhook URL; without one the digest is only written to `digest_dir`).
+4. **Accept logmon's host key once**, over the tunnel:
+   `ssh -i ~/.ssh/vh-pull_ed25519 spool@<logmon backnet_ip>` (it answers that it only runs
+   rsync; that's fine), or keep the key in a separate file named by `known_hosts`.
+5. **Try it:** `~/.local/bin/vh-digest --config ~/.config/vh-digest/mycluster.toml --dry-run`
+   prints yesterday's digest without posting. Then enable the timer:
+   `systemctl --user daemon-reload && systemctl --user enable --now vh-digest-mycluster.timer`
+   (or rerun install-digest.sh with `--enable`).
+
+Updating: rerun `tools/install-digest.sh --name mycluster`: the program is replaced, your
+config is left as it is.
+
+## Options
+
+`vh-digest [--config FILE] [--date YYYY-MM-DD] [--dry-run] [--no-pull] [--no-llm]`:
+`--date` the UTC day (default yesterday), `--dry-run` print instead of posting, `--no-pull`
+use what's in `local_dir`, `--no-llm` the template even when a provider is set. Every digest
+is also written to `digest_dir/digest-<day>.md`. Exit: 0 written (and posted), 1 no data or
+the post failed, 2 config error.
+
+## Config keys (`~/.config/vh-digest/<name>.toml`)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `title` | `"cluster digest"` | First line of the digest. |
+| `remote` | `"spool@10.10.10.224:./"` | rsync source: the pull user at logmon's backnet address. The path is always `./` (rrsync's root is `out_dir`). |
+| `ssh_key` | `"~/.ssh/logmon_ed25519"` | Private key whose public half is in `[defcon].pull_authorized_keys_file`. |
+| `known_hosts` | `""` | `""`: ssh's own known_hosts. Else a file with logmon's host key (checked strictly). |
+| `local_dir` | `"~/vh-digest/spool"` | Where the pulled summaries go (0700). |
+| `digest_dir` | `"~/vh-digest/digests"` | Every digest, as `digest-<day>.md`. |
+| `webhook_file` | `""` | A file holding a Discord webhook URL; `""` = no post. |
+| `host_label` | `"host"` | How the host is named in the disk line. |
+| `[llm].provider` | `"none"` | `none`, `ollama`, `openai-compatible`, `anthropic`. |
+| `[llm].endpoint` | per provider | ollama `http://127.0.0.1:11434`; anthropic `https://api.anthropic.com`; openai-compatible: required (`https://host/v1`). |
+| `[llm].model` | per provider | Required for ollama and openai-compatible; anthropic `claude-opus-5-5`. |
+| `[llm].api_key_file` | `""` | 0600 file with the API key. Required for anthropic, optional for openai-compatible. |
+| `[llm].style` | `""` | Verse in this style (a model only). |
+| `[llm].timeout_s` | `300` | Per request. |
+| `[llm].wait_hours`, `[llm].check_minutes` | `0`, `10` | ollama only: keep retrying this long, every N minutes, while the server is down (a game holding the GPU). |
+
+An unknown key is a config error (exit 2), so a typo can't silently fall back to a default.
+
+## Testing
+
+`python3 -I components/digest/test_digest.py` runs offline: a fake spool with
+attacker-controlled keys planted and a local HTTP server standing in for each provider; it
+checks that the default makes no request, that each backend gets the right request with
+only counts, rule names and IPs, that a failing backend still yields a digest, and the config
+errors. `lab/test-digest.sh` tests the pull access and a real pull over the lab tunnel.
+
+Troubleshooting: [troubleshooting.md#the-digest](troubleshooting.md#the-digest).

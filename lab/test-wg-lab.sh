@@ -87,7 +87,7 @@ fi
 if hs=$(wg show wg-lab latest-handshakes 2>/dev/null | awk '{print $2}'); then
   [[ -n $hs && $hs -gt 0 ]] && ok "crash wg-lab: latest handshake $(( $(date +%s) - hs ))s ago" || bad "crash wg-lab: no handshake"
 else
-  echo "INFO  crash wg-lab handshake time needs root (sudo lab/wg-lab.sh status); counters: $(ip -s link show dev wg-lab | awk '/RX:/{getline; rx=$1} /TX:/{getline; tx=$1} END{print "rx " rx " B, tx " tx " B"}')"
+  echo "INFO  crash wg-lab handshake time needs root (sudo $ROOT/lab/wg-lab.sh status); counters: $(ip -s link show dev wg-lab | awk '/RX:/{getline; rx=$1} /TX:/{getline; tx=$1} END{print "rx " rx " B, tx " tx " B"}')"
 fi
 
 [[ $FAILED -eq 0 ]] && { echo "all checks passed"; exit 0; }

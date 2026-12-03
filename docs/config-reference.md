@@ -126,7 +126,9 @@ Alerts name their runbook entry ([runbook.md](runbook.md); defcon ≥ 0.4.2).
 | `binary_file` | path | `"/usr/local/lib/vanityhost/defcon-0.4.2"` | On the host: the defcon binary 08 installs into logmon. Build it with `tools/build-defcon.sh`. |
 | `binary_sha256` | string | `""` | The binary's sha256; 08 refuses any other (and an empty pin). `tools/build-defcon.sh` writes it into private.toml. |
 | `dry_run` | bool | `false` | `--dry-run`: alerts go to defcon's journal, never to Discord/ntfy (the lab sets it). |
-| `out_dir` | path | `"/var/spool/logmon/defcon"` | In logmon: hourly summaries and the heartbeat file crash pulls. |
+| `pull_user` | string | `"spool"` | In logmon: the user the operator's digest pulls `out_dir` as (group defcon; only `rrsync -ro out_dir`, by key, over WireGuard). [digest.md](digest.md). |
+| `pull_authorized_keys_file` | path | `""` | On the host: bare public keys (one per line) for `pull_user`; 08 adds `restrict,command="/usr/bin/rrsync -ro <out_dir>"` to each. `""` = no pull access (08 warns). |
+| `out_dir` | path | `"/var/spool/logmon/defcon"` | In logmon: hourly summaries and the heartbeat file the digest and the dead-man switch pull. |
 | `state_dir` | path | `"/var/lib/defcon"` | In logmon: the `level` file. Must be `/var/lib/<name>` (systemd StateDirectory). |
 | `extra_trusted` | list | `[]` | Sources trusted in addition to the generated list (`[admin].home_ip`, the WireGuard network, the backnet, 127.0.0.0/8). `internal` (backnet, honeynet, WireGuard) and `containers` (backnet, honeynet) are generated. |
 | `silence_minutes` | int | `15` | No log line at all for this long → `log-silence` (DEFCON 2). |

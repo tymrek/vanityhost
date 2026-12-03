@@ -19,6 +19,15 @@
 #   5. `defcon --config /etc/defcon/defcon.toml --replay /dev/null` must load the new
 #      configuration before defcon restarts; on failure the previous files go back.
 #      Restarts defcon only when the binary, defcon.toml or the unit changed.
+#   6. Pull access for the operator's digest (components/digest, tools/install-digest.sh):
+#      openssh-server and rsync in logmon, user [defcon].pull_user (default "spool", primary
+#      group defcon: reads out_dir, nothing else), its keys from
+#      [defcon].pull_authorized_keys_file on the host, each forced to
+#      `restrict,command="/usr/bin/rrsync -ro <out_dir>"` (read-only, nothing else; root-owned
+#      /etc/ssh/authorized_keys/<user>), and an sshd drop-in that admits only that user, by
+#      key (`sshd -t` before it's used). Reachable over WireGuard only
+#      ([wireguard.forward].logmon_ssh; the backnet's bridge isolation blocks :22). No keys
+#      file: skipped with a warning. The digest's remote: <pull_user>@<logmon backnet_ip>:./
 #   Idempotent: a second run changes nothing and restarts nothing.
 # status
 #   the unit, the current level, the newest heartbeat.
@@ -37,6 +46,65 @@ BIN=$VH_DEFCON_BINARY_FILE
 SHA=${VH_DEFCON_BINARY_SHA256:-}
 SECRETS=$VH_SECRETS_ALERTS_FILE
 OUT=$VH_DEFCON_OUT_DIR
+PU=${VH_DEFCON_PULL_USER:-spool}
+PKEYS=${VH_DEFCON_PULL_AUTHORIZED_KEYS_FILE:-}
+
+pull_access() {
+  if [[ -z $PKEYS ]]; then
+    say "WARNING: [defcon].pull_authorized_keys_file not set: no pull access, the digest can't fetch the summaries (docs/digest.md)"
+    return
+  fi
+  [[ -f $PKEYS ]] || fail "[defcon].pull_authorized_keys_file $PKEYS not found on the host"
+  [[ $PU =~ ^[a-z_][a-z0-9_-]{0,30}$ ]] || fail "[defcon].pull_user '$PU': not a valid user name"
+  python3 -I - "$PKEYS" "$WORK/pull_keys" "$OUT" <<'PY' || fail "$PKEYS: not usable (see above)"
+import re, sys
+src, out, root = sys.argv[1:4]
+keys, bad = [], 0
+for n, line in enumerate(open(src), 1):
+    line = line.strip()
+    if not line or line.startswith("#"):
+        continue
+    m = re.match(r"^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com)\s+([A-Za-z0-9+/=]+)(\s+.*)?$", line)
+    if not m:
+        print(f"line {n}: not a bare public key (options are added here, not taken from the file)", file=sys.stderr)
+        bad += 1
+        continue
+    keys.append(f'restrict,command="/usr/bin/rrsync -ro {root}" {m.group(1)} {m.group(2)}{m.group(3) or ""}')
+if bad or not keys:
+    print("no usable key" if not bad else "", file=sys.stderr)
+    sys.exit(1)
+open(out, "w").write("".join(k + "\n" for k in keys))
+PY
+  ct_pkg "$C" openssh-server rsync || true
+  ct_x "$C" test -x /usr/bin/rrsync || fail "$C: /usr/bin/rrsync missing (Debian's rsync ships it since 12)"
+  if ct_x "$C" id -u "$PU" >/dev/null 2>&1; then unchanged "$C: user $PU"
+  else ct_x "$C" useradd --system --no-create-home --home-dir /nonexistent --shell /bin/sh --gid defcon "$PU"
+       changed "$C: system user $PU (group defcon: reads $OUT, nothing else)"; fi
+  ct_x "$C" install -d -o root -g root -m 0755 /etc/ssh/authorized_keys
+  ct_install_src "$C" "$WORK/pull_keys" "/etc/ssh/authorized_keys/$PU" 0644 || true
+  cat > "$WORK/pull_sshd" <<SSHD
+# 08-defcon: only the read-only pull user, by key; nothing forwarded
+PermitRootLogin no
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+AuthorizedKeysFile /etc/ssh/authorized_keys/%u
+AllowUsers $PU
+AllowTcpForwarding no
+AllowAgentForwarding no
+X11Forwarding no
+PermitTunnel no
+SSHD
+  if ct_install_src "$C" "$WORK/pull_sshd" /etc/ssh/sshd_config.d/50-local.conf 0644; then
+    if ! ct_x "$C" sshd -t; then
+      ct_restore "$C" /etc/ssh/sshd_config.d/50-local.conf
+      fail "$C: sshd -t rejected the drop-in: previous one put back"
+    fi
+    ct_x "$C" systemctl reload-or-restart ssh.service
+    changed "$C: ssh reloaded"
+  fi
+  ct_unit_enable_now "$C" ssh.service || true
+  say "pull access: $PU@${VH_ROLES_LOGMON_BACKNET_IP:-<logmon backnet_ip>}:./ (rrsync -ro $OUT), over WireGuard"
+}
 
 do_apply() {
   [[ $(incus list "$C" -f csv -c s 2>/dev/null) == RUNNING ]] || fail "logmon is not running (06-logmon first)"
@@ -110,6 +178,7 @@ chown root:defcon '$SECRETS'; chmod 0640 '$SECRETS'"
   fi
   ct_unit_enable_now "$C" defcon-heartbeat.timer || true
   ct_x "$C" rm -f /usr/local/bin/defcon.prev
+  pull_access
 
   local i
   for ((i = 0; i < 15; i++)); do

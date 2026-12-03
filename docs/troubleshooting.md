@@ -124,3 +124,28 @@ restored the previous state on purpose. Run `apply` again and confirm in time.
   `VH_SELFTEST_PAGES_OK=1` only if you mean it. A case that says "didn't raise <rule>" right
   after another run: the incident from the previous run is still open (not acknowledged), so
   the new event was folded into it — acknowledge it, or in the lab restore the snapshot.
+
+## The digest
+
+See [digest.md](digest.md) for how it works; `journalctl --user -u vh-digest-NAME` has the
+messages of the timer runs.
+
+- **`rsync failed (255): … Permission denied (publickey)`** — the key in `ssh_key` isn't in
+  `[defcon].pull_authorized_keys_file` on the host, or 08 hasn't run since you added it
+  (`sudo ./install.sh -c config.toml --only 08`). `incus exec <logmon> -- cat
+  /etc/ssh/authorized_keys/spool` shows what logmon has.
+- **`rsync failed (255): … Host key verification failed`** — logmon's host key isn't in your
+  known_hosts (step 4 in digest.md), or it changed: the logmon container was rebuilt (its new
+  key is expected then) — or something else answers at that address. Check before you accept.
+- **`rsync failed (255): … Connection timed out`** — the tunnel is down
+  (`wg show`), or `[wireguard.forward].logmon_ssh` is false, or the peer's `forward` list
+  doesn't include logmon_ssh.
+- **`no summary file`, exit 1** — nothing for that day in the spool: defcon wasn't running,
+  or the day isn't over in UTC yet (the default is yesterday). `ls ~/vh-digest/spool`.
+- **`(The anthropic summary failed: HTTP 401.)`** in the digest — the key in `api_key_file` is
+  wrong or revoked. HTTP 404 from openai-compatible: `endpoint` must end in `/v1`. `Ollama not
+  reachable`: the server is down; `wait_hours` makes it wait. The digest still went out with
+  the template prose.
+- **`unknown key(s) …`, exit 2** — a typo in the config; the message names the key.
+- **08 says `no pull access`** — `[defcon].pull_authorized_keys_file` is empty: on purpose
+  if you don't run the digest.

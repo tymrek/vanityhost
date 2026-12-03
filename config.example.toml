@@ -305,6 +305,11 @@ state_dir = "/var/lib/defcon"
 binary_file   = "/usr/local/lib/vanityhost/defcon-0.4.2"
 binary_sha256 = ""
 dry_run       = false
+# Pull access for the operator's digest (08-defcon; components/digest): a user in logmon
+# that may only `rsync` out_dir, read-only, by key, over WireGuard. The keys file is a host
+# path holding bare public keys (options are added by 08). "" = no pull access.
+pull_user                 = "spool"
+pull_authorized_keys_file = ""
 # internal (backnet, honeynet, WireGuard) and containers (backnet, honeynet) are generated.
 # trusted is generated from [admin].home_ip, [wireguard].address, [backnet].cidr and 127.0.0.0/8.
 # Extra trusted sources go here:

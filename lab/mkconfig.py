@@ -117,7 +117,7 @@ def replace_peers(text, peers, base_p):
                 p["public_key"] = open(path, encoding="ascii").read().strip()
             except OSError:
                 print(f"mkconfig: warning: {kf} missing: peer {p.get('name', '?')} left out "
-                      "(sudo lab/wg-lab.sh up writes it)", file=sys.stderr)
+                      f"(sudo {os.path.join(root, 'lab', 'wg-lab.sh')} up writes it)", file=sys.stderr)
                 continue
         if set(p) - {"name", "public_key", "address", "forward"} or not {"name", "public_key", "address"} <= set(p):
             die(f"override peer {p}: needs name, public_key(_file), address")

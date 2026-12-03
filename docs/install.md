@@ -25,7 +25,8 @@ it for the same host (new-config refuses to overwrite it).
   [config-reference.md](config-reference.md) and `config.example.toml`);
 - `[secrets].znc_config_file` if the znc role is on, `[secrets].honey_creds_file` if you want
   your own honeycreds (otherwise one is generated), `[viewers].authorized_keys_file` with your
-  clusterwatch key;
+  clusterwatch key; `[defcon].pull_authorized_keys_file` with the public key of your digest
+  ([digest.md](digest.md); optional, without it there's no pull access);
 - the defcon binary at `[defcon].binary_file`, with its sha256 in `[defcon].binary_sha256`
   (`tools/build-defcon.sh` on your workstation builds it and writes the pin).
 
@@ -55,7 +56,8 @@ skips preflight on a fresh host. Exit: 0 done (10-selftest passed), 1 a phase fa
 confirm was refused, 2 usage, 3 stopped for a confirm.
 
 **Afterwards:** `sudo phases/10-selftest.sh -c config.toml apply --report-only` is the health
-check any time ([sysop.md](sysop.md)).
+check any time ([sysop.md](sysop.md)). For the daily digest on your workstation, see
+[digest.md](digest.md).
 
 ---
 
@@ -164,12 +166,18 @@ logmon's `/var/log/remote/<host>/heartbeat.log`.
 **Does:** installs the defcon binary into logmon (sha256 pinned by
 `[defcon].binary_sha256`; build with `tools/build-defcon.sh`), `defcon.toml` (every key
 explicit), the capped unit, defcon-heartbeat; a placeholder secrets file only if none
-exists. The new config must load (`--replay /dev/null`) before defcon restarts.
+exists. The new config must load (`--replay /dev/null`) before defcon restarts. With
+`[defcon].pull_authorized_keys_file`: openssh-server and rsync in logmon, the pull user
+`[defcon].pull_user` whose keys may only `rrsync -ro` `out_dir`, and an sshd drop-in admitting
+only that user by key (`sshd -t` first), reachable over WireGuard only — for the digest
+([digest.md](digest.md)).
 
 **Check:** `incus exec logmon -- systemctl is-active defcon`; `incus exec logmon -- cat
 /var/lib/defcon/level` (5 when quiet); `incus exec logmon -- journalctl -u defcon -n 5`
 shows `watching /var/log/remote/*/*.log`; `incus exec logmon -- cat
-/var/spool/logmon/defcon/heartbeat` is fresh (written every 2 min).
+/var/spool/logmon/defcon/heartbeat` is fresh (written every 2 min). Pull access, from your
+workstation over the tunnel: `rsync -e 'ssh -i KEY' spool@<logmon backnet_ip>:./ /tmp/x/`
+copies the spool; `ssh -i KEY spool@<logmon backnet_ip> id` is refused.
 
 ## 09-viewers
 

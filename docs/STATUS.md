@@ -592,6 +592,18 @@ VM on crash, which stays on 23.10 for now.
 19. Before P1 (2026-12-03, in order): per-install randomisation (ranges, addresses, decoys,
     names, public fingerprint, WireGuard port, address roles; tools/new-config), the digest
     with provider "none" as the default, and one install on real non-lab hardware.
+    - **The digest: written, offline test passing, lab test pending (2026-12-03).**
+      `components/digest/vh-digest` (stdlib Python, runs on the operator's workstation like
+      production's logmon-digest): `[llm].provider = none | ollama | openai-compatible |
+      anthropic`, default none (template prose from the numbers; no request). The models get
+      counts, rule names and IP addresses only (no log line, URI, user or host name); the
+      numbers block is always computed locally; a failing model falls back to the template;
+      `style` kept. `tools/install-digest.sh` (user timer, config kept on update). 08-defcon
+      step 6: pull user `[defcon].pull_user` (default spool) in logmon, keys from
+      `[defcon].pull_authorized_keys_file` forced to `rrsync -ro out_dir`, sshd drop-in
+      (AllowUsers, keys only, no forwarding), WireGuard only. `test_digest.py` passes (8
+      checks); `lab/test-digest.sh` written, to run with the default lab tunnel.
+      Docs: digest.md (new), config-reference, install, cheatsheet, troubleshooting.
 20. Next: P1 (the pilot customer) per docs/ROADMAP.md; the production fix sets are waiting to be applied.
 21. After P1: **P2, customer console** (added to `docs/ROADMAP.md` 2026-11-30). A restricted
    viewer user (`restrict,command="vh-view"`; the dispatcher allows only

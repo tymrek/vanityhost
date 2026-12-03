@@ -61,3 +61,4 @@ dmarc = "v=DMARC1; p=none; rua=mailto:dmarc@example.com"
 # 6. defcon in the lab never pages anyone: --dry-run, alerts only in its journal.
 [defcon]
 dry_run = true
+pull_authorized_keys_file = "/etc/vanityhost/pull_authorized_keys"   # lab-secrets.sh places the key
