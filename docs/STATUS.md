@@ -592,6 +592,12 @@ VM on crash, which stays on 23.10 for now.
 19. Before P1 (2026-12-03, in order): per-install randomisation (ranges, addresses, decoys,
     names, public fingerprint, WireGuard port, address roles; tools/new-config), the digest
     with provider "none" as the default, and one install on real non-lab hardware.
+    - **Randomisation lab run 1 (gen-a, 2026-12-03): failed in 07, fixed.** The drawn
+      honey profile (windows-sql) had only ftp, telnet, http 8080, mssql, rdp; OpenCanary
+      kept the template's ssh/mysql/redis on and refused to start (httpproxy, disabled, also
+      on 8080). render.py: the config's honey service list is now the whole set, and a
+      disabled module is moved off any port in use. test-new-config checks both over every
+      pair. gen-a to be re-run.
     - **The digest: written, offline test passing, lab test pending (2026-12-03).**
       `components/digest/vh-digest` (stdlib Python, runs on the operator's workstation like
       production's logmon-digest): `[llm].provider = none | ollama | openai-compatible |

@@ -628,7 +628,28 @@ def opencanary_services(text, cfg, section="honey"):
             if not pat.search(text):
                 raise RenderError(f"{section}.services.{svc}.{k}: no such key in opencanary.conf")
             text = pat.sub(lambda m: m.group(1) + json.dumps(v) + m.group(3), text, count=1)
-    return text
+    listed = set(C.opt(cfg, f"{section}.services", {}))
+    if section == "honey":
+        # the config's list is the whole set: a module the template has on but the config
+        # doesn't list (tools/new-config writes only the drawn profile) is switched off
+        text = re.sub(r'^(\s*"([a-z0-9]+)\.enabled"\s*:\s*)true(,?)$',
+                      lambda m: m.group(0) if m.group(2) in listed else m.group(1) + "false" + m.group(3),
+                      text, flags=re.M)
+    # OpenCanary refuses to start when two modules share a port, disabled ones included
+    # ("More than one service uses this port"): move a disabled module off a port in use
+    on = set(re.findall(r'^\s*"([a-z0-9]+)\.enabled"\s*:\s*true', text, re.M))
+    port_re = re.compile(r'^(\s*"([a-z0-9]+)\.port"\s*:\s*)(\d+)(,?)$', re.M)
+    used = {int(m.group(3)) for m in port_re.finditer(text) if m.group(2) in on}
+
+    def move(m):
+        if m.group(2) in on or int(m.group(3)) not in used:
+            return m.group(0)
+        p = int(m.group(3))
+        while p in used:
+            p = p + 10000 if p + 10000 < 65536 else p + 1
+        used.add(p)
+        return f"{m.group(1)}{p}{m.group(4)}"
+    return port_re.sub(move, text)
 
 
 # ---------------------------------------------------------------------------

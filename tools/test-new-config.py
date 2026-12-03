@@ -13,13 +13,16 @@ For each pair: A = new-config(input), B = new-config(input, --avoid A). Checks:
     honeycreds user names; the canary's node_id, share, NetBIOS name, decoy files, banners;
     the web header set and the Server token
   - both: no FAIL in config.py check, config.neutral PASS; they render; no rendered container
-    file (logmon aside) has a comment line or a giveaway word; ranges clear of routed_networks
+    file (logmon aside) has a comment line or a giveaway word; ranges clear of routed_networks;
+    OpenCanary (honey, canary) has exactly the drawn modules on and no two modules on one port
   - new-config refuses an existing OUTPUT (never re-randomises)
   - config.py check FAILs a generated config with a giveaway name, a shipped default, or a
     range overlapping routed_networks; lib/profiles.toml has no giveaway word
 Exit: 0 all passed · 1 a check failed.
 """
+import collections
 import ipaddress
+import json
 import os
 import re
 import subprocess
@@ -85,6 +88,19 @@ def drawn(c):
     return d
 
 
+def opencanary_problems(cfg, target, oc):
+    """The modules on are exactly the config's (honey: enabled ones; canary: all listed), and
+    no two modules share a port: OpenCanary won't start otherwise, disabled modules included."""
+    with open(cfg, "rb") as f:
+        svcs = tomllib.load(f).get(target, {}).get("services", {})
+    want = {k for k, v in svcs.items() if target == "canary" or v.get("enabled")}
+    on = {k[:-8] for k, v in oc.items() if k.endswith(".enabled") and v}
+    out = [] if on == want else [f"{target}: modules on {sorted(on)}, config says {sorted(want)}"]
+    ports = collections.Counter(v for k, v in oc.items() if k.endswith(".port"))
+    dup = [p for p, n in ports.items() if n > 1]
+    return out + ([f"{target}: modules share port(s) {dup}"] if dup else [])
+
+
 def render_clean(cfg, d, tag):
     out = os.path.join(d, f"render-{tag}")
     r = run(os.path.join(ROOT, "lib", "render.py"), cfg, out)
@@ -103,6 +119,8 @@ def render_clean(cfg, d, tag):
         rest = re.sub(r"opencanaryd?|honeycreds", "", text + path, flags=re.I) if target in ("honey", "canary") else text + path
         if GIVE.search(rest):
             problems.append(f"{target}:{path} says {GIVE.search(rest).group(0)}")
+        if path.endswith("/opencanary.conf"):
+            problems += opencanary_problems(cfg, target, json.loads(text))
     if problems:
         bad(f"{tag}: container files not neutral: {'; '.join(problems[:4])}")
     return not problems

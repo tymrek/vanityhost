@@ -61,6 +61,11 @@ exactly as before, and check WARNs that role names and shipped defaults are visi
 | `[canary].smb_server_string` | string | `"File Server"` | Samba's `server string`. |
 | `[canary].decoy_files` | list | `["payroll-2026.xlsx", "vpn-accounts.kdbx", "README.txt"]` | Files 07 puts in the share once (random bytes; a `.txt` says "see" another file). Existing files are never rewritten. |
 | `[canary.services.<svc>]` | tables | ssh, smb, mysql, http | The canary's services (each listed one is on); `smb` (Samba, 445) and `http` are required (`config.canary`). |
+| `[honey.services.<svc>]` | tables | ftp, ssh, telnet, http, mssql, mysql, rdp, redis | The honeypot's OpenCanary modules: each listed one with `enabled = true` is on, **every module not listed is off** (since 2026-12-03; before, the template's own defaults stayed on). Any OpenCanary key of the module can be set (`port`, `banner`, `version`, …). |
+
+OpenCanary won't start if two modules share a port, even a disabled one ("More than one
+service uses this port"); the renderer moves a disabled module off any port an enabled one
+uses, so e.g. `http` on 8080 works although `httpproxy` (off) defaults to 8080.
 
 ---
 

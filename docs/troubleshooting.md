@@ -149,3 +149,11 @@ messages of the timer runs.
 - **`unknown key(s) …`, exit 2** — a typo in the config; the message names the key.
 - **08 says `no pull access`** — `[defcon].pull_authorized_keys_file` is empty: on purpose
   if you don't run the digest.
+
+## OpenCanary (honey, canary)
+
+- **07 says `<container>: not listening on … after 30 s`** and `journalctl -u opencanary` in
+  that container shows `<svc>.port: More than one service uses this port` — two modules in
+  `opencanary.conf` share a port. The renderer prevents this since 2026-12-03 (a disabled
+  module is moved off a port in use); if you see it, the file was edited by hand or rendered
+  by an older checkout: re-run 07 from a current checkout.
