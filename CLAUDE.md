@@ -33,6 +33,10 @@ Real names, addresses and paths for the production cluster: git-ignored `private
 
 ## Decisions so far
 
+- **Docs are part of done.** A phase, role or feature is not done until its docs are: every
+  change updates the relevant guide, the config reference and the cheat sheet in the same
+  commit, and every alert, page and lockdown event names its runbook entry (the alert text
+  carries the doc anchor, e.g. see docs/runbook.md#<event>).
 - Host OS: **Debian stable (13) only for v1**, x86_64 and arm64. Containers are Debian
   regardless. Preflight checks are written distro-agnostic so Ubuntu LTS is a later add.
 - Shape: Incus system containers (dir storage) on one host; nftables `inet` + `bridge`
