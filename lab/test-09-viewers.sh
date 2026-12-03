@@ -49,6 +49,8 @@ fresh() {
   "${LAB[@]}" restore 08-defcon 2>&1 | grep -v '%' || true
   "${LAB[@]}" push >/dev/null
   "$HERE/lab-secrets.sh" >/dev/null
+  "$HERE/lab-defcon.sh" >/dev/null
+  "${LAB[@]}" run phases/08-defcon.sh -c lab/lab.toml apply >/dev/null   # the currently pinned defcon
 }
 apply() {
   local out rc

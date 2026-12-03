@@ -582,8 +582,18 @@ VM on crash, which stays on 23.10 for now.
     0 changed, no file newer than the marker, no unit restarted, no ssh reload). Snapshot
     `m1-accepted`. install.md now starts with "run install.sh"; the phase sections stay as
     reference.
-18. Next: P1 (the pilot customer) per docs/ROADMAP.md; the production fix sets are waiting to be applied.
-19. After P1: **P2, customer console** (added to `docs/ROADMAP.md` 2026-11-30). A restricted
+18. **defcon imported (2026-12-03):** `components/defcon` (git subtree of a scrubbed copy of
+    ~/Rust/defcon, v0.1.0-v0.4.2 with dates and messages; domain, home address, public
+    addresses and the admin name replaced with the example values in every commit;
+    check-private clean over all of them). It is the source of truth; ~/Rust/defcon is frozen.
+    `tools/build-defcon.sh` builds from it by default (git archive of the subdirectory);
+    the rebuilt 0.4.2 has a new sha256 (the User-Agent string and test lines changed), pinned
+    in private.toml, lab.toml and the canary-defcon fix set. 08 and 10 pass with it.
+19. Before P1 (2026-12-03, in order): per-install randomisation (ranges, addresses, decoys,
+    names, public fingerprint, WireGuard port, address roles; tools/new-config), the digest
+    with provider "none" as the default, and one install on real non-lab hardware.
+20. Next: P1 (the pilot customer) per docs/ROADMAP.md; the production fix sets are waiting to be applied.
+21. After P1: **P2, customer console** (added to `docs/ROADMAP.md` 2026-11-30). A restricted
    viewer user (`restrict,command="vh-view"`; the dispatcher allows only
    `weblog -w -n N`, `attackcheck N`, `dnscheck`, `status`, with validated arguments;
    sudoers limited to those scripts), WireGuard viewer peers firewalled to host SSH only,

@@ -85,7 +85,9 @@ case1() {
   local t0 tag="vh$RANDOM"
   t0=$(run date +%s)
   sleep 1
-  # canary hit from www
+  # canary hit from www (first wait until OpenCanary listens: right after a restore it may not yet)
+  for _ in $(seq 30); do run incus exec www -- timeout 2 bash -c "</dev/tcp/$CANARY/80" >/dev/null 2>&1 && break; sleep 2; done
+  t0=$(run date -u +%s)
   run incus exec www -- timeout 6 bash -c "exec 3<>/dev/tcp/$CANARY/80; printf 'POST /index.html HTTP/1.0\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 20\r\n\r\nusername=$tag&p=1' >&3; head -c 50 <&3" >/dev/null 2>&1 || true
   alert "$t0" "DEFCON 1.*" && alert "$t0" "canary-hit" && ok "canary hit from www -> DEFCON 1 canary-hit" || bad "no DEFCON 1 canary-hit"
   alert "$t0" "Runbook: docs/runbook.md#canary-hit" && ok "the page names its runbook entry (docs/runbook.md#canary-hit)" || bad "no runbook anchor in the page"

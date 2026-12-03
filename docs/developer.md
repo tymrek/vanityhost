@@ -28,9 +28,10 @@ the host: files, packages, units, nftables, WireGuard, Incus containers
 - **Phases** (`phases/01-base.sh` … `09-viewers.sh`) install what the render produced and
   run whatever has to happen around it (packages, users, units, validators, reloads). They
   run in order, as root, on the host, and are idempotent.
-- **Components** (`components/`): software built here. `components/clusterwatch` is the
-  workstation viewer (Rust); defcon still lives in `~/Rust/defcon` (built by
-  `tools/build-defcon.sh`, sha256-pinned in the config).
+- **Components** (`components/`): software built here, each imported with `git subtree`
+  (history kept, site values scrubbed from every commit). `components/clusterwatch` is the
+  workstation viewer (Rust); `components/defcon` the log monitor in logmon (Rust; built by
+  `tools/build-defcon.sh` from a committed tree, sha256-pinned in the config).
 - **Golden test** (`tools/golden-diff.py`): renders `private.toml` and diffs it against
   the newest production snapshot (`~/cluster_docs/configs/<date>/configs`). Every
   difference is either listed as accepted (with the reason) or a bug. Secret values are

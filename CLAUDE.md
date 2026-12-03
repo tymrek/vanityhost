@@ -17,7 +17,8 @@ Real names, addresses and paths for the production cluster: git-ignored `private
     isolation), deadman, host-silence (heartbeats), log-management (caps, DNS flood),
     viewers, clusterwatch.
   - `CHEATSHEET.md` and the reference PDF (file name in `docs/private/`) — operations reference incl. gotchas.
-- Components already written (Rust): defcon 0.4.2 (`~/Rust/defcon`; 0.4 added the dnscheck
+- Components already written (Rust): defcon 0.4.2 (`components/defcon` in this repo since
+  2026-12-03; 0.4 added the dnscheck
   rules, 0.4.1 the DEFCON doctrine and no built-in trusted list, 0.4.2 runbook anchors in
   every alert; production still runs 0.4.0 until the canary-defcon fix set is applied),
   clusterwatch 0.1.9
@@ -27,8 +28,9 @@ Real names, addresses and paths for the production cluster: git-ignored `private
   values from a config file, real one git-ignored; `--check` (OK/QUIET/FAIL) for tests); Python: `logmon-digest`, `logmon-deadman`; bash viewers incl.
   `dnscheck` (`fixes/2026-11-30-*`). Every source tarball is kept in `~/cluster_docs`.
 - `~/Rust/defcon` and `~/Rust/clusterwatch` are local git repositories (no remote), their
-  history rebuilt from those tarballs, one tagged commit per release; clusterwatch's
-  current source is `components/clusterwatch` here. Build defcon with `tools/build-defcon.sh`
+  history rebuilt from those tarballs, one tagged commit per release; both are now frozen:
+  the current sources are `components/defcon` and `components/clusterwatch` here (subtree
+  imports with scrubbed history). Build defcon with `tools/build-defcon.sh`
   (from a clean commit; pins the sha256 in private.toml). Update scripts must not move or
   delete the source directory: that would take `.git` with it.
 - Snapshots: `clustersnap` on crash writes `~/cluster_docs/configs/<date>/`; use the newest
