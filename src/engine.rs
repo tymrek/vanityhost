@@ -11,6 +11,12 @@ use std::io::Write;
 
 type Key = (&'static str, String);
 
+/// Every alert names its runbook entry: the rule name is the anchor (vanityhost's
+/// docs/runbook.md has a section per rule).
+pub fn runbook(rule: &str) -> String {
+    format!("docs/runbook.md#{rule}")
+}
+
 struct Agg {
     level: u8,
     count: u64,
@@ -129,14 +135,15 @@ impl Engine {
         let again = if repeat { " (still unacknowledged)" } else { "" };
         let esc = if inc.escalated && inc.level == 2 { " — ESCALATED, open over 1 h" } else { "" };
         let msg = format!(
-            "{who} {icon} **DEFCON {}**{again}{esc}\n{}\nrule `{}` · host `{}` · key `{}` · seen {}× since <t:{}:R>\nReact ✅ to acknowledge.",
+            "{who} {icon} **DEFCON {}**{again}{esc}\n{}\nrule `{}` · host `{}` · key `{}` · seen {}× since <t:{}:R>\nRunbook: {}\nReact ✅ to acknowledge.",
             inc.level,
             inc.text,
             key.0,
             sanitize(&inc.host),
             if key.1.is_empty() { "-" } else { &key.1 },
             inc.count,
-            inc.first
+            inc.first,
+            runbook(key.0)
         );
         if let Some(id) = self.n.discord(&msg, mention, true) {
             inc.msgs.push(id);
@@ -145,7 +152,7 @@ impl Engine {
             }
         }
         let title = format!("DEFCON {} {}", inc.level, key.0);
-        self.n.ntfy(&title, &format!("{} [{}x on {}] ack with a check mark in Discord", inc.text, inc.count, inc.host), prio, tags);
+        self.n.ntfy(&title, &format!("{} [{}x on {}] {} — ack with a check mark in Discord", inc.text, inc.count, inc.host, runbook(key.0)), prio, tags);
         inc.last_sent = now;
     }
 
@@ -159,7 +166,7 @@ impl Engine {
         if !self.batch.is_empty() && now >= self.batch_since + self.cfg.batch_minutes * 60 {
             let mut msg = format!("🟡 **DEFCON 3** — {} notable event(s) since <t:{}:t>\n", self.batch.len(), self.batch_since);
             for (ev, c) in &self.batch {
-                let line = format!("• `{}` {} (×{c}, {})\n", ev.rule, ev.text, sanitize(&ev.host));
+                let line = format!("• `{}` {} (×{c}, {}) · {}\n", ev.rule, ev.text, sanitize(&ev.host), runbook(ev.rule));
                 if msg.len() + line.len() > 1900 {
                     msg.push_str("• …more in the digest\n");
                     break;
@@ -258,5 +265,14 @@ impl Engine {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn runbook_anchor() {
+        assert_eq!(super::runbook("canary-hit"), "docs/runbook.md#canary-hit");
+        assert_eq!(super::runbook("host-silence"), "docs/runbook.md#host-silence");
     }
 }

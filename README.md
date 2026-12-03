@@ -30,3 +30,9 @@ for 6 h unless they get worse.
   `honey-internal`); DEFCON 2 = investigate now (container-sourced unicast
   `internal-blocked`, `canary-egress` / `honeypot-egress`, `user-added`, log silence).
   Multicast and broadcast drops never count as a container block.
+
+## 0.4.2
+
+- Every alert names its runbook entry: pages (Discord and ntfy) carry
+  `Runbook: docs/runbook.md#<rule>`, and each line of the DEFCON 3 summary ends with it.
+  The rule name is the anchor; vanityhost's docs/runbook.md has a section per rule.
