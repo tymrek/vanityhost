@@ -641,6 +641,11 @@ VM on crash, which stays on 23.10 for now.
       team's `alert` passes on a count above what the running defcon showed before the round
       for that rule and key: a page's "seen N×" (a first alert, x1) or a counted line; a
       reminder with no new event doesn't count; neither is a FAIL. Runbook: #counted.
+      A round first waits until defcon has written any total still pending from before (≤ 63 s,
+      only when a counted line is that recent): two rounds 51 s apart showed a pending total
+      would otherwise land after T0 and pass for a detection. Lab (defcon 0.4.3, four rounds
+      back to back): round 1 passes on alerts (x1), rounds 2-4 on counted repeats (e.g.
+      honeypot-egress x9 was x2, x17 was x13); with no new event both rules give no proof.
 , lab test pending (2026-12-03).**
       `components/digest/vh-digest` (stdlib Python, runs on the operator's workstation like
       production's logmon-digest): `[llm].provider = none | ollama | openai-compatible |

@@ -14,6 +14,16 @@ R=$VH_LOGGING_REMOTE_DIR
 TAG="selftest$$"
 DRY=0
 [[ $(ct logmon systemctl show -p ExecStart --value defcon) == *--dry-run* ]] && DRY=1
+if [[ $DRY -eq 1 ]]; then
+  # defcon writes a counted repeat at most once a minute per key, so a total from before this
+  # round may still be pending; it would land after T0 and look like a detection made in this
+  # round (lab, 2026-12-03: two rounds 51 s apart). Start once it has been written.
+  last=$(ct logmon sh -c 'i=$(systemctl show -p InvocationID --value defcon) && [ -n "$i" ] &&
+           journalctl _SYSTEMD_INVOCATION_ID="$i" -o short-unix --no-pager | grep "defcon: counted " | tail -n 1 | cut -d. -f1' 2>/dev/null) || true
+  if [[ $last =~ ^[0-9]+$ ]] && (( $(date +%s) - last < 63 )); then
+    sleep $(( 63 - ($(date +%s) - last) ))
+  fi
+fi
 T0=$(date +%s)
 sleep 1
 # alert RULE LEVEL: defcon detected RULE at LEVEL during this round (dry-run: from its journal,
