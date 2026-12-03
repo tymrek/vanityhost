@@ -4,6 +4,7 @@
 # shellcheck source=tests/lib.sh
 . "$(dirname "$0")/../lib.sh"
 S=$(sshd -T 2>/dev/null)
+[[ -n $S ]] || bad "sshd -T printed nothing"
 grep -qx 'passwordauthentication no' <<<"$S" && ok "sshd: no passwords" || bad "sshd allows passwords"
 grep -qx 'permitrootlogin no' <<<"$S" && ok "sshd: no root login" || bad "sshd allows root login"
 allowed=$(awk '$1 == "allowusers" {print $2}' <<<"$S" | sort | tr '\n' ' ')
@@ -15,7 +16,9 @@ if ip link show dev "$IF" >/dev/null 2>&1; then
   [[ $(wg show "$IF" listen-port) == "$VH_WIREGUARD_LISTEN_PORT" ]] && ok "$IF listens on $VH_WIREGUARD_LISTEN_PORT" || bad "$IF listen port"
   n=$(wg show "$IF" peers | wc -l); w=$(wc -w <<<"$VH_PEER_NAMES")
   [[ $n -eq $w ]] && ok "$IF: $n peer(s) as configured" || bad "$IF has $n peers, config $w"
-  ! grep -qi privatekey "/etc/wireguard/$IF.conf" && ok "no private key in $IF.conf (PostUp loads it)" || bad "a private key in $IF.conf"
+  if [[ ! -r /etc/wireguard/$IF.conf ]]; then bad "/etc/wireguard/$IF.conf missing"
+  elif grep -qi privatekey "/etc/wireguard/$IF.conf"; then bad "a private key in $IF.conf"
+  else ok "no private key in $IF.conf (PostUp loads it)"; fi
 else bad "$IF is down"; fi
 if [[ -n ${VH_VIEWERS_USER:-} ]]; then
   U=$VH_VIEWERS_USER
@@ -23,7 +26,7 @@ if [[ -n ${VH_VIEWERS_USER:-} ]]; then
   [[ $(id -nG "$U") == "$U" ]] && ok "$U: no groups" || bad "$U is in groups: $(id -nG "$U")"
   got=$(sudo -l -U "$U" 2>/dev/null | grep -o '/usr/local/bin/[a-z]*' | sort -u | tr '\n' ' ')
   want=$(awk -F'\t' '$1 == "host" && $2 ~ "^/usr/local/bin/" {sub("^/usr/local/bin/", "", $2); print "/usr/local/bin/" $2}' "$RENDER/MANIFEST.tsv" | grep -vx -e /usr/local/bin/ctinit -e /usr/local/bin/vh-view | sort | tr '\n' ' ')
-  [[ $got == "$want" ]] && ok "sudo for $U: exactly the viewers" || bad "sudo for $U: '$got' (expected '$want')"
+  [[ -n $want && $got == "$want" ]] && ok "sudo for $U: exactly the viewers" || bad "sudo for $U: '$got' (expected '$want'; an empty expectation is a FAIL)"
   ak=/home/$U/.ssh/authorized_keys
   if [[ -s $ak ]]; then
     [[ $(grep -vc '^restrict,command="/usr/local/bin/vh-view" ' "$ak") -eq 0 ]] && ok "every $U key forced to vh-view" || bad "a $U key without the forced command"

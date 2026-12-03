@@ -103,6 +103,15 @@ restored the previous state on purpose. Run `apply` again and confirm in time.
 
 ## selftest
 
+**A FAIL about the test itself** — `<test>: no check ran`, `printed no result (exit N)`,
+`the test stopped early (exit N) after K check(s)`, `ended without done_`, or
+`<what>: K check(s) ran, expected N`: the test couldn't do its job (a command it relies on
+failed, a list it loops over was empty), so it can't vouch for anything. That is never a
+pass. Look at the lines before it, or run
+`sudo phases/10-selftest.sh -c config.toml apply --report-only` and read the whole output.
+`couldn't check` / `the scan didn't run` / `doesn't answer a command`: the container or the
+VM didn't answer; `incus list` first.
+
 10-selftest prints one line per check; a `FAIL` names the area (the test file in
 `tests/passive` or `tests/active`) and what was wrong. The usual causes:
 

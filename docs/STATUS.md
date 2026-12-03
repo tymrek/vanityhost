@@ -608,7 +608,25 @@ VM on crash, which stays on 23.10 for now.
       failure is a FAIL; banners read with a socket: `timeout … head` lost them) and re-run
       on that install with the new `outside-a` step: ftp 220 Microsoft FTP Service, http
       Microsoft-IIS/10.0, mssql, rdp, telnet: all as drawn, nothing gives it away.
-    - **The digest: written, offline test passing, lab test pending (2026-12-03).**
+    - **gen-b passed (2026-12-03)** on a fresh VM: install.sh, 10-selftest, red team, idempotent
+      second run, outside view (honeypot dev-box: http/8000 Apache 2.4.29, mysql, redis,
+      ssh/2222 OpenSSH 7.4p1; www without Server). **compare passed**: headers and honeypots
+      differ. Next: Linux-only honey profiles (queue item 6), gen-a regenerated and re-run.
+    - **Tests never pass by not looking (2026-12-03):** tests/lib.sh (done_, mark/expect, EXIT
+      trap), lab/testlib.sh (case_begin/end, expect, remote_absent, nonempty, finish), exact
+      totals in the Python tests; 10-selftest's runner FAILs silent tests. Silent passes found
+      and fixed: 70-fingerprint (a failed scan read as "clean"), 60-services (empty port list),
+      50-defcon (unreadable ExecStart read as "sends alerts"), 10-firewall/20-access (missing
+      files read as "no flush"/"no key"), redteam T1/F1/F2, idempotency-check (failed find or
+      journal read as "nothing changed"), test-10/test-install (ssh/sudo failure read as "not
+      recorded"), test-02, test-07, test-08, test-digest (refusals without a positive control),
+      test-wg-lab, test-new-config (honeypot checks silently skipped, empty www output),
+      test-render-variants, test-new-config.py (nothing rendered read as neutral, empty
+      compare). On gen-b's install the new self-tests: 97 passed, 0 failed.
+      Open: a second red-team round on the same install within `suppress_hours` FAILs
+      honeypot-egress and internal-blocked (defcon counts the repeat instead of re-alerting,
+      as designed); a fresh install passes. The round should use fresh keys, or say so.
+, lab test pending (2026-12-03).**
       `components/digest/vh-digest` (stdlib Python, runs on the operator's workstation like
       production's logmon-digest): `[llm].provider = none | ollama | openai-compatible |
       anthropic`, default none (template prose from the numbers; no request). The models get

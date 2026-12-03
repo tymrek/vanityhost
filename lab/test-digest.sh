@@ -32,10 +32,8 @@ print(c["roles"]["logmon"]["backnet_ip"], c["defcon"].get("pull_user", "spool"),
 B=$HERE/vbox/build
 D=$B/digest
 KEY=$B/pull_ed25519
-FAILED=()
-hr() { printf '\n======== %s\n' "$*"; }
-ok() { printf 'PASS  %s\n' "$*"; }
-bad() { printf 'FAIL  %s\n' "$*"; FAILED+=("$*"); }
+# shellcheck source=lab/testlib.sh
+. "$HERE/testlib.sh"
 run() { "${LAB[@]}" run "$@"; }
 indent() { sed 's/^/    /'; }
 pssh() { ssh -i "$KEY" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=10 \
@@ -93,15 +91,28 @@ else
 fi
 
 hr "3. the pull user can do nothing else"
-o=$(pssh "$PU@$LOGMON" id 2>&1) || true
-grep -q 'uid=' <<<"$o" && bad "a command ran: $o" || ok "a command is refused (rrsync only): $(head -c 80 <<<"$o")"
+# every "refused" below is also what a dead tunnel looks like: first prove the same key, on
+# the same path, still pulls (the positive control); no control, no negative checks
+if ! rsync -e "ssh -i $KEY -o IdentitiesOnly=yes -o BatchMode=yes -o UserKnownHostsFile=$D/known_hosts" --list-only "$PU@$LOGMON:./" >/dev/null 2>&1; then
+  bad "control: the pull key can't list the spool now, so the refusals below would prove nothing"
+  finish "test-digest: all passed"
+fi
+ok "control: the pull key lists the spool over the tunnel"
+o=$(pssh "$PU@$LOGMON" id 2>&1) && orc=0 || orc=$?
+if grep -q 'uid=' <<<"$o"; then bad "a command ran: $o"
+elif [[ $orc -eq 0 ]]; then bad "'id' exited 0 without output: refused or not?"
+else ok "a command is refused (rrsync only, exit $orc): $(head -c 80 <<<"$o")"; fi
 echo x > "$D/up.txt"
 rsync -e "ssh -i $KEY -o IdentitiesOnly=yes -o BatchMode=yes -o UserKnownHostsFile=$D/known_hosts" "$D/up.txt" "$PU@$LOGMON:./" >/dev/null 2>&1 &&
   bad "an upload succeeded" || ok "an upload is refused (rrsync -ro)"
-pssh "root@$LOGMON" true >/dev/null 2>&1 && bad "root logged in" || ok "root with the same key: refused"
+o=$(pssh "root@$LOGMON" true 2>&1) && bad "root logged in" ||
+  { grep -q 'Permission denied' <<<"$o" && ok "root with the same key: refused (Permission denied)" || bad "root: failed oddly: $o"; }
 pssh -W 127.0.0.1:514 "$PU@$LOGMON" </dev/null >/dev/null 2>&1 && bad "a TCP forward (-W) worked" || ok "a TCP forward (-W) is refused"
-run incus exec www -- timeout 4 bash -c "</dev/tcp/$LOGMON/22" >/dev/null 2>&1 &&
-  bad "www reached logmon:22 over the backnet" || ok "the backnet can't reach logmon:22 (bridge isolation)"
+if ! run incus exec www -- true >/dev/null 2>&1; then bad "www doesn't answer a command: can't test the backnet"
+elif run incus exec www -- timeout 4 bash -c "</dev/tcp/$LOGMON/514" >/dev/null 2>&1; then   # control: :514 is allowed
+  run incus exec www -- timeout 4 bash -c "</dev/tcp/$LOGMON/22" >/dev/null 2>&1 &&
+    bad "www reached logmon:22 over the backnet" || ok "the backnet can't reach logmon:22 (bridge isolation; :514 open)"
+else bad "control: www can't reach logmon:514 either, so :22 blocked proves nothing"; fi
 
 hr "4. idempotent"
 out=$(run phases/08-defcon.sh -c "$CFG" apply 2>&1) && rc=0 || rc=$?
@@ -109,5 +120,4 @@ n=$(grep -c '  changed  ' <<<"$out" || true)
 [[ $rc -eq 0 && $n -eq 0 ]] && ok "second run: nothing changed" || { grep '  changed  ' <<<"$out" | indent; bad "second run: rc $rc, $n change(s)"; }
 
 echo
-if [[ ${#FAILED[@]} -gt 0 ]]; then printf 'FAILED: %s\n' "${FAILED[@]}"; exit 1; fi
-echo "test-digest: all passed"
+finish "test-digest: all passed"

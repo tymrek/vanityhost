@@ -14,6 +14,8 @@ lvl=$(ct logmon cat "$VH_DEFCON_STATE_DIR/level" 2>/dev/null)
 ct logmon systemctl start defcon-heartbeat.service >/dev/null 2>&1 || true
 age=$(( $(date +%s) - $(ct logmon stat -c %Y "$VH_DEFCON_OUT_DIR/heartbeat" 2>/dev/null || echo 0) ))
 [[ $age -lt 300 ]] && ok "defcon heartbeat fresh (${age}s)" || bad "defcon heartbeat ${age}s old"
-[[ $(ct logmon systemctl show -p ExecStart --value defcon) == *--dry-run* ]] &&
-  skip "defcon runs with --dry-run (alerts are not sent: the lab)" || ok "defcon sends alerts (no --dry-run)"
+es=$(ct logmon systemctl show -p ExecStart --value defcon 2>/dev/null)
+if [[ $es != *defcon* ]]; then bad "can't read defcon's ExecStart"
+elif [[ $es == *--dry-run* ]]; then skip "defcon runs with --dry-run (alerts are not sent: the lab)"
+else ok "defcon sends alerts (no --dry-run)"; fi
 done_

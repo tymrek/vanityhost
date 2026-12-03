@@ -4,9 +4,13 @@
 # shellcheck source=tests/lib.sh
 . "$(dirname "$0")/../lib.sh"
 T=$(nft list ruleset 2>/dev/null)
+[[ -n $T ]] || bad "nft list ruleset printed nothing (nft failed?)"
+mark
 for t in "inet edge" "ip edge_nat" "bridge isolate"; do
   grep -q "^table $t {" <<<"$T" && ok "table $t loaded" || bad "table $t missing"
 done
+expect 3 "tables"
+
 E=$(nft list table inet edge 2>/dev/null)
 grep -q 'hook input priority filter; policy drop;' <<<"$E" && ok "input policy drop" || bad "input policy is not drop"
 grep -q 'hook forward priority filter; policy drop;' <<<"$E" && ok "forward policy drop" || bad "forward policy is not drop"
@@ -24,6 +28,8 @@ else skip "honey not enabled"; fi
 if on ns; then
   grep -q 'ip saddr @dns_secondaries' <<<"$E" && ok "port 53 only from the DNS secondaries (no reflection)" || bad "DNS not restricted to the secondaries"
 else skip "ns not enabled"; fi
-grep -qE '^[^#]*flush ruleset' /etc/nftables.conf && bad "/etc/nftables.conf flushes the whole ruleset" || ok "no flush ruleset (Incus keeps its tables)"
+if [[ ! -r /etc/nftables.conf ]]; then bad "/etc/nftables.conf missing"
+elif grep -qE '^[^#]*flush ruleset' /etc/nftables.conf; then bad "/etc/nftables.conf flushes the whole ruleset"
+else ok "no flush ruleset (Incus keeps its tables)"; fi
 check "nftables.service enabled" systemctl is-enabled --quiet nftables.service
 done_

@@ -30,13 +30,25 @@ SEEN = []          # (path, headers, body) per request
 MODE = {"fail": False}
 
 
+N_CHECKS = [0]   # every check counts; the run must reach 8 exactly
+
+
 def ok(m):
     print(f"PASS  {m}")
+    N_CHECKS[0] += 1
 
 
 def bad(m):
     print(f"FAIL  {m}")
     FAILED.append(m)
+    N_CHECKS[0] += 1
+
+
+def count_ok(expected):
+    """A run with fewer (or more) checks than this test makes is a FAIL: a check that didn't
+    run never passes."""
+    if N_CHECKS[0] != expected:
+        bad(f"{N_CHECKS[0]} checks ran, expected {expected}")
 
 
 class H(http.server.BaseHTTPRequestHandler):
@@ -163,10 +175,11 @@ def main():
             r = run(d, conf)
             (ok if r.returncode == 2 else bad)(f"config error: {what} -> exit 2 ({r.stderr.strip()[:80]})")
     srv.shutdown()
+    count_ok(8)
     if FAILED:
         print(f"FAILED: {len(FAILED)}")
         return 1
-    print("all checks passed")
+    print(f"all checks passed ({N_CHECKS[0]})")
     return 0
 
 

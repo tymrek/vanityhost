@@ -27,11 +27,9 @@ print(c["uplink"]["host_ip"], c["host"]["admin_user"], c["firewall"].get("confir
 SSH=(ssh -o BatchMode=yes -o ConnectTimeout=10 -o UserKnownHostsFile="$HERE/vbox/build/known_hosts" "$ADMIN@$IP")
 PREFIX=${IP%.*}
 SECS=("$PREFIX.219" "$PREFIX.220" "$PREFIX.221" "$PREFIX.222")
-FAILED=()
 
-hr() { printf '\n======== %s\n' "$*"; }
-ok() { printf 'PASS  %s\n' "$*"; }
-bad() { printf 'FAIL  %s\n' "$*"; FAILED+=("$CASE: $*"); }
+# shellcheck source=lab/testlib.sh
+. "$HERE/testlib.sh"
 run() { "${LAB[@]}" run "$@"; }
 indent() { sed 's/^/    /'; }
 fresh() {
@@ -128,15 +126,18 @@ case4() {
   printf '%s\n' "$out" | indent
   [[ $rc -ne 0 ]] && grep -q "refusing" <<<"$out" && ok "refused (rc=$rc)" || bad "not refused"
   out=$(addrs); echo "    live: $out"
-  ! grep -q secondary <<<"$out" && ok "nothing changed on enp0s3" || bad "addresses changed"
+  if ! grep -q "$IP/29" <<<"$out"; then bad "couldn't read the addresses on enp0s3 ('$out')"
+  elif grep -q secondary <<<"$out"; then bad "addresses changed"
+  else ok "nothing changed on enp0s3"; fi
   out=$(run bash -c 'systemctl is-active vanityhost-uplink-rollback.timer; ls /var/lib/vanityhost/uplink 2>/dev/null | tr "\n" " "' 2>&1) || true
   grep -q "^inactive" <<<"$out" && ok "no timer armed" || bad "a timer was armed"
 }
 
 CASES=("$@"); [[ ${#CASES[@]} -gt 0 ]] || CASES=(1 2 3 4)
 for CASE in "${CASES[@]}"; do
+  case_begin
   case $CASE in 1) case1 ;; 2) case2 ;; 3) case3 ;; 4) case4 ;; *) sed -n '2,/^$/s/^# \{0,1\}//p' "$0" >&2; exit 2 ;; esac
+  case_end
 done
 hr "summary"
-if [[ ${#FAILED[@]} -eq 0 ]]; then echo "all cases passed: ${CASES[*]}"; exit 0; fi
-printf 'FAILED: %s\n' "${FAILED[@]}"; exit 1
+finish "all cases passed: ${CASES[*]}"

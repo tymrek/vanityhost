@@ -50,6 +50,10 @@ Real names, addresses and paths for the production cluster: git-ignored `private
 - Installer: shell scripts first (idempotent, `set -euo pipefail`, shellcheck-clean), a
   Rust CLI may come later.
 - v0.1 goal: a lab VM comes out matching the example.com snapshot from one config file.
+- **Tests never pass by not looking** (2026-12-03): a test that ran zero checks, or fewer
+  than it expects, is a FAIL; every loop over checks has an expected-count assertion; a
+  swallowed error is a FAIL; a check that passes on absence proves the looking happened
+  (sentinel, positive control, `remote_absent`). See docs/developer.md#tests-never-pass-by-not-looking.
 
 ## Plan (in order)
 

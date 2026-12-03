@@ -39,13 +39,25 @@ GIVE = re.compile(r"honey|canary|logmon|vanityhost", re.I)
 KEY = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
 
 
+N_CHECKS = [0]   # every check counts; the run must reach 8 exactly
+
+
 def ok(m):
     print(f"PASS  {m}")
+    N_CHECKS[0] += 1
 
 
 def bad(m):
     print(f"FAIL  {m}")
     FAILED.append(m)
+    N_CHECKS[0] += 1
+
+
+def count_ok(expected):
+    """A run with fewer (or more) checks than this test makes is a FAIL: a check that didn't
+    run never passes."""
+    if N_CHECKS[0] != expected:
+        bad(f"{N_CHECKS[0]} checks ran, expected {expected}")
 
 
 def run(*a):
@@ -107,11 +119,16 @@ def render_clean(cfg, d, tag):
     if r.returncode:
         bad(f"{tag}: render failed: {r.stderr.strip()}")
         return
-    problems = []
+    problems, seen = [], collections.Counter()
+    with open(cfg, "rb") as f:
+        roles = [r for r in C.enabled_roles(tomllib.load(f)) if r not in ("host", "logmon")]
     for line in open(os.path.join(out, "MANIFEST.tsv")):
         target, path, _mode, _src = line.rstrip("\n").split("\t")
         if target in ("host", "logmon"):
             continue
+        seen[target] += 1
+        if path.endswith("/opencanary.conf"):
+            seen[target + ":opencanary"] += 1
         text = open(os.path.join(out, target, path.lstrip("/"))).read()
         for i, l in enumerate(text.split("\n")):
             if re.match(r"^\s*(#(?!!)|;|//)", l):
@@ -121,6 +138,10 @@ def render_clean(cfg, d, tag):
             problems.append(f"{target}:{path} says {GIVE.search(rest).group(0)}")
         if path.endswith("/opencanary.conf"):
             problems += opencanary_problems(cfg, target, json.loads(text))
+    # every container's files were looked at, and each decoy's opencanary.conf among them:
+    # a render with nothing to scan is a FAIL, not "nothing found"
+    problems += [f"{r}: no rendered files to check" for r in roles if not seen[r]]
+    problems += [f"{r}: no opencanary.conf to check" for r in ("honey", "canary") if r in roles and not seen[r + ":opencanary"]]
     if problems:
         bad(f"{tag}: container files not neutral: {'; '.join(problems[:4])}")
     return not problems
@@ -129,6 +150,9 @@ def render_clean(cfg, d, tag):
 def compare(pa, pb):
     """--compare A B: every drawn item differs (the lab test's offline part)"""
     da, db = (drawn(tomllib.load(open(p, "rb"))) for p in (pa, pb))
+    if not da or set(da) != set(db):
+        print(f"FAIL  the two configs don't have the same drawn items ({len(da)} vs {len(db)})")
+        return 1
     same = [i for i in da if da[i] == db.get(i)]
     for i in da:
         print(f"{'SAME' if i in same else 'diff'}  {i}")
@@ -149,8 +173,12 @@ def main():
         else:
             yield str(x)
     prof = tomllib.load(open(os.path.join(ROOT, "lib", "profiles.toml"), "rb"))
-    m = [v for v in values(prof) if GIVE.search(v)]
-    ok("lib/profiles.toml: no value has a giveaway word") if not m else bad(f"lib/profiles.toml values say {m[:3]}")
+    vals = list(values(prof))
+    m = [v for v in vals if GIVE.search(v)]
+    if len(vals) < 100:
+        bad(f"lib/profiles.toml: only {len(vals)} values to scan (the pools are larger: read failed?)")
+    else:
+        ok(f"lib/profiles.toml: no value has a giveaway word ({len(vals)} values)") if not m else bad(f"lib/profiles.toml values say {m[:3]}")
     routed = [ipaddress.ip_network(n) for n in ("10.0.0.0/9", "192.168.0.0/16")]
     same_any = {}
     with tempfile.TemporaryDirectory() as d:
@@ -210,10 +238,11 @@ def main():
         ):
             fails = [r[1] for r in C.check(c) if r[0] == "FAIL"]
             (ok if want in fails else bad)(f"config.py check FAILs {what} ({want})" + ("" if want in fails else f": got {fails}"))
+    count_ok(8)
     if FAILED:
         print(f"FAILED: {len(FAILED)}")
         return 1
-    print("all checks passed")
+    print(f"all checks passed ({N_CHECKS[0]})")
     return 0
 
 

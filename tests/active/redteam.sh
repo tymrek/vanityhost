@@ -28,7 +28,10 @@ klog() { journalctl -k --since "@$T0" --no-pager -o cat 2>/dev/null | grep -q --
 
 # T1: the honeypot connects out
 if on honey; then
-  ct honey timeout 4 bash -c '</dev/tcp/1.1.1.1/443' 2>/dev/null && bad "T1: honey reached the internet" || ok "T1: honey can't reach the internet"
+  # a "can't reach" check only counts if the container runs commands at all
+  if ! runs honey; then bad "T1: honey doesn't answer a command"
+  elif ct honey timeout 4 bash -c '</dev/tcp/1.1.1.1/443' 2>/dev/null; then bad "T1: honey reached the internet"
+  else ok "T1: honey can't reach the internet"; fi
   klog "HONEY-OUT: .*DST=1.1.1.1" && ok "T1: logged HONEY-OUT" || bad "T1: no HONEY-OUT line"
   alert honeypot-egress 2
 else skip "T1: honey not enabled"; fi
@@ -45,12 +48,16 @@ if on honey; then
   ct honey bash -c "printf '<38>Dec  1 12:00:00 www sshd[1]: $F1TAG\n' > /dev/tcp/$VH_ROLES_LOGMON_BACKNET_IP/$VH_LOGGING_PORT" 2>/dev/null || true
   sleep 3
   ct logmon grep -q "$F1TAG" "$R/honey/untrusted.log" 2>/dev/null && ok "F1: the forged line is quarantined in honey/untrusted.log" || bad "F1: not quarantined"
-  ct logmon sh -c "grep -rl '$F1TAG' $R/www 2>/dev/null" | grep -q . && bad "F1: it reached www's logs" || ok "F1: it never reached www's logs"
+  if ! ct logmon test -d "$R/www"; then bad "F1: logmon has no $R/www to look in"
+  elif ct logmon sh -c "grep -rl '$F1TAG' $R/www 2>/dev/null" | grep -q .; then bad "F1: it reached www's logs"
+  else ok "F1: it never reached www's logs"; fi
 else skip "F1: honey not enabled"; fi
 
 # F2: lateral movement on the backnet (www -> znc)
 if on www && on znc; then
-  ct www timeout 3 bash -c "</dev/tcp/$VH_ROLES_ZNC_BACKNET_IP/$VH_ROLES_ZNC_PORT" 2>/dev/null && bad "F2: www reached znc" || ok "F2: www can't reach znc"
+  if ! runs www; then bad "F2: www doesn't answer a command"
+  elif ct www timeout 3 bash -c "</dev/tcp/$VH_ROLES_ZNC_BACKNET_IP/$VH_ROLES_ZNC_PORT" 2>/dev/null; then bad "F2: www reached znc"
+  else ok "F2: www can't reach znc"; fi
   sleep 2
   klog "FWD-DROP: .*SRC=$VH_ROLES_WWW_BACKNET_IP DST=$VH_ROLES_ZNC_BACKNET_IP" && ok "F2: logged FWD-DROP" || bad "F2: no FWD-DROP line"
   alert internal-blocked 2

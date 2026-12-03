@@ -38,11 +38,9 @@ print(c["uplink"]["host_ip"], c["host"]["admin_user"], c["viewers"]["user"], c["
       ipaddress.ip_interface(c["wireguard"]["address"]).ip, r["www"]["public_ip"], r["honey"]["public_ip"])')
 DOMAIN=$(python3 -I -c 'import tomllib; print(tomllib.load(open("lab/lab.toml","rb"))["site"]["domain"])')
 V=(ssh -T -o BatchMode=yes -o ConnectTimeout=10 -i "$B/viewer_ed25519" -o IdentitiesOnly=yes -o UserKnownHostsFile="$B/known_hosts" "$VU@$VM_WG")
-FAILED=()
 
-hr() { printf '\n======== %s\n' "$*"; }
-ok() { printf 'PASS  %s\n' "$*"; }
-bad() { printf 'FAIL  %s\n' "$*"; FAILED+=("$CASE: $*"); }
+# shellcheck source=lab/testlib.sh
+. "$HERE/testlib.sh"
 run() { "${LAB[@]}" run "$@"; }
 indent() { sed 's/^/    /'; }
 fresh() {
@@ -93,10 +91,12 @@ case1() {
   timeout 60 "${V[@]}" dnscheck >/dev/null 2>&1 && ok "as $VU over the tunnel: dnscheck runs" || bad "dnscheck as $VU failed"
   local t0 c
   t0=$(run date +%s)
+  mark
   for c in "id" "bash -c id" "weblog -n 5; id" "weblog -x" "cat /etc/shadow" ""; do
     out=$(timeout 20 "${V[@]}" "$c" 2>&1) && bad "as $VU: '$c' was allowed" ||
       { grep -q "vh-view: not allowed" <<<"$out" && ok "as $VU: '${c:-<no command>}' refused" || bad "as $VU: '$c' failed oddly: $out"; }
   done
+  expect 6 "refused commands"
   sleep 2
   out=$(run bash -c "journalctl --since @$t0 -t vh-view --no-pager -o cat | grep -c 'refused for $VU'" 2>&1) || true
   [[ $out -ge 6 ]] && ok "refusals logged (auth.warning, tag vh-view: $out)" || bad "refusals not logged ($out)"
@@ -158,8 +158,9 @@ case3() {
 
 CASES=("$@"); [[ ${#CASES[@]} -gt 0 ]] || CASES=(1 2 3)
 for CASE in "${CASES[@]}"; do
+  case_begin
   case $CASE in 1) case1 ;; 2) case2 ;; 3) case3 ;; *) sed -n '2,/^$/s/^# \{0,1\}//p' "$0" >&2; exit 2 ;; esac
+  case_end
 done
 hr "summary"
-if [[ ${#FAILED[@]} -eq 0 ]]; then echo "all cases passed: ${CASES[*]}"; exit 0; fi
-printf 'FAILED: %s\n' "${FAILED[@]}"; exit 1
+finish "all cases passed: ${CASES[*]}"

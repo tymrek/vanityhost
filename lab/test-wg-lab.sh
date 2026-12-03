@@ -31,9 +31,10 @@ c = tomllib.load(open("lab/lab.toml", "rb"))
 o = tomllib.load(open("lab/lab.override.toml", "rb"))
 me = [p["address"] for p in o["wireguard"]["peers"] if p["name"] == "crash-lab"][0]
 print(c["host"]["admin_user"], ipaddress.ip_interface(c["wireguard"]["address"]).ip, ipaddress.ip_interface(me).ip)')
-FAILED=0
-ok() { printf 'PASS  %s\n' "$*"; }
-bad() { printf 'FAIL  %s\n' "$*"; FAILED=1; }
+# shellcheck disable=SC2317  # used by testlib.sh (remote_absent)
+run() { "$HERE/vbox-lab.sh" run "$@"; }
+# shellcheck source=lab/testlib.sh
+. "$HERE/testlib.sh"
 
 dev=$(ip -4 route get "$VM_WG" | awk '{for(i=1;i<NF;i++) if($i=="dev"){print $(i+1); exit}}')
 [[ $dev == wg-lab ]] && ok "crash routes $VM_WG via wg-lab" || bad "crash routes $VM_WG via ${dev:-nothing}"
@@ -78,7 +79,10 @@ fi
 grep -q "peers=1 endpoint=198.51.100.217:" <<<"$out" && ok "VM wg0: one peer, endpoint = crash on the lab host-only network" ||
   bad "VM wg0: unexpected peers/endpoint"
 
-if ping -c2 -W2 "$VM_WG" >/dev/null 2>&1; then
+# a dropped ping only means something if tcp/22 on the same address answers right now
+if ! timeout 3 bash -c "</dev/tcp/$VM_WG/22" 2>/dev/null; then
+  bad "control: tcp/22 on $VM_WG doesn't answer now, so an unanswered ping proves nothing"
+elif ping -c2 -W2 "$VM_WG" >/dev/null 2>&1; then
   bad "ping $VM_WG answered: the host input chain should admit only tcp/22 on wg0"
 else
   ok "ping $VM_WG dropped by the host's input chain (only tcp/22 on wg0, as in production)"
@@ -90,5 +94,4 @@ else
   echo "INFO  crash wg-lab handshake time needs root (sudo $ROOT/lab/wg-lab.sh status); counters: $(ip -s link show dev wg-lab | awk '/RX:/{getline; rx=$1} /TX:/{getline; tx=$1} END{print "rx " rx " B, tx " tx " B"}')"
 fi
 
-[[ $FAILED -eq 0 ]] && { echo "all checks passed"; exit 0; }
-exit 1
+finish "all checks passed"

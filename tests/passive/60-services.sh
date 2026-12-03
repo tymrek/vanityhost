@@ -24,10 +24,12 @@ if on ns; then
   got=$(dig +short +time=3 +tries=1 @"$VH_ROLES_NS_BACKNET_IP" "$VH_SITE_DOMAIN" SOA 2>/dev/null | awk '{print $3}')
   [[ -n $got && $got == "$want" ]] && ok "ns: serves $VH_SITE_DOMAIN, serial $got (the installed zone's)" || bad "ns: serves serial '$got', the installed zone has '$want'"
 else skip "ns not enabled"; fi
-oc_ports() { # CONTAINER PORT...: OpenCanary listening on each
-  local c=$1 p miss=""; shift
-  for p in "$@"; do ct "$c" ss -Hltn "sport = :$p" | grep -q . || miss+=" $p"; done
-  [[ -z $miss ]] && ok "$c: listening on $*" || bad "$c: not listening on$miss"
+oc_ports() { # CONTAINER PORT...: OpenCanary listening on each (no port at all is a FAIL)
+  local c=$1 p miss="" n=0; shift
+  [[ $# -gt 0 ]] || { bad "$c: no ports configured to check"; return; }
+  runs "$c" || { bad "$c: doesn't answer a command"; return; }
+  for p in "$@"; do ct "$c" ss -Hltn "sport = :$p" | grep -q . || miss+=" $p"; n=$((n + 1)); done
+  [[ $n -eq $# && -z $miss ]] && ok "$c: listening on $*" || bad "$c: not listening on$miss"
 }
 # shellcheck disable=SC2086  # one port per word
 oc_ports canary $VH_CANARY_PORTS

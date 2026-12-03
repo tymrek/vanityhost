@@ -31,10 +31,8 @@ ROOT=$(dirname -- "$HERE")
 B=$HERE/vbox/build
 STATE=$B/new-config.state
 cd "$ROOT"
-FAILED=()
-hr() { printf '\n======== %s\n' "$*"; }
-ok() { printf 'PASS  %s\n' "$*"; }
-bad() { printf 'FAIL  %s\n' "$*"; FAILED+=("$*"); }
+# shellcheck source=lab/testlib.sh
+. "$HERE/testlib.sh"
 indent() { sed 's/^/    /'; }
 done_step() { echo "$1" >> "$STATE"; }
 is_done() { grep -qx "$1" "$STATE" 2>/dev/null; }
@@ -107,6 +105,7 @@ for n, s in sorted(c["honey"]["services"].items()):
 sys.exit(0 if n_on else 1)' "$cfg" > "$B/honey-svcs-$1.tsv"; then
     bad "$1: couldn't read the drawn honeypot services from $cfg"
   fi
+  mark
   while IFS=$'\t' read -r svc port want; do
     local got
     case $svc in
@@ -127,6 +126,7 @@ sys.stdout.write(d.decode("latin-1"))' "$HIP" "$port" | tr -d '\0\r' | tr -c '[:
     elif [[ -n $want && $got != *"$want"* ]]; then bad "$1: honeypot $svc/$port shows '$got', drawn '$want'"
     else ok "$1: honeypot $svc/$port: ${got:-(silent)}"; fi
   done < "$B/honey-svcs-$1.tsv"
+  expect "$(grep -c . "$B/honey-svcs-$1.tsv" || true)" "$1: honeypot services checked from outside"
   # www: headers, Server token, a 404, the certificate
   local hdr body cert
   hdr=$(curl -sk -m 10 -I --resolve "$host:443:$WIP" "https://$host/" | tr -d '\r')
@@ -153,8 +153,10 @@ PY
   body=$(curl -sk -m 10 --resolve "$host:443:$WIP" "https://$host/no-such-page-$RANDOM" -w '\nHTTP %{http_code}')
   cert=$(timeout 10 openssl s_client -connect "$WIP:443" -servername "$host" </dev/null 2>/dev/null | openssl x509 -noout -subject -issuer 2>/dev/null || true)
   printf 'www 404: %s\nwww cert: %s\n' "$(tail -n 1 <<<"$body")" "$(tr '\n' ' ' <<<"$cert")" >> "$o"
-  ! grep -qiE "$GIVE" <<<"$hdr$body$cert" && ok "$1: www headers, a 404 page and the certificate say nothing" ||
-    bad "$1: www gives itself away"
+  if nonempty "$1: www headers" "$hdr" && nonempty "$1: www 404 page" "$body" && nonempty "$1: www certificate" "$cert"; then
+    ! grep -qiE "$GIVE" <<<"$hdr$body$cert" && ok "$1: www headers, a 404 page and the certificate say nothing" ||
+      bad "$1: www gives itself away"
+  fi
   # ns: crash is the lab's secondary, so it may transfer the zone
   local axfr
   axfr=$(dig +time=5 +tries=1 @"$NSIP" "$DOMAIN" AXFR 2>/dev/null | grep -v '^;' || true)
@@ -188,6 +190,11 @@ compare() {
   hr "compare: the two installs don't look alike from outside"
   local a=$B/outside-a.txt b=$B/outside-b.txt
   [[ -s $a && -s $b ]] || { bad "outside-a.txt / outside-b.txt missing (run a and b)"; return; }
+  local x
+  for x in "$a" "$b"; do   # identical-or-not only means something if both have what's compared
+    [[ $(sed -n '/^www headers:/,/^www 404:/p' "$x" | wc -l) -gt 2 && $(grep -c '^honey' "$x") -gt 0 ]] ||
+      { bad "$(basename "$x") lacks the www headers or the honeypot lines"; return; }
+  done
   diff -q <(sed -n '/^www headers:/,/^www 404:/p' "$a") <(sed -n '/^www headers:/,/^www 404:/p' "$b") >/dev/null &&
     bad "www's headers are identical" || ok "www's response headers differ"
   diff -q <(grep '^honey' "$a" | sort) <(grep '^honey' "$b" | sort) >/dev/null &&
@@ -208,5 +215,4 @@ case $STEP in
   *) sed -n '2,/^# Exit/s/^# \{0,1\}//p' "$0" >&2; exit 2 ;;
 esac
 hr "summary"
-if [[ ${#FAILED[@]} -eq 0 ]]; then echo "passed: $(tr '\n' ' ' < "$STATE" 2>/dev/null)"; exit 0; fi
-printf 'FAILED: %s\n' "${FAILED[@]}"; exit 1
+finish "passed: $(tr '\n' ' ' < "$STATE" 2>/dev/null)"

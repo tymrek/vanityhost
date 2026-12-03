@@ -24,11 +24,9 @@ read -r IP ADMIN TIMEOUT < <(python3 -I -c '
 import tomllib; c = tomllib.load(open("lab/lab.toml", "rb"))
 print(c["uplink"]["host_ip"], c["host"]["admin_user"], c["firewall"].get("confirm_timeout_s", 120))')
 SSH=(ssh -o BatchMode=yes -o ConnectTimeout=10 -o UserKnownHostsFile="$HERE/vbox/build/known_hosts" "$ADMIN@$IP")
-FAILED=()
 
-hr() { printf '\n======== %s\n' "$*"; }
-ok() { printf 'PASS  %s\n' "$*"; }
-bad() { printf 'FAIL  %s\n' "$*"; FAILED+=("$CASE: $*"); }
+# shellcheck source=lab/testlib.sh
+. "$HERE/testlib.sh"
 tcp() { timeout "${3:-3}" bash -c "</dev/tcp/$1/$2" 2>/dev/null; }
 run() { "${LAB[@]}" run "$@"; }
 fresh() {
@@ -129,8 +127,9 @@ case3() {
 
 CASES=("$@"); [[ ${#CASES[@]} -gt 0 ]] || CASES=(1 2 3)
 for CASE in "${CASES[@]}"; do
+  case_begin
   case $CASE in 1) case1 ;; 2) case2 ;; 3) case3 ;; *) sed -n '2,/^$/s/^# \{0,1\}//p' "$0" >&2; exit 2 ;; esac
+  case_end
 done
 hr "summary"
-if [[ ${#FAILED[@]} -eq 0 ]]; then echo "all cases passed: ${CASES[*]}"; exit 0; fi
-printf 'FAILED: %s\n' "${FAILED[@]}"; exit 1
+finish "all cases passed: ${CASES[*]}"

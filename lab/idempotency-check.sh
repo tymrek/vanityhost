@@ -10,7 +10,8 @@
 #   then:   phases/PHASE.sh -c lab/lab.toml ARGS...   (VH_LAB_CFG=lab/gen-a.toml: another config in the VM)
 #   after:  every file under /etc, /var/lib/vanityhost and /usr/local newer than the
 #           marker; the same unit data; ssh's journal since the marker
-# Passes when the phase reports "0 changed", no file is newer than the marker, no unit
+# Every probe must answer (an empty answer from a probe that failed is a FAIL, not "nothing
+# changed"). Passes when the phase reports "0 changed", no file is newer than the marker, no unit
 # was restarted, ssh logged no reload, and (once Incus is installed) incus-user.socket and
 # incus-user.service are masked and inactive before and after the run.
 #
@@ -46,8 +47,9 @@ fi
 echo "$out"
 after=$(units)
 masks_after=$(masks)
-newer=$("${LAB[@]}" run bash -c 'find /etc /var/lib/vanityhost /usr/local -xdev -newer /run/vh-marker -print 2>/dev/null')
-reloads=$("${LAB[@]}" run bash -c 'journalctl -u ssh --since "@$(cat /run/vh-marker-ts)" -o cat --no-pager | grep -ciE "reload|restart|stopp|start" || true')
+# each probe ends with a sentinel: an empty answer from a probe that didn't run is not "nothing"
+newer=$("${LAB[@]}" run bash -c 'test -e /run/vh-marker && find /etc /var/lib/vanityhost /usr/local -xdev -newer /run/vh-marker -print 2>/dev/null; echo "VH-END=$?"')
+reloads=$("${LAB[@]}" run bash -c 'j=$(journalctl -u ssh --since "@$(cat /run/vh-marker-ts)" -o cat --no-pager) || exit 1; grep -ciE "reload|restart|stopp|start" <<<"$j" || true')
 
 ok=1
 echo; echo "--- idempotency evidence for $P"
@@ -55,12 +57,15 @@ if grep -E "  done: " <<<"$out" | grep -qvE "done: 0 changed"; then
   echo "phase summary:      CHANGES REPORTED"; grep -E "  done: " <<<"$out" | grep -vE "done: 0 changed" | sed 's/^/  /'; ok=0
 elif grep -qE "done: 0 changed" <<<"$out"; then echo "phase summary:      0 changed$([[ $P == install ]] && echo " (every phase)")"
 else echo "phase summary:      no summary line"; ok=0; fi
-if [[ -z $newer ]]; then echo "files newer than marker under /etc /var/lib/vanityhost /usr/local: none"
-else echo "files newer than marker:"; sed 's/^/  /' <<<"$newer"; ok=0; fi
-if [[ $before == "$after" ]]; then echo "units (InvocationID, main start): unchanged"; sed 's/^/  /' <<<"$after"
+if [[ $(tail -n 1 <<<"$newer") != VH-END=0 ]]; then echo "files newer than marker: COULDN'T LOOK (no marker, or find failed)"; ok=0
+elif [[ $(wc -l <<<"$newer") -eq 1 ]]; then echo "files newer than marker under /etc /var/lib/vanityhost /usr/local: none"
+else echo "files newer than marker:"; sed '$d; s/^/  /' <<<"$newer"; ok=0; fi
+if ! grep -qE '^ssh [0-9a-f]{32} [0-9]+$' <<<"$before" || ! grep -qE '^ssh [0-9a-f]{32} [0-9]+$' <<<"$after"; then
+  echo "units: COULDN'T READ ssh's InvocationID (before: '$(head -n 1 <<<"$before")')"; ok=0
+elif [[ $before == "$after" ]]; then echo "units (InvocationID, main start): unchanged"; sed 's/^/  /' <<<"$after"
 else echo "units CHANGED:"; diff <(echo "$before") <(echo "$after") || true; ok=0; fi
-echo "ssh journal since marker (reload/restart/start/stop lines): $reloads"
-[[ $reloads -eq 0 ]] || ok=0
+echo "ssh journal since marker (reload/restart/start/stop lines): ${reloads:-UNREADABLE}"
+[[ $reloads =~ ^[0-9]+$ && $reloads -eq 0 ]] || ok=0
 if [[ $masks_after == "no incus" ]]; then echo "incus-user units: Incus not installed"
 else
   echo "incus-user units (enabled, active), before -> after:"

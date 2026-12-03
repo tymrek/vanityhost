@@ -29,11 +29,9 @@ import tomllib; c = tomllib.load(open("lab/lab.toml", "rb")); r = c["roles"]
 ports = ",".join(str(s["port"]) for s in sorted(c["honey"]["services"].values(), key=lambda s: s["port"]) if s.get("enabled"))
 print(c["uplink"]["host_ip"], r["www"]["public_ip"], r["ns"]["public_ip"], r["honey"]["public_ip"],
       c["wireguard"]["endpoint_ip"], ports)')
-FAILED=()
 
-hr() { printf '\n======== %s\n' "$*"; }
-ok() { printf 'PASS  %s\n' "$*"; }
-bad() { printf 'FAIL  %s\n' "$*"; FAILED+=("$CASE: $*"); }
+# shellcheck source=lab/testlib.sh
+. "$HERE/testlib.sh"
 run() { "${LAB[@]}" run "$@"; }
 indent() { sed 's/^/    /'; }
 fresh() {
@@ -50,7 +48,8 @@ case1() {
   local out rc
   out=$(run phases/10-selftest.sh -c "$CFG" apply 2>&1) && rc=0 || rc=$?
   printf '%s\n' "$out" | grep -vE '  PASS  ' | indent
-  [[ $rc -eq 0 ]] && ! grep -q '  FAIL  ' <<<"$out" && ok "all passive checks passed ($(grep -c '  PASS  ' <<<"$out"))" || bad "a passive check failed (rc=$rc)"
+  local np; np=$(grep -c '  PASS  ' <<<"$out" || true)
+  [[ $rc -eq 0 && $np -gt 0 ]] && ! grep -q '  FAIL  ' <<<"$out" && ok "all passive checks passed ($np)" || bad "a passive check failed, or none ran (rc=$rc, $np passed)"
   run grep -q '^10-selftest' /var/lib/vanityhost/state && ok "phase recorded" || bad "phase not recorded"
 }
 
@@ -65,16 +64,17 @@ case2() {
     for p in $ports; do echo "$1 $p"; done |
       xargs -P 32 -n 2 sh -c 'if nc -z -w 2 "$0" "$1" 2>/dev/null; then echo "$1"; fi; exit 0' | sort -n | tr '\n' ' '
   }
-  expect() { # ADDR WANT
+  open_ports() { # ADDR WANT
     local got
     got=$(scan "$1")
     [[ $got == "$2" ]] && ok "$1: open = ${2:-nothing}" || bad "$1: open = '${got}', expected '${2}'"
   }
-  expect "$HOST_IP" "22 "
-  expect "$WWW" "80 443 "
+  open_ports "$HOST_IP" "22 "
+  open_ports "$WWW" "80 443 "
   local hp
   hp=$(tr ',' '\n' <<<"$HONEY_PORTS" | grep -xF -f <(tr ' ' '\n' <<<"$ports") | sort -n | tr '\n' ' ')
-  expect "$HONEY" "$hp"
+  [[ -n $hp ]] || bad "no honeypot ports to expect (HONEY_PORTS empty?)"
+  open_ports "$HONEY" "$hp"
   expect "$NS" "53 "
   if [[ $WG != "$HOST_IP" && $WG != "$WWW" && $WG != "$NS" && $WG != "$HONEY" ]]; then expect "$WG" ""; fi
 }
@@ -103,7 +103,7 @@ case5() {
   out=$(run phases/10-selftest.sh -c "$CFG" apply 2>&1) && rc=0 || rc=$?
   grep -E '  FAIL  ' <<<"$out" | indent
   [[ $rc -ne 0 ]] && grep -q 'FAIL  10-firewall: table bridge isolate missing' <<<"$out" && ok "apply failed and named the missing isolate table" || bad "the broken firewall wasn't caught (rc=$rc)"
-  run grep -q '^10-selftest' /var/lib/vanityhost/state && bad "phase recorded although a check failed" || ok "phase not recorded"
+  remote_absent "phase not recorded" "phase recorded although a check failed" grep -q '^10-selftest' /var/lib/vanityhost/state
 }
 
 case6() {
@@ -116,17 +116,20 @@ case6() {
   printf '%s\n' "$out" | grep -vE '  PASS  ' | indent
   [[ $rc -eq 0 ]] && grep -q 'report only: healthy; nothing recorded' <<<"$out" && ok "report-only: all passive checks pass" || bad "report-only failed (rc=$rc)"
   [[ $(run sha256sum /var/lib/vanityhost/state) == "$before" ]] && ok "state file unchanged (10-selftest not recorded)" || bad "state file changed"
-  run test -e /run/vanityhost-selftest.txt && bad "a results file was written" || ok "no results file"
-  out=$(run bash -c 'find /etc /var/lib/vanityhost /usr/local -xdev -newer /run/vh-report-marker -print 2>/dev/null')
-  [[ -z $out ]] && ok "no file under /etc, /var/lib/vanityhost or /usr/local changed" || bad "files changed: $out"
+  remote_absent "no results file" "a results file was written" test -e /run/vanityhost-selftest.txt
+  out=$(run bash -c 'test -e /run/vh-report-marker && find /etc /var/lib/vanityhost /usr/local -xdev -newer /run/vh-report-marker -print 2>/dev/null; echo VH-END=$?')
+  if [[ $(tail -n 1 <<<"$out") != VH-END=0 ]]; then bad "couldn't look for changed files (no marker, or find failed)"
+  elif [[ $(wc -l <<<"$out") -eq 1 ]]; then ok "no file under /etc, /var/lib/vanityhost or /usr/local changed"
+  else bad "files changed: $(sed '$d' <<<"$out" | tr '\n' ' ')"; fi
   out=$(run phases/10-selftest.sh -c "$CFG" redteam --report-only 2>&1) && rc=0 || rc=$?
   [[ $rc -eq 2 ]] && grep -q -- '--report-only goes with apply' <<<"$out" && ok "--report-only is refused with redteam" || bad "--report-only with redteam: rc=$rc"
 }
 
 CASES=("$@"); [[ ${#CASES[@]} -gt 0 ]] || CASES=(1 2 3 4 5 6)
 for CASE in "${CASES[@]}"; do
+  case_begin
   case $CASE in 1) case1 ;; 2) case2 ;; 3) case3 ;; 4) case4 ;; 5) case5 ;; 6) case6 ;; *) sed -n '2,/^$/s/^# \{0,1\}//p' "$0" >&2; exit 2 ;; esac
+  case_end
 done
 hr "summary"
-if [[ ${#FAILED[@]} -eq 0 ]]; then echo "all cases passed: ${CASES[*]}"; exit 0; fi
-printf 'FAILED: %s\n' "${FAILED[@]}"; exit 1
+finish "all cases passed: ${CASES[*]}"

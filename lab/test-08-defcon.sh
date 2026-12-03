@@ -33,11 +33,9 @@ import tomllib; c = tomllib.load(open("lab/lab.toml", "rb")); r = c["roles"]
 print(c["uplink"]["host_ip"], c["host"]["admin_user"], r["canary"]["backnet_ip"], r["www"]["backnet_ip"],
       r["ns"]["backnet_ip"], c["secrets"]["alerts_file"], c["defcon"]["out_dir"])')
 SSH=(ssh -o BatchMode=yes -o ConnectTimeout=10 -o UserKnownHostsFile="$HERE/vbox/build/known_hosts" "$ADMIN@$IP")
-FAILED=()
 
-hr() { printf '\n======== %s\n' "$*"; }
-ok() { printf 'PASS  %s\n' "$*"; }
-bad() { printf 'FAIL  %s\n' "$*"; FAILED+=("$CASE: $*"); }
+# shellcheck source=lab/testlib.sh
+. "$HERE/testlib.sh"
 run() { "${LAB[@]}" run "$@"; }
 indent() { sed 's/^/    /'; }
 fresh() {
@@ -107,7 +105,10 @@ case1() {
   alert "$t0" "ssh-login-untrusted" && ok "sshd Accepted from 203.0.113.9 -> DEFCON 1 ssh-login-untrusted" || bad "no ssh-login-untrusted"
   out=$(run incus exec logmon -- sh -c "journalctl -u defcon --since @$t0 -o cat --no-pager | grep -E '^\\[dry-run ntfy' " 2>&1) || true
   printf '%s\n' "$out" | cut -c1-150 | indent
-  ! grep -qE "internal-blocked.*(224\\.|255\\.255\\.255\\.255)" <<<"$out" && ok "no multicast/broadcast internal-blocked" || bad "multicast/broadcast reached defcon as internal-blocked"
+  # the case raised several alerts above, so an empty journal read means the read failed
+  if nonempty "defcon's dry-run alerts since the case began" "$out"; then
+    ! grep -qE "internal-blocked.*(224\\.|255\\.255\\.255\\.255)" <<<"$out" && ok "no multicast/broadcast internal-blocked" || bad "multicast/broadcast reached defcon as internal-blocked"
+  fi
 }
 
 case2() {
@@ -136,8 +137,9 @@ case3() {
 
 CASES=("$@"); [[ ${#CASES[@]} -gt 0 ]] || CASES=(1 2 3)
 for CASE in "${CASES[@]}"; do
+  case_begin
   case $CASE in 1) case1 ;; 2) case2 ;; 3) case3 ;; *) sed -n '2,/^$/s/^# \{0,1\}//p' "$0" >&2; exit 2 ;; esac
+  case_end
 done
 hr "summary"
-if [[ ${#FAILED[@]} -eq 0 ]]; then echo "all cases passed: ${CASES[*]}"; exit 0; fi
-printf 'FAILED: %s\n' "${FAILED[@]}"; exit 1
+finish "all cases passed: ${CASES[*]}"

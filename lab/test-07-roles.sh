@@ -63,11 +63,9 @@ print(c["uplink"]["host_ip"], c["host"]["hostname"], c["site"]["domain"], r["www
       ipaddress.ip_interface(me).ip, c["backnet"]["cidr"])')
 ADMIN=$(python3 -I -c 'import tomllib; print(tomllib.load(open("lab/lab.toml","rb"))["host"]["admin_user"])')
 SSH=(ssh -o BatchMode=yes -o ConnectTimeout=10 -o UserKnownHostsFile="$HERE/vbox/build/known_hosts" "$ADMIN@$IP")
-FAILED=()
 
-hr() { printf '\n======== %s\n' "$*"; }
-ok() { printf 'PASS  %s\n' "$*"; }
-bad() { printf 'FAIL  %s\n' "$*"; FAILED+=("$CASE: $*"); }
+# shellcheck source=lab/testlib.sh
+. "$HERE/testlib.sh"
 run() { "${LAB[@]}" run "$@"; }
 indent() { sed 's/^/    /'; }
 guard() { "$HERE/route-guard.sh" "$1" >/dev/null || { echo "route guard refused $1" >&2; exit 3; }; }
@@ -111,7 +109,9 @@ case1() {
   echo "$out" | head -n 1 | indent
   grep -q '^HTTP/[0-9.]* 200' <<<"$out" && grep -qi '^strict-transport-security: max-age=31536000' <<<"$out" &&
     ok "www: https on $WWW_PUB serves the file with HSTS" || bad "www: no 200/HSTS"
-  ! grep -qi '^server:' <<<"$out" && ok "www: no Server header" || bad "www: Server header present"
+  if ! grep -q '^HTTP/' <<<"$out"; then bad "www: no response to look for a Server header in"
+  elif grep -qi '^server:' <<<"$out"; then bad "www: Server header present"
+  else ok "www: no Server header"; fi
   out=$(curl -sk -o /dev/null -D - --max-time 10 --resolve "www.$DOMAIN:443:$WWW_PUB" "https://www.$DOMAIN/no-such-$tag" 2>&1) || true
   echo "$out" | head -n 1 | indent
   grep -q '^HTTP/[0-9.]* 404' <<<"$out" && grep -qi '^strict-transport-security: max-age=31536000' <<<"$out" &&
@@ -172,9 +172,11 @@ case1() {
   # heartbeats
   run bash -c 'systemctl start heartbeat.service; for c in www ns znc honey canary; do incus exec $c -- systemctl start heartbeat.service; done' >/dev/null 2>&1 || true
   local h
+  mark
   for h in "$HOSTNAME" www ns znc honey canary; do
     in_logmon "$h/heartbeat.log" "alive" && ok "heartbeat from $h at logmon" || bad "no heartbeat from $h"
   done
+  expect 6 "heartbeats (the host and five senders)"
 }
 
 ids() { run bash -c 'for c in www ns honey canary; do for u in caddy named opencanary smbd rsyslog; do
@@ -329,6 +331,9 @@ case7() {
   # 4. the canary reaches nothing but logmon:514
   t0=$(run date +%s)
   local dst res
+  # logmon:514 must be open: the positive control that the probe itself works ("blocked"
+  # is also what a failed `run` looks like)
+  mark
   for dst in 1.1.1.1/443 "$WWW_IP/80" "$HOST_BACK/53" "$LOGMON_IP/514"; do
     res=$(run incus exec canary -- timeout 4 bash -c "</dev/tcp/$dst" >/dev/null 2>&1 && echo open || echo blocked)
     echo "    canary -> $dst: $res"
@@ -338,6 +343,7 @@ case7() {
       [[ $res == blocked ]] && ok "canary -> $dst blocked" || bad "canary reached $dst"
     fi
   done
+  expect 4 "canary egress probes"
   sleep 3
   out=$(run bash -c "journalctl -k --since @$t0 --no-pager | grep -E 'CANARY-OUT|FWD-DROP' | grep 'SRC=$CANARY '" 2>&1) || true
   grep -q "CANARY-OUT: .*DST=1.1.1.1 " <<<"$out" && grep -q "CANARY-OUT: .*DST=$HOST_BACK " <<<"$out" &&
@@ -382,8 +388,9 @@ case9() {
 
 CASES=("$@"); [[ ${#CASES[@]} -gt 0 ]] || CASES=(1 2 3 4 5 6 7 8 9)
 for CASE in "${CASES[@]}"; do
+  case_begin
   case $CASE in 1) case1 ;; 2) case2 ;; 3) case3 ;; 4) case4 ;; 5) case5 ;; 6) case6 ;; 7) case7 ;; 8) case8 ;; 9) case9 ;; *) sed -n '2,/^$/s/^# \{0,1\}//p' "$0" >&2; exit 2 ;; esac
+  case_end
 done
 hr "summary"
-if [[ ${#FAILED[@]} -eq 0 ]]; then echo "all cases passed: ${CASES[*]}"; exit 0; fi
-printf 'FAILED: %s\n' "${FAILED[@]}"; exit 1
+finish "all cases passed: ${CASES[*]}"

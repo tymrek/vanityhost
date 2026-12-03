@@ -29,13 +29,25 @@ OFF_ALL = ("www", "ns", "znc", "honey")
 FAILED = []
 
 
+N_CHECKS = [0]   # every check counts; the run must reach 25 exactly
+
+
 def ok(msg):
     print(f"PASS  {msg}")
+    N_CHECKS[0] += 1
 
 
 def bad(msg):
     print(f"FAIL  {msg}")
     FAILED.append(msg)
+    N_CHECKS[0] += 1
+
+
+def count_ok(expected):
+    """A run with fewer (or more) checks than this test makes is a FAIL: a check that didn't
+    run never passes."""
+    if N_CHECKS[0] != expected:
+        bad(f"{N_CHECKS[0]} checks ran, expected {expected}")
 
 
 def variant(text, off):
@@ -99,10 +111,10 @@ def main():
             if "\tFAIL\t" in out_c or rc_c != 0 and "config.roles" in out_c:
                 bad(f"{name}: config.py check reports a role failure")
             canary_present(name, out)
-            for r in off:
-                if os.path.isdir(os.path.join(out, r)):
-                    bad(f"{name}: {r} files rendered although {r} is off")
-            if off:
+            present = [r for r in off if os.path.isdir(os.path.join(out, r))]
+            if present:
+                bad(f"{name}: files rendered for {', '.join(present)} although off")
+            elif off:
                 ok(f"{name}: no files for {', '.join(off)}")
             if name == "minimal":
                 nft = open(os.path.join(out, "host/etc/nftables.conf")).read()
@@ -113,10 +125,11 @@ def main():
             (ok if re.search(rf"FAIL\s+config\.roles\s+{re.escape(msg)}", out_c) else bad)(
                 f"{name}: config.py check FAILs ({msg})")
             (ok if rc_r != 0 and msg in out_r else bad)(f"{name}: render refuses ({msg})")
+    count_ok(25)
     if FAILED:
         print(f"FAILED: {len(FAILED)}")
         return 1
-    print("all variants behaved")
+    print(f"all variants behaved ({N_CHECKS[0]} checks)")
     return 0
 
 

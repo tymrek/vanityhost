@@ -56,9 +56,21 @@ run_set() { # DIR: every test in it, results to $OUT and stdout
   for v in $(compgen -v VH_); do export "${v?}"; done
   export RENDER CONFIG
   : > "$OUT"
-  for t in "$dir"/*.sh; do
-    bash "$t" 2>&1 | tee -a "$OUT" | sed "s/^/$PHASE  /"
-    [[ ${PIPESTATUS[0]} -eq 0 ]] || rc=1
+  local tests=("$dir"/*.sh) one n_lines trc
+  # no test at all, a test that printed no result, or one that failed without saying so,
+  # is a FAIL: a self-test never passes by running nothing
+  [[ -e ${tests[0]} ]] || { echo "FAIL  $PHASE: no tests in $dir" | tee -a "$OUT"; return 1; }
+  one=$WORK/one-test.txt
+  for t in "${tests[@]}"; do
+    bash "$t" > "$one" 2>&1 && trc=0 || trc=$?
+    n_lines=$(grep -cE '^(PASS|FAIL|SKIP)  ' "$one" || true)
+    if [[ $n_lines -eq 0 ]]; then
+      echo "FAIL  $(basename "$t" .sh): printed no result (exit $trc)" >> "$one"; trc=1
+    elif [[ $trc -ne 0 ]] && ! grep -q '^FAIL' "$one"; then
+      echo "FAIL  $(basename "$t" .sh): exit $trc without a FAIL line" >> "$one"
+    fi
+    tee -a "$OUT" < "$one" | sed "s/^/$PHASE  /"
+    [[ $trc -eq 0 ]] || rc=1
   done
   n_pass=$(grep -c '^PASS' "$OUT" || true); n_fail=$(grep -c '^FAIL' "$OUT" || true); n_skip=$(grep -c '^SKIP' "$OUT" || true)
   if [[ $REPORT_ONLY -eq 1 ]]; then say "$n_pass passed, $n_fail failed, $n_skip skipped"

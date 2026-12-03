@@ -33,11 +33,9 @@ read -r IP HOSTNAME LOGMON PORT RDIR HONEY_IP IMAGE < <(python3 -I -c '
 import tomllib; c = tomllib.load(open("lab/lab.toml", "rb"))
 print(c["uplink"]["host_ip"], c["host"]["hostname"], c["roles"]["logmon"]["backnet_ip"],
       c["logging"]["port"], c["logging"]["remote_dir"], c["roles"]["honey"]["honeynet_ip"], c["incus"]["image"])')
-FAILED=()
 
-hr() { printf '\n======== %s\n' "$*"; }
-ok() { printf 'PASS  %s\n' "$*"; }
-bad() { printf 'FAIL  %s\n' "$*"; FAILED+=("$CASE: $*"); }
+# shellcheck source=lab/testlib.sh
+. "$HERE/testlib.sh"
 run() { "${LAB[@]}" run "$@"; }
 indent() { sed 's/^/    /'; }
 fresh() {
@@ -143,8 +141,9 @@ reboot_case() { # TITLE keep|drop
 
 CASES=("$@"); [[ ${#CASES[@]} -gt 0 ]] || CASES=(1 2 3 4)
 for CASE in "${CASES[@]}"; do
+  case_begin
   case $CASE in 1) case1 ;; 2) case2 ;; 3) case3 ;; 4) case4 ;; *) sed -n '2,/^$/s/^# \{0,1\}//p' "$0" >&2; exit 2 ;; esac
+  case_end
 done
 hr "summary"
-if [[ ${#FAILED[@]} -eq 0 ]]; then echo "all cases passed: ${CASES[*]}"; exit 0; fi
-printf 'FAILED: %s\n' "${FAILED[@]}"; exit 1
+finish "all cases passed: ${CASES[*]}"

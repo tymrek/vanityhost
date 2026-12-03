@@ -36,10 +36,8 @@ read -r IP ADMIN VM_WG < <(python3 -I -c '
 import ipaddress, sys, tomllib; c = tomllib.load(open(sys.argv[1], "rb"))
 print(c["uplink"]["host_ip"], c["host"]["admin_user"], ipaddress.ip_interface(c["wireguard"]["address"]).ip)' "$LCFG")
 SSH=(ssh -o BatchMode=yes -o ConnectTimeout=10 -o UserKnownHostsFile="$HERE/vbox/build/known_hosts" "$ADMIN@$IP")
-FAILED=()
-hr() { printf '\n======== %s\n' "$*"; }
-ok() { printf 'PASS  %s\n' "$*"; }
-bad() { printf 'FAIL  %s\n' "$*"; FAILED+=("$*"); }
+# shellcheck source=lab/testlib.sh
+. "$HERE/testlib.sh"
 run() { "${LAB[@]}" run "$@"; }
 indent() { sed 's/^/    /'; }
 tunnel_wait() {
@@ -111,5 +109,4 @@ if [[ $rc -eq 0 ]]; then
 fi
 
 hr "M1 acceptance"
-if [[ ${#FAILED[@]} -eq 0 ]]; then echo "ACCEPTED"; exit 0; fi
-printf 'FAILED: %s\n' "${FAILED[@]}"; exit 1
+finish "ACCEPTED"

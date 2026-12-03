@@ -125,6 +125,35 @@ Before committing: `shellcheck -x phases/*.sh lab/*.sh tools/*.sh`, the golden d
 (accept new differences only with a reason), the render tests, and the docs (install
 section, config reference, cheat sheet, runbook entries for any new event).
 
+### Tests never pass by not looking
+
+A test that ran no check, or fewer than it expects, is a FAIL, never a pass; so is any
+swallowed error. How each kind of test enforces it:
+
+- **Self-tests** (`tests/passive`, `tests/active`, sourcing `tests/lib.sh`): `done_` FAILs a
+  test that printed no result; `mark` before a loop and `expect N WHAT` after it FAIL unless
+  exactly N checks ran (N = 0, an empty list, is itself a FAIL); a test that stops early or
+  never reaches `done_` FAILs (an EXIT trap). 10-selftest FAILs a test that printed no
+  PASS/FAIL/SKIP line, one that exited non-zero without a FAIL line, and an empty test
+  directory.
+- **Lab tests** (`lab/test-*.sh`, sourcing `lab/testlib.sh`): the same `mark`/`expect`;
+  `case_begin`/`case_end` FAIL a case that ran no check; `finish` FAILs a run with none.
+- **Python tests** (`tools/test-*.py`, `components/digest/test_digest.py`): an exact
+  expected total (`count_ok(N)` / `EXPECTED_CHECKS`); change it when you add a check.
+
+A check that passes on **absence** ("no giveaway word", "not recorded", "can't reach",
+"refused") must prove that the looking happened, because a failed command also finds
+nothing:
+- in the VM, use `remote_absent OK BAD CMD…` (lab): it reads CMD's own exit status as printed
+  by the VM, 1 = absent, 0 = present, anything else or nothing = couldn't check (FAIL); `run`
+  alone can't tell "not there" from "ssh or sudo failed" (both can be 1);
+- end a scan with a sentinel (`…; echo VH-END=$?`) and require it, plus something the scan
+  must always find (70-fingerprint requires `/etc/hostname` in the listing);
+- `nonempty WHAT VALUE` before a negative grep on captured output;
+- a **positive control** on the same path first: the pull key lists the spool before "a
+  command is refused" counts; tcp/22 answers before "ping dropped" counts; www reaches
+  logmon:514 before ":22 blocked" counts; `runs ROLE` before "the container can't reach X".
+
 ## Adding a container role
 
 As things stand (07-roles), using **ns** as the example — a container with rendered
