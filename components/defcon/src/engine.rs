@@ -24,6 +24,20 @@ struct Agg {
     sample: String,
 }
 
+/// A repeat that pages nobody (an open incident, or a suppressed key) is still counted, and
+/// the count is written to the journal so a detection is never silent: the first repeat at
+/// once, then at most one line a minute per key with the running total (a flood of repeats
+/// from one scanner must not flood the journal or logmon's snapshots).
+const COUNTED_EVERY: u64 = 60;
+
+struct Counted {
+    total: u64,
+    logged: u64,
+    last_log: u64,
+    level: u8,
+    state: String,
+}
+
 struct Incident {
     level: u8,
     first: u64,
@@ -47,7 +61,10 @@ pub struct Engine {
     last_d3: u64,
     incidents: HashMap<Key, Incident>,
     suppressed: HashMap<Key, (u8, u64)>,
+    counted: HashMap<Key, Counted>,
     level: u8,
+    #[cfg(test)]
+    noted: Vec<String>,
 }
 
 impl Engine {
@@ -64,7 +81,10 @@ impl Engine {
             last_d3: 0,
             incidents: HashMap::new(),
             suppressed: HashMap::new(),
+            counted: HashMap::new(),
             level: 0,
+            #[cfg(test)]
+            noted: Vec::new(),
         }
     }
 
@@ -81,7 +101,13 @@ impl Engine {
         }
         if let Some(&(lvl, until)) = self.suppressed.get(&key) {
             if until > now && ev.level >= lvl {
-                return; // already acknowledged/reported and not getting worse
+                // already acknowledged/reported and not getting worse: counted, not paged
+                let c = self.counted.entry(key.clone()).or_insert(Counted { total: 0, logged: 0, last_log: 0, level: ev.level, state: String::new() });
+                c.total += 1;
+                c.level = ev.level;
+                c.state = format!("suppressed until <t:{until}>");
+                self.note_counted(&key, now);
+                return;
             }
         }
         if ev.level == 3 {
@@ -120,7 +146,36 @@ impl Engine {
         }
         if worse {
             self.page(&key, now, false);
+        } else {
+            let inc = &self.incidents[&key];
+            let (total, level) = (inc.count, inc.level);
+            let c = self.counted.entry(key.clone()).or_insert(Counted { total: 0, logged: 0, last_log: 0, level, state: String::new() });
+            c.total = total;
+            c.level = level;
+            c.state = "incident open, unacknowledged".into();
+            self.note_counted(&key, now);
         }
+    }
+
+    /// Journal a counted repeat, rate-limited per key (see COUNTED_EVERY).
+    fn note_counted(&mut self, key: &Key, now: u64) {
+        let Some(c) = self.counted.get_mut(key) else { return };
+        if c.total == c.logged || (c.last_log != 0 && now < c.last_log + COUNTED_EVERY) {
+            return;
+        }
+        c.logged = c.total;
+        c.last_log = now;
+        let line = format!(
+            "defcon: counted DEFCON {} {} key {} (x{}, {}): see docs/runbook.md#counted",
+            c.level,
+            key.0,
+            if key.1.is_empty() { "-".to_string() } else { sanitize(&key.1) },
+            c.total,
+            c.state
+        );
+        eprintln!("{line}");
+        #[cfg(test)]
+        self.noted.push(line);
     }
 
     fn page(&mut self, key: &Key, now: u64, repeat: bool) {
@@ -175,8 +230,12 @@ impl Engine {
             }
             self.n.discord(&msg, Mention::None, false);
             let until = now + self.cfg.suppress_hours * 3600;
-            for (ev, _) in self.batch.drain(..) {
-                self.suppressed.insert((ev.rule, ev.key), (3, until));
+            for (ev, n) in self.batch.drain(..) {
+                let k = (ev.rule, ev.key);
+                let c = self.counted.entry(k.clone()).or_insert(Counted { total: 0, logged: 0, last_log: 0, level: 3, state: String::new() });
+                c.total += n;
+                c.logged = c.total; // reported in the summary just sent
+                self.suppressed.insert(k, (3, until));
             }
         }
         // Open incidents: ack polling, repeats, escalation.
@@ -198,6 +257,9 @@ impl Engine {
                     let inc = self.incidents.remove(&key).unwrap();
                     eprintln!("defcon: acknowledged {} {} (level {})", key.0, key.1, inc.level);
                     self.suppressed.insert(key.clone(), (inc.level, now + self.cfg.suppress_hours * 3600));
+                    if let Some(c) = self.counted.get_mut(&key) {
+                        c.total = c.total.max(inc.count);
+                    }
                     self.n.discord(&format!("✅ acknowledged: `{}` {}", key.0, inc.text), Mention::None, false);
                     continue;
                 }
@@ -216,6 +278,13 @@ impl Engine {
             }
         }
         self.suppressed.retain(|_, &mut (_, until)| until > now);
+        // a total that grew within the minute is written once the minute is up
+        let due: Vec<Key> = self.counted.iter().filter(|(_, c)| c.total > c.logged && now >= c.last_log + COUNTED_EVERY).map(|(k, _)| k.clone()).collect();
+        for k in due {
+            self.note_counted(&k, now);
+        }
+        let (inc, sup) = (&self.incidents, &self.suppressed);
+        self.counted.retain(|k, c| (inc.contains_key(k) || sup.contains_key(k)) || c.total > c.logged);
         self.write_level(now);
     }
 
@@ -270,6 +339,63 @@ impl Engine {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use crate::config::Secrets;
+
+    fn engine() -> Engine {
+        let s = Secrets { discord_token: String::new(), discord_channel: String::new(), discord_user: String::new(), ntfy_url: String::new() };
+        let dir = std::env::temp_dir().join(format!("defcon-test-{}", std::process::id()));
+        let cfg = Config { out_dir: dir.join("out").display().to_string(), state_dir: dir.join("state").display().to_string(), ..Config::default() };
+        Engine::new(&cfg, Notifier::new(s, true), 1_000_000)
+    }
+    fn ev(level: u8, rule: &'static str, key: &str) -> Ev {
+        Ev { level, rule, key: key.into(), host: "honey".into(), text: "t".into() }
+    }
+
+    #[test]
+    fn open_incident_repeat_is_counted_and_rate_limited() {
+        let mut e = engine();
+        e.handle(ev(2, "honeypot-egress", "1.1.1.1"), 1_000_000); // pages
+        assert!(e.noted.is_empty());
+        for i in 0..1000 {
+            e.handle(ev(2, "honeypot-egress", "1.1.1.1"), 1_000_001 + i / 100); // a flood within 10 s
+        }
+        assert_eq!(e.noted.len(), 1, "a flood writes one line, not {}", e.noted.len());
+        assert!(e.noted[0].contains("counted DEFCON 2 honeypot-egress key 1.1.1.1 (x2, incident open"), "{}", e.noted[0]);
+        e.tick(1_000_030);
+        assert_eq!(e.noted.len(), 1, "no second line within the minute");
+        e.tick(1_000_061);
+        assert_eq!(e.noted.len(), 2);
+        assert!(e.noted[1].contains("(x1001, incident open"), "the minute's line carries the running total: {}", e.noted[1]);
+        e.tick(1_000_200);
+        assert_eq!(e.noted.len(), 2, "nothing new, nothing written");
+        e.handle(ev(2, "honeypot-egress", "1.1.1.1"), 1_000_300);
+        assert!(e.noted[2].contains("(x1002,"), "{}", e.noted[2]);
+    }
+
+    #[test]
+    fn suppressed_repeat_is_counted() {
+        let mut e = engine();
+        e.suppressed.insert(("internal-blocked", "10.0.0.5".into()), (2, 1_000_000 + 6 * 3600));
+        e.handle(ev(2, "internal-blocked", "10.0.0.5"), 1_000_000);
+        e.handle(ev(2, "internal-blocked", "10.0.0.5"), 1_000_001);
+        assert_eq!(e.noted.len(), 1);
+        assert!(e.noted[0].contains("counted DEFCON 2 internal-blocked key 10.0.0.5 (x1, suppressed until <t:"), "{}", e.noted[0]);
+        e.tick(1_000_070);
+        assert!(e.noted[1].contains("(x2, suppressed"), "{}", e.noted[1]);
+        assert!(e.incidents.is_empty(), "a suppressed repeat opens no incident (suppression unchanged)");
+    }
+
+    #[test]
+    fn routine_events_are_not_counted() {
+        let mut e = engine();
+        for _ in 0..5 {
+            e.handle(ev(4, "scanner", "45.1.2.3"), 1_000_000);
+            e.handle(ev(3, "sudo-fail", ""), 1_000_000);
+        }
+        assert!(e.noted.is_empty(), "DEFCON 4 and a pending DEFCON 3 batch write no counted line");
+    }
+
     #[test]
     fn runbook_anchor() {
         assert_eq!(super::runbook("canary-hit"), "docs/runbook.md#canary-hit");

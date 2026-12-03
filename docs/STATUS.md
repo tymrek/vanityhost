@@ -630,9 +630,17 @@ VM on crash, which stays on 23.10 for now.
       test-wg-lab, test-new-config (honeypot checks silently skipped, empty www output),
       test-render-variants, test-new-config.py (nothing rendered read as neutral, empty
       compare). On gen-b's install the new self-tests: 97 passed, 0 failed.
-      Open: a second red-team round on the same install within `suppress_hours` FAILs
-      honeypot-egress and internal-blocked (defcon counts the repeat instead of re-alerting,
-      as designed); a fresh install passes. The round should use fresh keys, or say so.
+    - **Red-team repeats (2026-12-03):** a second round within `suppress_hours` failed
+      honeypot-egress and internal-blocked: defcon counted the repeat in memory only. Fixed
+      without touching suppression: **defcon 0.4.3** journals a repeat that pages nobody as
+      `counted DEFCON <l> <rule> key <k> (xN, incident open | suppressed until …)`, first at
+      once then at most once a minute per key with the running total (engine tests: a
+      1000-event flood writes 1 line, then 1 at the minute with x1001); its own lines (program
+      `defcon`) never match a rule or count as traffic (test, shown to fail without the
+      filter; logmon doesn't forward its own journal today, so this is a guard). The red
+      team's `alert` passes on a count above what the running defcon showed before the round
+      for that rule and key: a page's "seen N×" (a first alert, x1) or a counted line; a
+      reminder with no new event doesn't count; neither is a FAIL. Runbook: #counted.
 , lab test pending (2026-12-03).**
       `components/digest/vh-digest` (stdlib Python, runs on the operator's workstation like
       production's logmon-digest): `[llm].provider = none | ollama | openai-compatible |

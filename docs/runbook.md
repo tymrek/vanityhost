@@ -148,6 +148,10 @@ serving the old zone until the SOA expire, so there is time, but no change reach
 
 **Fires:** a test alert injected with `defcon --test LEVEL`. ✅ it.
 
+## counted
+
+A `defcon: counted DEFCON <level> <rule> key <key> (xN, incident open | suppressed until …)` line in defcon's journal is not an alert: the same rule and key fired again while its incident is still open or suppressed, so nobody was paged, and N is the running total (logged at the first repeat, then at most once a minute per key); act on the rule's own entry above, and expect a higher N while the cause persists.
+
 ---
 
 # DEFCON 3

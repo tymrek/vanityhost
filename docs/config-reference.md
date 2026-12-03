@@ -124,11 +124,11 @@ to syslog (local6, tag `dnscheck`), which defcon turns into `dns-secondary-stale
 ## Host config: `[defcon]` (08-defcon)
 
 defcon runs in logmon; 08 renders `/etc/defcon/defcon.toml` with every key explicit.
-Alerts name their runbook entry ([runbook.md](runbook.md); defcon ≥ 0.4.2).
+Alerts name their runbook entry ([runbook.md](runbook.md); defcon ≥ 0.4.2). A repeat folded into an open or suppressed incident is written to defcon's journal as a `counted` line (defcon ≥ 0.4.3; [runbook.md#counted](runbook.md#counted)).
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `binary_file` | path | `"/usr/local/lib/vanityhost/defcon-0.4.2"` | On the host: the defcon binary 08 installs into logmon. Build it with `tools/build-defcon.sh`. |
+| `binary_file` | path | `"/usr/local/lib/vanityhost/defcon-0.4.3"` | On the host: the defcon binary 08 installs into logmon. Build it with `tools/build-defcon.sh`. |
 | `binary_sha256` | string | `""` | The binary's sha256; 08 refuses any other (and an empty pin). `tools/build-defcon.sh` writes it into private.toml. |
 | `dry_run` | bool | `false` | `--dry-run`: alerts go to defcon's journal, never to Discord/ntfy (the lab sets it). |
 | `pull_user` | string | `"spool"` | In logmon: the user the operator's digest pulls `out_dir` as (group defcon; only `rrsync -ro out_dir`, by key, over WireGuard). [digest.md](digest.md). |

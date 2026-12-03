@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# shellcheck disable=SC2015  # "A && ok || bad": ok always succeeds
+# shellcheck disable=SC2015,SC2016  # "A && ok || bad": ok always succeeds; single quotes expand in awk or the container
 # redteam: the 2026-11-29 red-team round, automated. Every case does what an attacker (or a
 # mistake) would, then checks the system reacted: the firewall dropped and logged it, logmon
 # quarantined it, defcon raised the expected rule. ALERTS ARE REAL: run by
 # `phases/10-selftest.sh redteam`, which refuses unless defcon runs with --dry-run (the lab)
 # or VH_SELFTEST_PAGES_OK=1. In dry-run the alerts are read from defcon's journal; otherwise
 # they went to Discord/ntfy and this test can't see them (acknowledge them). A case whose
-# rule and key already have an open (unacknowledged) incident is folded into it and not
-# paged again until the repeat: run it on a freshly restored lab VM, or after acking.
+# rule and key already have an open or suppressed incident isn't paged again: defcon counts
+# it ("counted" line), and that count going up is the proof (see alert below).
 # shellcheck source=tests/lib.sh
 . "$(dirname "$0")/../lib.sh"
 R=$VH_LOGGING_REMOTE_DIR
@@ -16,13 +16,43 @@ DRY=0
 [[ $(ct logmon systemctl show -p ExecStart --value defcon) == *--dry-run* ]] && DRY=1
 T0=$(date +%s)
 sleep 1
-alert() { # RULE LEVEL: defcon raised RULE (dry-run: seen in its journal within 60 s)
+# alert RULE LEVEL: defcon detected RULE at LEVEL during this round (dry-run: from its journal,
+# within 90 s). Proof is a count above what defcon had shown for that rule and key before the
+# round, in the journal of the defcon process now running: a page's "seen N×" (a first alert
+# is x1) or a "counted" line (a repeat folded into an open incident or a suppressed key:
+# defcon 0.4.3, docs/runbook.md#counted). A reminder with no new event doesn't raise the
+# count; a detection neither paged nor counted is a FAIL. So a second round within
+# suppress_hours passes on a counted repeat, without changing defcon's suppression.
+DETECT_AWK='
+$0 == "VH-END=0" { ended = 1; next }
+{ ts = $1 + 0 }
+/\*\*DEFCON [0-9]\*\*/ { l = $0; sub(/.*\*\*DEFCON /, "", l); cur = substr(l, 1, 1); next }
+{
+  n = -1
+  if (index($0, "counted DEFCON " lvl " " rule " key ")) {
+    k = $0; sub(/.* key /, "", k); sub(/ .*/, "", k)
+    c = $0; sub(/^[^(]*\(x/, "", c); sub(/[^0-9].*/, "", c); n = c + 0; what = "counted repeat"
+  } else if (cur == lvl && index($0, "rule `" rule "` ") && $0 ~ /seen [0-9]+/) {
+    k = $0; sub(/.*key `/, "", k); sub(/`.*/, "", k)
+    c = $0; sub(/.*seen /, "", c); sub(/[^0-9].*/, "", c); n = c + 0; what = "alert"; cur = ""
+  }
+  if (n < 0) next
+  if (ts < t0) { if (n > before[k] + 0) before[k] = n }
+  else if (found == "" && n > before[k] + 0) found = what ", x" n (before[k] + 0 ? " (was x" before[k] ")" : "") ", key " k
+}
+END { if (!ended) print "NOEND"; else if (found != "") print found }'
+alert() {
   [[ $DRY -eq 1 ]] || { skip "defcon $1 (DEFCON $2): sent for real, check Discord/ntfy"; return; }
-  for _ in $(seq 30); do
-    ct logmon sh -c "journalctl -u defcon --since @$T0 -o cat --no-pager | grep -q 'DEFCON $2 $1'" && { ok "defcon raised $1 (DEFCON $2)"; return; }
+  local r=""
+  for _ in $(seq 45); do
+    r=$(ct logmon sh -c 'i=$(systemctl show -p InvocationID --value defcon) && [ -n "$i" ] &&
+          journalctl _SYSTEMD_INVOCATION_ID="$i" -o short-unix --no-pager && echo VH-END=0' 2>/dev/null |
+        awk -v t0="$T0" -v rule="$1" -v lvl="$2" "$DETECT_AWK") || true
+    [[ -n $r && $r != NOEND ]] && { ok "defcon detected $1 (DEFCON $2): $r"; return; }
     sleep 2
   done
-  bad "defcon didn't raise $1 (DEFCON $2) within 60 s"
+  [[ $r == NOEND ]] && bad "defcon $1: couldn't read defcon's journal" ||
+    bad "defcon neither raised nor counted $1 (DEFCON $2) within 90 s"
 }
 klog() { journalctl -k --since "@$T0" --no-pager -o cat 2>/dev/null | grep -q -- "$1"; }
 

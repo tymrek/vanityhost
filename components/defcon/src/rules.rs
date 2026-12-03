@@ -32,6 +32,13 @@ pub fn split(line: &str) -> Option<Line<'_>> {
     Some(Line { ts, host, prog, msg: msg.trim() })
 }
 
+/// defcon's own lines (alerts in dry-run, "counted" lines) are never input: if its journal
+/// ever reaches the log directory, it must not match a rule, mark a host as alive or keep
+/// log-silence quiet.
+pub fn own(l: &Line) -> bool {
+    l.prog == "defcon"
+}
+
 pub struct Rules {
     cfg: Config,
     trusted: NetList,
@@ -76,6 +83,9 @@ impl Rules {
 
     pub fn process(&mut self, raw: &str, now: u64, out: &mut Vec<Ev>) {
         let Some(l) = split(raw) else { return };
+        if own(&l) {
+            return;
+        }
         let host = l.host.to_string();
         let mut ev = |level: u8, rule: &'static str, key: &str, text: String| {
             out.push(Ev { level, rule, key: key.to_string(), host: host.clone(), text });
@@ -333,6 +343,24 @@ mod tests {
             r.process(l, 1000, &mut out);
         }
         out
+    }
+    #[test]
+    fn own_lines_raise_nothing() {
+        // its own "counted" line and a dry-run alert, with text that other rules would match
+        let e = run(&[
+            "2026-12-03T20:00:00+00:00 logmon defcon: defcon: counted DEFCON 2 honeypot-egress key 1.1.1.1 (x5, incident open, unacknowledged): see docs/runbook.md#counted",
+            "2026-12-03T20:00:00+00:00 logmon defcon: TELESCOPE: SRC=45.1.2.3 DST=198.51.100.218 PROTO=TCP DPT=23",
+            "2026-12-03T20:00:00+00:00 logmon defcon: Accepted publickey for root from 45.1.2.3 port 5555 ssh2",
+            "2026-12-03T20:00:00+00:00 logmon defcon: new user: name=evil, UID=1001",
+        ]);
+        assert!(e.is_empty(), "defcon's own lines raised {e:?}");
+        // and the main loop drops them before they count as "logs flowing" or a live host
+        let l = "2026-12-03T20:00:00+00:00 logmon defcon: defcon: counted DEFCON 2 x key - (x2, incident open, unacknowledged)";
+        assert!(own(&split(l).unwrap()));
+        assert!(!own(&split("2026-12-03T20:00:00+00:00 logmon heartbeat: alive").unwrap()));
+        // the same text from another program does raise: the exclusion is by program, not text
+        let e = run(&["2026-12-03T20:00:00+00:00 irc sshd: Accepted publickey for root from 45.1.2.3 port 5555 ssh2"]);
+        assert!(!e.is_empty());
     }
     #[test]
     fn telescope() {

@@ -38,3 +38,16 @@ for 6 h unless they get worse.
   The rule name is the anchor; vanityhost's docs/runbook.md has a section per rule.
 - `user-added` is keyed per host and account (it was keyless): a second new account is its
   own incident and pages, instead of being folded into an earlier one still open.
+
+## 0.4.3
+
+- A repeat that pages nobody is still written down. When a DEFCON 1-2 rule and key fire again
+  while their incident is open (unacknowledged), or a rule and key fire while suppressed
+  (acknowledged, or reported in a DEFCON 3 summary, for `suppress_hours`), defcon writes
+  `defcon: counted DEFCON <level> <rule> key <key> (xN, incident open, unacknowledged |
+  suppressed until <t:…>): see docs/runbook.md#counted` to its journal. N is the running
+  total. Rate-limited per rule and key: the first repeat at once, then at most one line a
+  minute carrying the total so far (a flood from one scanner writes one line a minute, not one
+  per hit). Suppression, paging, reminders and escalation are unchanged.
+- defcon never reads its own lines: a line from program `defcon` matches no rule and doesn't
+  count as log traffic (log-silence) or as a sign of life from its host.
