@@ -27,6 +27,9 @@ words = [
 
 # ---------------------------------------------------------------------------
 # The public honeypot ([honey], roles.honey.dns_name): a forgotten machine on the internet.
+# Only machines that run Linux: the decoy's real TCP/IP stack is Linux (TTL 64, Linux TCP
+# options), so `nmap -O` says Linux; a Windows profile (MSSQL, RDP, IIS) would contradict it.
+# tools/test-new-config.py fails a Windows-only service or banner here or in any draw.
 # ---------------------------------------------------------------------------
 [honey.legacy-lamp]
 dns_names = ["db", "mysql", "old", "legacy", "intranet", "dev-old"]
@@ -48,24 +51,22 @@ banner = ["5.5.62-0ubuntu0.14.04.1", "5.5.47-0ubuntu0.12.04.1"]
 port = 23
 banner = [""]
 
-[honey.windows-sql]
-dns_names = ["sql", "mssql", "erp", "crm", "reports", "accounts"]
-cred_usernames = [["sa"], ["administrator"], ["admin"], ["sqladmin"]]
-[honey.windows-sql.services.mssql]
-port = 1433
-version = ["2012", "2014"]
-[honey.windows-sql.services.rdp]
-port = 3389
-[honey.windows-sql.services.http]
+[honey.db-server]
+dns_names = ["mariadb", "sql", "erp", "crm", "reports", "accounts"]
+cred_usernames = [["root"], ["dbadmin"], ["admin"], ["debian"]]
+[honey.db-server.services.ssh]
+port = 22
+version = ["SSH-2.0-OpenSSH_7.9p1 Debian-10+deb10u2", "SSH-2.0-OpenSSH_8.4p1 Debian-5+deb11u1"]
+[honey.db-server.services.mysql]
+port = 3306
+banner = ["10.3.39-MariaDB-0+deb10u2", "10.5.23-MariaDB-0+deb11u1"]
+[honey.db-server.services.http]
 port = [80, 8080]
-banner = ["Microsoft-IIS/8.5", "Microsoft-IIS/10.0"]
+banner = ["Apache/2.4.38 (Debian)", "Apache/2.4.56 (Debian)"]
 skin = ["basicLogin"]
-[honey.windows-sql.services.ftp]
+[honey.db-server.services.ftp]
 port = 21
-banner = ["Microsoft FTP Service"]
-[honey.windows-sql.services.telnet]
-port = 23
-banner = [""]
+banner = ["(vsFTPd 3.0.3)"]
 
 [honey.nas]
 dns_names = ["nas", "files", "backup", "storage", "media", "share"]

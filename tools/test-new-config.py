@@ -16,6 +16,8 @@ For each pair: A = new-config(input), B = new-config(input, --avoid A). Checks:
     file (logmon aside) has a comment line or a giveaway word; ranges clear of routed_networks;
     OpenCanary (honey, canary) has exactly the drawn modules on and no two modules on one port
   - new-config refuses an existing OUTPUT (never re-randomises)
+  - no decoy profile in lib/profiles.toml, and no drawn honeypot or canary, is Windows-only
+    (mssql, rdp, a Microsoft/IIS/Windows banner): the decoys' TCP/IP stack is Linux
   - config.py check FAILs a generated config with a giveaway name, a shipped default, or a
     range overlapping routed_networks; lib/profiles.toml has no giveaway word
 Exit: 0 all passed · 1 a check failed.
@@ -100,6 +102,23 @@ def drawn(c):
     return d
 
 
+# The decoys run on Linux (TTL 64, Linux TCP options: `nmap -O` says Linux), so a profile
+# with a Windows-only service or banner contradicts its own stack (queue item 6, 2026-12-03)
+WINDOWS_SERVICES = {"mssql", "rdp"}
+WINDOWS_TEXT = re.compile(r"microsoft|\biis\b|windows|win32|win64", re.I)
+
+
+def windows_only(services):
+    """What in a set of services ({name: {port, banner, version, ...}}) only Windows serves."""
+    out = [f"service {n}" for n in services if n in WINDOWS_SERVICES]
+    for n, s in services.items():
+        for k, v in s.items():
+            for x in (v if isinstance(v, list) else [v]):
+                if isinstance(x, str) and WINDOWS_TEXT.search(x):
+                    out.append(f"{n}.{k} {x!r}")
+    return out
+
+
 def opencanary_problems(cfg, target, oc):
     """The modules on are exactly the config's (honey: enabled ones; canary: all listed), and
     no two modules share a port: OpenCanary won't start otherwise, disabled modules included."""
@@ -179,6 +198,16 @@ def main():
         bad(f"lib/profiles.toml: only {len(vals)} values to scan (the pools are larger: read failed?)")
     else:
         ok(f"lib/profiles.toml: no value has a giveaway word ({len(vals)} values)") if not m else bad(f"lib/profiles.toml values say {m[:3]}")
+    pool = [(f"{kind}.{name}", p.get("services", {})) for kind in ("honey", "canary")
+            for name, p in prof.get(kind, {}).items()]
+    win = [f"{n}: {', '.join(w)}" for n, svcs in pool for w in [windows_only(svcs)] if w]
+    if len(pool) < 6 or any(not svcs for _, svcs in pool):
+        bad(f"lib/profiles.toml: {len(pool)} decoy profiles read, some without services (read failed?)")
+    elif win:
+        bad(f"lib/profiles.toml: Windows-only profile(s) on a Linux stack: {'; '.join(win)}")
+    else:
+        ok(f"lib/profiles.toml: all {len(pool)} decoy profiles are plausible on Linux (no MSSQL, RDP, IIS, Microsoft banner)")
+    drawn_win, n_drawn = [], 0
     routed = [ipaddress.ip_network(n) for n in ("10.0.0.0/9", "192.168.0.0/16")]
     same_any = {}
     with tempfile.TemporaryDirectory() as d:
@@ -193,6 +222,11 @@ def main():
                     return 1
             ca, cb = (tomllib.load(open(p, "rb")) for p in (a, b))
             for tag, c in (("A", ca), ("B", cb)):
+                for kind in ("honey", "canary"):
+                    n_drawn += 1
+                    w = windows_only(c.get(kind, {}).get("services", {}))
+                    if w:
+                        drawn_win.append(f"pair {k} {tag} {kind} ({c.get('generated', {}).get(kind + '_profile')}): {', '.join(w)}")
                 rows = C.check(c)
                 fails = [r for r in rows if r[0] == "FAIL"]
                 if fails or not any(r[0] == "PASS" and r[1] == "config.neutral" for r in rows):
@@ -217,6 +251,12 @@ def main():
             bad("A and B shared a drawn value: " + ", ".join(f"{i} ({n}/{pairs})" for i, n in same_any.items()))
         else:
             ok(f"{pairs} pairs: A and B differ in all {len(drawn(ca))} drawn items")
+        if n_drawn != 4 * pairs:
+            bad(f"Windows check: {n_drawn} decoys looked at, expected {4 * pairs}")
+        elif drawn_win:
+            bad("a Windows-only decoy was drawn: " + "; ".join(drawn_win[:3]))
+        else:
+            ok(f"{2 * pairs} configs: every drawn honeypot and canary is plausible on Linux")
         r = run(os.path.join(ROOT, "tools", "new-config"), "-i", inp, "-o", a)
         (ok if r.returncode == 1 and "randomised once" in r.stderr else bad)("new-config refuses to overwrite a generated config")
 
@@ -238,7 +278,7 @@ def main():
         ):
             fails = [r[1] for r in C.check(c) if r[0] == "FAIL"]
             (ok if want in fails else bad)(f"config.py check FAILs {what} ({want})" + ("" if want in fails else f": got {fails}"))
-    count_ok(8)
+    count_ok(10)
     if FAILED:
         print(f"FAILED: {len(FAILED)}")
         return 1

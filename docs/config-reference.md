@@ -26,7 +26,7 @@ that config's where the pool allows. The pools are in `lib/profiles.toml`.
 | Ranges: random /24s in 10.0.0.0/8, clear of the uplink, each other, `[admin].routed_networks` and common defaults | `[backnet].cidr`, `[honeynet].cidr`, the net of `[wireguard].address` |
 | Every address in them | `[backnet].host_ip`, `[honeynet].host_ip`, `[roles.<r>].backnet_ip` (the canary's too), `[roles.honey].honeynet_ip`, `[wireguard].address`, each `[[wireguard.peers]].address` |
 | Ports and public addresses | `[wireguard].listen_port`; which free address of `[uplink].block` carries `[roles.www]`, `[roles.ns]`, `[roles.honey]` `.public_ip` and `[wireguard].endpoint_ip` |
-| The public honeypot: a profile (a coherent machine: services, ports, banners/versions) | `[honey.services.*]`, `[honey].node_id`, `[honey].cred_usernames`, `[roles.honey].dns_name` |
+| The public honeypot: a profile (a coherent machine: services, ports, banners/versions; Linux machines only — legacy-lamp, db-server, nas, dev-box, edge-device — since the decoy's TCP/IP stack is Linux and `nmap -O` says so) | `[honey.services.*]`, `[honey].node_id`, `[honey].cred_usernames`, `[roles.honey].dns_name` |
 | The internal canary: a profile | `[canary.services.*]` (smb and http always), `[canary].node_id`, `smb_share`, `smb_workgroup`, `smb_netbios_name` (its container name), `smb_server_string`, `decoy_files` |
 | The web front (an ordinary Caddy on Debian; TLS and error pages stay Caddy's defaults) | `[site.headers]`, `[site].strip_server_header`, `[site].encode`, `[roles.www].ping_limit_per_sec` |
 | Follows the names | `[defcon.expect_hosts]` (the new host name + the roles) |

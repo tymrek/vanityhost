@@ -611,7 +611,14 @@ VM on crash, which stays on 23.10 for now.
     - **gen-b passed (2026-12-03)** on a fresh VM: install.sh, 10-selftest, red team, idempotent
       second run, outside view (honeypot dev-box: http/8000 Apache 2.4.29, mysql, redis,
       ssh/2222 OpenSSH 7.4p1; www without Server). **compare passed**: headers and honeypots
-      differ. Next: Linux-only honey profiles (queue item 6), gen-a regenerated and re-run.
+      differ.
+    - **Linux-only decoy profiles (queue item 6, 2026-12-03):** windows-sql (MSSQL, RDP, IIS,
+      Microsoft FTP) replaced by db-server (Debian OpenSSH, MariaDB, Apache, vsFTPd);
+      test-new-config.py fails a Windows-only service or banner in the pool or in any of the
+      40 draws (shown to fail with the old pool). gen-a regenerated from the same input
+      (--avoid gen-b): edge-device / it-admin, all 35 drawn items differ from gen-b; the old
+      file kept as gen-a.windows-sql.toml.old (git-ignored). gen-a's lab run is next: needs
+      crash's tunnel for its new range (10.182.8.0/24).
     - **Tests never pass by not looking (2026-12-03):** tests/lib.sh (done_, mark/expect, EXIT
       trap), lab/testlib.sh (case_begin/end, expect, remote_absent, nonempty, finish), exact
       totals in the Python tests; 10-selftest's runner FAILs silent tests. Silent passes found
