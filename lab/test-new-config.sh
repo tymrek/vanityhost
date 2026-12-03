@@ -4,7 +4,7 @@
 # install.sh (the confirms as in M1) and passes 10-selftest (incl. 70-fingerprint) and the
 # red-team round; and from outside (crash) neither gives itself away and they don't look alike.
 #
-# usage: lab/test-new-config.sh [prepare|a|b|compare|all]     (default: all = the next step)
+# usage: lab/test-new-config.sh [prepare|a|b|outside-a|outside-b|compare|all]     (default: all = the next step)
 #   prepare  lab/vbox/build/gen-input.toml = lab/lab.toml with [admin].routed_networks set to
 #            crash's 10/8 routes and production's ranges; then gen-a.toml and gen-b.toml
 #            (tools/new-config, B --avoid A); offline: every drawn item differs
@@ -18,6 +18,8 @@
 #              - ns: an AXFR from crash (the lab's secondary) has no giveaway name; the lure
 #                name is there
 #            Needs crash's wg-lab for that config: if it isn't, prints the command and exits 3.
+#   outside-a | outside-b   only the outside view of the gen-X install that's on the VM now
+#            (after a fix to these checks; no reinstall). Doesn't mark the step done.
 #   compare  outside-a.txt and outside-b.txt differ (headers, Server token, honeypot banners)
 # Steps already done are remembered in lab/vbox/build/new-config.state; `all` runs the rest.
 #
@@ -92,23 +94,39 @@ print(c["roles"]["honey"]["public_ip"], c["roles"]["www"]["public_ip"], c["roles
       c["site"].get("canonical", "www"), str(c["site"].get("strip_server_header", False)).lower(), c["roles"]["honey"]["dns_name"])' "$cfg")
   local host=$DOMAIN; [[ -n $CANON ]] && host=$CANON.$DOMAIN
   "$HERE/route-guard.sh" "$HIP" >/dev/null && "$HERE/route-guard.sh" "$WIP" >/dev/null || { bad "route guard refused"; return; }
-  # the honeypot: every drawn service, as an outsider sees it
+  # the honeypot: every drawn service, as an outsider sees it (the list is read first, so a
+  # failure to read it is a FAIL, not zero checks)
+  if ! python3 -I -c '
+import sys, tomllib; c = tomllib.load(open(sys.argv[1], "rb"))
+n_on = 0
+for n, s in sorted(c["honey"]["services"].items()):
+    if s.get("enabled"):
+        want = s.get("version", "") if n == "ssh" else s.get("banner", "") if n in ("http", "ftp", "mysql") else ""
+        print(n, s["port"], want, sep="\t")
+        n_on += 1
+sys.exit(0 if n_on else 1)' "$cfg" > "$B/honey-svcs-$1.tsv"; then
+    bad "$1: couldn't read the drawn honeypot services from $cfg"
+  fi
   while IFS=$'\t' read -r svc port want; do
     local got
     case $svc in
       http) got=$(curl -s -m 5 -I "http://$HIP:$port/" | tr -d '\r' | grep -i '^server:' || true) ;;
-      *) got=$(timeout 5 bash -c "exec 3<>/dev/tcp/$HIP/$port; head -c 200 <&3" 2>/dev/null | tr -d '\0\r' | tr -c '[:print:]\n' '.' | head -n 2 || true) ;;
+      # what the service sends first, within 3 s (a socket read: `timeout … head` lost it, head
+      # buffers into the pipe and dies with it)
+      *) got=$(python3 -I -c '
+import socket, sys
+try:
+    s = socket.create_connection((sys.argv[1], int(sys.argv[2])), timeout=5); s.settimeout(3)
+    d = s.recv(200)
+except OSError:
+    d = b""
+sys.stdout.write(d.decode("latin-1"))' "$HIP" "$port" | tr -d '\0\r' | tr -c '[:print:]\n' '.' | head -n 2 || true) ;;
     esac
     printf 'honey %s/%s: %s\n' "$svc" "$port" "$(tr '\n' ' ' <<<"$got")" >> "$o"
     if grep -qiE "$GIVE" <<<"$got"; then bad "$1: honeypot $svc/$port gives itself away: $got"
     elif [[ -n $want && $got != *"$want"* ]]; then bad "$1: honeypot $svc/$port shows '$got', drawn '$want'"
     else ok "$1: honeypot $svc/$port: ${got:-(silent)}"; fi
-  done < <(python3 -I -c '
-import sys, tomllib; c = tomllib.load(open(sys.argv[1], "rb"))
-for n, s in sorted(c["honey"]["services"].items()):
-    if s.get("enabled"):
-        want = s.get("version", "") if n == "ssh" else s.get("banner", "") if n in ("http", "ftp", "mysql") else ""
-        print(f"{n}\t{s[\"port\"]}\t{want}")' "$cfg")
+  done < "$B/honey-svcs-$1.tsv"
   # www: headers, Server token, a 404, the certificate
   local hdr body cert
   hdr=$(curl -sk -m 10 -I --resolve "$host:443:$WIP" "https://$host/" | tr -d '\r')
@@ -181,6 +199,7 @@ STEP=${1:-all}
 case $STEP in
   prepare) prepare ;;
   a|b) install_one "$STEP" ;;
+  outside-a|outside-b) x=${STEP#outside-}; need_tunnel "$B/gen-$x.toml"; hr "gen-$x from outside (crash)"; outside "$x" ;;
   compare) compare ;;
   all)
     is_done prepare || prepare

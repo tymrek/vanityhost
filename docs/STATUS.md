@@ -602,7 +602,12 @@ VM on crash, which stays on 23.10 for now.
       Caddy host): it now checks what the config asks for; 70-fingerprint found "Thinkst
       Canary" in pip's download cache in both decoys: 07 installs with --no-cache-dir and
       removes /root/.cache/pip. On that VM, install.sh --from 07: 97 passed, 0 failed.
-      Run 3 (fresh VM) next.
+      Run 3 (fresh VM): **passed** — install.sh in 4 runs, 10-selftest, red team, a second
+      run changed nothing, www/404/TLS/AXFR from outside. The honeypot's outside checks had
+      not run (a Python 3.12-only f-string, the error swallowed); fixed (read first, a
+      failure is a FAIL; banners read with a socket: `timeout … head` lost them) and re-run
+      on that install with the new `outside-a` step: ftp 220 Microsoft FTP Service, http
+      Microsoft-IIS/10.0, mssql, rdp, telnet: all as drawn, nothing gives it away.
     - **The digest: written, offline test passing, lab test pending (2026-12-03).**
       `components/digest/vh-digest` (stdlib Python, runs on the operator's workstation like
       production's logmon-digest): `[llm].provider = none | ollama | openai-compatible |
