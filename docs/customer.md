@@ -28,11 +28,13 @@ your real details separately.
   exploration inside the server triggers an immediate alert.
 - **Who watches it:** your operator receives automated alerts and daily activity
   summaries, and can inspect live read-only log views from their workstation.
-- **Daily local snapshots, not yet off-box backups:** the server takes daily container
-  snapshots locally for short-term rollback (kept for 7 days by default). Automated
-  off-box backups of your site files are **Planned**
-  ([ROADMAP.md#p1--first-customer-pilot-between-m1-and-m2](ROADMAP.md#p1--first-customer-pilot-between-m1-and-m2));
-  keep a local copy of your own website files as well.
+- **Daily local snapshots (NOT backups):** the server takes daily container snapshots
+  locally for short-term rollback (kept for 7 days by default). **Local snapshots are not
+  backups** — they live on the same server and disk, so a disk failure or a compromise
+  can take them too. Your site is **not** backed up off the server automatically today;
+  off-box backups are **Planned**
+  ([ROADMAP.md#p1--first-customer-pilot-between-m1-and-m2](ROADMAP.md#p1--first-customer-pilot-between-m1-and-m2)).
+  Always keep your own copy of your website files.
 - **Customer status console (Planned):** a read-only Windows desktop view showing your
   own web traffic, blocked probes, DNS health and site status is **Planned**
   ([ROADMAP.md#p2--customer-console-after-p1](ROADMAP.md#p2--customer-console-after-p1)).
@@ -123,9 +125,10 @@ Automated monitoring runs continuously on your server, and alerts go to your ope
   containers, or anything touching the internal tripwire, your operator investigates
   immediately. If a compromise is ever confirmed, our policy is **never** to "clean up"
   and hope for the best: the operator preserves forensic logs, isolates the server,
-  rebuilds a clean server from scratch with brand-new keys and credentials, restores your
-  website files, and contacts you — including issuing fresh WireGuard credentials if you
-  had any.
+  rebuilds a clean server from scratch with brand-new keys and credentials, puts your
+  website files back from an off-server copy (automated off-box backups are **Planned**:
+  [ROADMAP.md#p1--first-customer-pilot-between-m1-and-m2](ROADMAP.md#p1--first-customer-pilot-between-m1-and-m2)),
+  and contacts you — including issuing fresh WireGuard credentials if you had any.
 
 ---
 
