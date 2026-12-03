@@ -51,6 +51,12 @@ struct Tab {
     filter: String,
     follow: bool,
     kind: Kind,
+    /// Scroll state, per tab: `pinned` = sitting at the newest line and staying there.
+    pinned: bool,
+    offset: f32,
+    view_h: f32,
+    /// A jump asked for by Home/End/PgUp/PgDn/arrows, applied on the next layout.
+    jump: Option<f32>,
 }
 
 #[derive(Default, Clone)]
@@ -446,7 +452,7 @@ impl App {
                     Kind::Stream => spawn_stream(remote, tx, children.clone(), ctx.clone()),
                     Kind::Every(s) => spawn_every(remote, s, tx, ctx.clone()),
                 }
-                Tab { title, lines: VecDeque::new(), next_seq: 0, picked: BTreeSet::new(), anchor: None, unread: 0, alert: false, seen_problems: String::new(), status: "starting".into(), rx, filter: String::new(), follow: true, kind }
+                Tab { title, lines: VecDeque::new(), next_seq: 0, picked: BTreeSet::new(), anchor: None, unread: 0, alert: false, seen_problems: String::new(), status: "starting".into(), rx, filter: String::new(), follow: true, kind, pinned: true, offset: 0.0, view_h: 0.0, jump: None }
             })
             .collect();
         spawn_health(health.clone(), ctx);
@@ -627,6 +633,7 @@ impl eframe::App for App {
         let mut pick_changed = false;
         let (pressed, down, released, ppos) =
             ctx.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down(), i.pointer.primary_released(), i.pointer.interact_pos()));
+        let mut clear_now = false;
         let drag_from = &mut self.drag_from;
         let drag_multi = &mut self.drag_multi;
         let mut new_filter: Option<String> = None;
@@ -658,10 +665,10 @@ impl eframe::App for App {
                 ui.add(egui::TextEdit::singleline(&mut t.filter).desired_width(260.0).hint_text("text to match"));
                 if t.kind == Kind::Stream {
                     ui.checkbox(&mut t.follow, "follow");
+                    // Emptying the buffer mid-frame would leave this frame's row list pointing
+                    // at lines that no longer exist (the 0.1.6 crash): clear after the frame.
                     if ui.button("clear").clicked() {
-                        t.lines.clear();
-                        t.picked.clear();
-                        t.anchor = None;
+                        clear_now = true;
                     }
                 }
                 ui.separator();
@@ -699,6 +706,36 @@ impl eframe::App for App {
                     t.picked = idx.iter().map(|&i| t.lines[i].0).collect();
                     pick_changed = true;
                 }
+                // Home/End/PageUp/PageDown/arrows scroll the log. End re-pins to the newest line.
+                let (home, end, pgup, pgdn, up, dn) = ui.input(|i| {
+                    (
+                        i.key_pressed(egui::Key::Home),
+                        i.key_pressed(egui::Key::End),
+                        i.key_pressed(egui::Key::PageUp),
+                        i.key_pressed(egui::Key::PageDown),
+                        i.key_pressed(egui::Key::ArrowUp),
+                        i.key_pressed(egui::Key::ArrowDown),
+                    )
+                });
+                let page = (t.view_h - 2.0 * ui.text_style_height(&egui::TextStyle::Monospace)).max(20.0);
+                let line = ui.text_style_height(&egui::TextStyle::Monospace).max(16.0) + ui.spacing().item_spacing.y;
+                if home {
+                    t.jump = Some(0.0);
+                    t.pinned = false;
+                }
+                if end {
+                    t.jump = None;
+                    t.pinned = true;
+                    t.follow = true;
+                }
+                for (hit, d) in [(pgup, -page), (pgdn, page), (up, -line), (dn, line)] {
+                    if hit {
+                        t.jump = Some((t.offset + d).max(0.0));
+                        if d < 0.0 {
+                            t.pinned = false;
+                        }
+                    }
+                }
                 if esc {
                     t.picked.clear();
                     t.anchor = None;
@@ -715,13 +752,27 @@ impl eframe::App for App {
             let row_h = ui.text_style_height(&egui::TextStyle::Monospace).max(16.0);
             let link = if self.dark { Color32::from_rgb(110, 170, 255) } else { Color32::from_rgb(20, 80, 200) };
             let hl = if self.dark { Color32::from_rgb(40, 70, 120) } else { Color32::from_rgb(180, 205, 245) };
-            // A selection freezes the view so the lines don't scroll out from under the mouse.
-            let dragging = ui.input(|i| i.pointer.primary_down());
-            let follow = t.follow && t.kind == Kind::Stream && t.picked.is_empty() && !text_sel && !dragging;
-            egui::ScrollArea::both()
-                .auto_shrink([false, false])
-                .stick_to_bottom(follow)
-                .show_rows(ui, row_h, idx.len(), |ui, range| {
+            // Following: a tab that sits at its newest line stays there, across new lines and
+            // tab switches. Scrolling up (wheel, scrollbar, keys) un-pins it; scrolling back to
+            // the bottom or pressing End pins it again. A selection freezes the view so lines
+            // don't move under the mouse; pinning resumes when it's cleared.
+            let frozen = !t.picked.is_empty() || text_sel;
+            // A wheel or touchpad scroll upwards over the log un-pins at once (smooth scrolling
+            // would otherwise deliver it in pieces too small to escape the pin).
+            if ui.ui_contains_pointer() && ui.input(|i| i.raw_scroll_delta.y > 0.0 || i.smooth_scroll_delta.y > 0.0) {
+                t.pinned = false;
+            }
+            let row_step = row_h + ui.spacing().item_spacing.y;
+            let content_h = (idx.len() as f32 * row_step - ui.spacing().item_spacing.y).max(0.0);
+            let bottom = (content_h - t.view_h).max(0.0);
+            let follow = t.follow && t.kind == Kind::Stream && t.pinned && !frozen;
+            let mut area = egui::ScrollArea::both().id_salt(t.title).auto_shrink([false, false]);
+            if let Some(y) = t.jump.take() {
+                area = area.vertical_scroll_offset(y.min(bottom));
+            } else if follow {
+                area = area.vertical_scroll_offset(bottom);
+            }
+            let out = area.show_rows(ui, row_h, idx.len(), |ui, range| {
                     let mut under: Option<u64> = None;
                     for row in range {
                         let i = idx[row];
@@ -741,7 +792,13 @@ impl eframe::App for App {
                         if let Some(p) = ppos {
                             if p.y >= resp.rect.top() && p.y < resp.rect.bottom() {
                                 under = Some(seq);
-                                if pressed && ui.max_rect().contains(p) {
+                                // Start a sweep only on the text, never on the scrollbars (which
+                                // float over the right and bottom edges of the view).
+                                let clip = ui.clip_rect();
+                                let sc = &ui.spacing().scroll;
+                                let bar = sc.bar_width + sc.bar_inner_margin + sc.bar_outer_margin + 4.0;
+                                let on_text = clip.contains(p) && p.x < clip.right() - bar && p.y < clip.bottom() - bar;
+                                if pressed && on_text {
                                     *drag_from = Some(seq);
                                     *drag_multi = false;
                                 }
@@ -832,12 +889,27 @@ impl eframe::App for App {
                         }
                     }
                 });
+            t.offset = out.state.offset.y;
+            t.view_h = out.inner_rect.height();
+            if !frozen {
+                // At (or within a line of) the bottom = pinned; anywhere else = reading history.
+                let content = out.content_size.y;
+                t.pinned = t.offset + t.view_h >= content - row_step * 1.5 || content <= t.view_h;
+            }
             if let Some(f) = new_filter {
                 t.filter = f;
                 t.picked.clear();
                 t.anchor = None;
             }
         });
+        if clear_now {
+            let t = &mut self.tabs[self.sel];
+            t.lines.clear();
+            t.picked.clear();
+            t.anchor = None;
+            t.pinned = true;
+            t.offset = 0.0;
+        }
         if let Some(text) = to_copy {
             ctx.copy_text(text);
         }
