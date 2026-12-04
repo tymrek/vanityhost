@@ -103,6 +103,17 @@ for n, line in enumerate(open(src), 1):
         print(f"line {n}: not a bare public key (options are added here, not taken from the file)", file=sys.stderr)
         bad += 1
         continue
+    if m.group(1) == "ssh-rsa":   # SR-26: no short RSA keys (ed25519 or a security key preferred)
+        import base64, struct
+        b, parts = base64.b64decode(m.group(2) + "=="), []
+        while b and len(parts) < 3:
+            (k,), b = struct.unpack(">I", b[:4]), b[4:]
+            parts.append(b[:k]); b = b[k:]
+        bits = len(parts[2].lstrip(b"\0")) * 8 if len(parts) == 3 else 0
+        if bits < 3072:
+            print(f"line {n}: an RSA key of {bits} bits: use ed25519 (or RSA >= 3072)", file=sys.stderr)
+            bad += 1
+            continue
     keys.append(f'restrict,command="/usr/bin/rrsync -ro {root}" {m.group(1)} {m.group(2)}{m.group(3) or ""}')
 if bad or not keys:
     print("no usable key" if not bad else "", file=sys.stderr)

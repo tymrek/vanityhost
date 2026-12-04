@@ -11,14 +11,16 @@
 #      on [logging].port, every address in the container: eth0 and lo; host name from the sender's source
 #      address via srchost.json, never from the message; anything from the honeypot that
 #      isn't opencanary or heartbeat goes to honey/untrusted.log under a program name
-#      defcon ignores), /etc/rsyslog.d/srchost.json, logrotate for [logging].remote_dir,
+#      defcon ignores), /etc/rsyslog.d/srchost.json; /etc/rsyslog.d/20-local.conf: logmon's
+#      own events (the senders' [logging.forward] filter) into remote_dir/logmon/, where
+#      defcon reads them (SR-02); logrotate for [logging].remote_dir,
 #      and the local log caps (journald SystemMaxUse, /etc/logrotate.d/rsyslog, logrotate
 #      hourly). [logging].remote_dir: root:adm 0750. A drop-in orders rsyslog after
 #      network-online.target: without it, after a reboot rsyslog starts before eth0 has
 #      its address, the bind fails and it runs on without a listener.
 #   3. rsyslogd -N1 validates the new configuration before anything is restarted; on
 #      failure the previous files are put back and nothing restarts.
-#   4. Restarts only what changed: rsyslog for 10-receive.conf (a HUP for srchost.json
+#   4. Restarts only what changed: rsyslog for 10-receive.conf or 20-local.conf (a HUP for srchost.json
 #      alone: the lookup table reloads on HUP), systemd-journald for its cap, logrotate.timer
 #      for its drop-in. Then checks rsyslog listens on [logging].port.
 #   defcon (08-defcon) and the senders' forwarding (07-roles) are separate phases.
@@ -39,7 +41,7 @@ C=$VH_CT_LOGMON
 IP=$VH_ROLES_LOGMON_BACKNET_IP
 PORT=$VH_LOGGING_PORT
 RDIR=$VH_LOGGING_REMOTE_DIR
-RSY=(/etc/rsyslog.d/10-receive.conf /etc/rsyslog.d/srchost.json)
+RSY=(/etc/rsyslog.d/10-receive.conf /etc/rsyslog.d/20-local.conf /etc/rsyslog.d/srchost.json)
 
 preconditions() {
   [[ ${VH_ROLES_LOGMON_ENABLED:-1} == 1 ]] || fail "roles.logmon is disabled: logmon is required"
@@ -57,6 +59,7 @@ do_apply() {
 
   local recv=0 table=0 journal=0 timer=0
   ct_install_file "$C" logmon /etc/rsyslog.d/10-receive.conf && recv=1
+  ct_install_file "$C" logmon /etc/rsyslog.d/20-local.conf && recv=1
   ct_install_file "$C" logmon /etc/rsyslog.d/srchost.json && table=1
   # rsyslog after network-online: otherwise, after a reboot, the bind to $IP fails and
   # rsyslog runs on without the listener. Takes effect at the next start.

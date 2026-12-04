@@ -6,20 +6,22 @@
 N=@@{default_lines}; W=0
 while [ $# -gt 0 ]; do
   case "$1" in
-    -n) N="${2:-}"; shift 2 ;;
+    -n) [ $# -ge 2 ] || { N=x; break; }; N="$2"; shift 2 ;;   # SR-25: no count = usage, not a loop
     -w) W=1; shift ;;
     *)  N=x; break ;;
   esac
 done
 [[ "$N" =~ ^[0-9]+$ ]] || { echo "usage: $(basename "$0") [-w] [-n COUNT]" >&2; exit 2; }
-tail -n "$N" -F @@{www_access_log} 2>/dev/null |
-  jq -r --unbuffered '
+# read inside the container (SR-19): a symlink planted there resolves in the container, never
+# against the host's files (host root used to tail the rootfs path)
+incus exec --mode=non-interactive @@{ct_www} -- tail -n "$N" -F @@{caddy_access_log} 2>/dev/null |
+  jq -r --unbuffered 'def c: tostring | gsub("[\u0000-\u001f\u007f-\u009f]"; "?"); # control characters (ESC: terminal escapes) never reach the terminal (SR-20)
     [ (.ts|floor|strflocaltime("%H:%M:%S")),
-      .request.remote_ip,
+      (.request.remote_ip|c),
       (.status|tostring),
-      .request.method,
-      .request.uri,
-      (.request.headers["User-Agent"][0] // "-") ] | @tsv' |
+      (.request.method|c),
+      (.request.uri|c),
+      (.request.headers["User-Agent"][0] // "-" | c) ] | @tsv' |
   gawk -F'\t' -v wide="$W" '{
       c = ($3 ~ /^5/) ? "\033[31m" : ($3 ~ /^4/) ? "\033[33m" : "\033[32m";
       uri = $5; ua = $6

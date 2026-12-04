@@ -2,9 +2,10 @@
 # scopelog: live telescope view, one line per probe
 # usage: scopelog  (last @@{default_lines}, then live)  |  scopelog -n 50  |  scopelog -n 0 (live only)
 [ "$(id -u)" -ne 0 ] && exec sudo "$0" "$@"
-N=@@{default_lines}; [ "$1" = "-n" ] && N="$2"
+N=@@{default_lines}
+case $# in 0) ;; 2) [ "$1" = "-n" ] && N="$2" || N=x ;; *) N=x ;; esac   # SR-25: nothing else accepted
 [[ "$N" =~ ^[0-9]+$ ]] || { echo "usage: $(basename "$0") [-n COUNT]" >&2; exit 2; }
-journalctl -k -f -n "$N" -g 'TELESCOPE|FWD-DROP|HONEY-OUT' -o short-iso --no-pager 2>/dev/null |
+journalctl -k -f -n "$N" -g 'TELESCOPE|FWD-DROP|HONEY-OUT|HONEY-IN|CANARY-OUT' -o short-iso --no-pager 2>/dev/null |
   gawk '
   BEGIN {
     svc[21]="ftp"; svc[22]="ssh"; svc[23]="telnet"; svc[25]="smtp"; svc[53]="dns"; svc[80]="http";
@@ -16,7 +17,7 @@ journalctl -k -f -n "$N" -g 'TELESCOPE|FWD-DROP|HONEY-OUT' -o short-iso --no-pag
   }
   {
     t = substr($1, 12, 8)
-    tag = ($0 ~ /HONEY-OUT/) ? "HONEY-OUT" : ($0 ~ /FWD-DROP/) ? "FWD-DROP " : "scope    "
+    tag = ($0 ~ /HONEY-OUT/) ? "HONEY-OUT" : ($0 ~ /HONEY-IN/) ? "HONEY-IN " : ($0 ~ /CANARY-OUT/) ? "CANARY   " : ($0 ~ /FWD-DROP/) ? "FWD-DROP " : "scope    "
     src=""; dst=""; proto=""; dpt="";
     if (match($0, /SRC=[0-9.]+/))   src   = substr($0, RSTART+4, RLENGTH-4)
     if (match($0, /DST=[0-9.]+/))   dst   = substr($0, RSTART+4, RLENGTH-4)
@@ -24,7 +25,7 @@ journalctl -k -f -n "$N" -g 'TELESCOPE|FWD-DROP|HONEY-OUT' -o short-iso --no-pag
     if (match($0, /DPT=[0-9]+/))    dpt   = substr($0, RSTART+4, RLENGTH-4)
     n = split(dst, o, "."); last = "." o[n]
     name = (dpt in svc) ? svc[dpt] : ""
-    c = (tag ~ /HONEY-OUT/) ? "\033[41;97m" : (tag ~ /FWD/) ? "\033[35m" : "\033[36m"
+    c = (tag ~ /HONEY|CANARY/) ? "\033[41;97m" : (tag ~ /FWD/) ? "\033[35m" : "\033[36m"
     printf "%s  %s%s\033[0m  %-15s -> %-4s  %-4s %-5s %s\n", t, c, tag, src, last, proto, dpt, name
     fflush()
   }'

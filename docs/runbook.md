@@ -92,7 +92,10 @@ public honeypot is for the internet.
 ## internal-blocked
 
 **Fires:** the bridge isolation table dropped a **unicast** packet between containers
-(`FWD-DROP` with a container source): DEFCON 2. From a WireGuard source it is DEFCON 3.
+(`FWD-DROP` with a container source): DEFCON 2. Since 0.6.0 also: a container sent the
+**host itself** something other than DHCP and DNS (the input chain, SR-09), and any IPv6
+link-local source (the bridges have no IPv6, so only a container can send one: SR-18).
+From a WireGuard source (a peer on a host port other than SSH) it is DEFCON 3.
 Multicast and broadcast never count (dropped unlogged).
 **Means:** a container tried to reach another container (or port) it may not — lateral
 movement, or a misconfiguration (a new service talking to another without a rule).
@@ -118,6 +121,17 @@ replies are dropped unlogged since 2026-12-01; DNS and NTP are ignored).
 **Do:** `honeylog` and `incus exec honey -- ss -tnp`. OpenCanary itself never connects out;
 an outbound SYN means something else runs in the container. Stop the container, snapshot
 it, rebuild it (07-roles recreates it from the pinned environment).
+
+## honeypot-to-host
+
+**Fires (defcon ≥ 0.6.0, DEFCON 2):** the honeypot sent the **host** something (`HONEY-IN`,
+the input chain): anything but its DHCP. The honeynet has no DNS (`dns.mode=none`, SR-16),
+so a DNS query from the honeypot is HONEY-IN too.
+**Means:** OpenCanary never talks to the host. A port scan of the host's honeynet address,
+SSH, DNS lookups (something in the container trying to resolve a name to phone home): a
+compromised honeypot looking for a way out.
+**Do:** as [honeypot-egress](#honeypot-egress): `honeylog`, `incus exec honey -- ss -tnup`
+and its processes, then stop it (`incus stop honey`), snapshot it, rebuild it (07-roles).
 
 ## ssh-fail-untrusted
 
@@ -146,9 +160,63 @@ container.
 its `[[expected_accounts]]` entry doesn't have, renamed one, or added any account to a
 privileged group (`sudo`, `root`, `shadow`, `adm`, `incus`, `incus-admin`, …) other than the
 phases' own (`[[expected_groups]]`: the admin user in `sudo`, `defcon` in `adm`). A change to
-the expected value (08-defcon setting spool's home) is DEFCON 4.
+the expected value (08-defcon setting spool's home) is DEFCON 4. Since 0.6.0 (SR-07) also
+for **any other account**: a login shell (not `nologin`/`false`), a home under `/root`, or
+UID 0 is DEFCON 2 (`usermod -s /bin/bash nobody` is a classic backdoor); its other changes
+(a rename, another UID) DEFCON 4.
 **Do:** `journalctl -t usermod` and `getent passwd <name>` / `id <name>` where it happened.
 Not your change: treat as compromise of that host or container.
+
+## group-modified
+
+**Fires (defcon ≥ 0.6.0):** `gpasswd`, `groupadd`, `groupmod` or `groupdel` changed a group
+(SR-06). **DEFCON 2:** an account added to a privileged group (`sudo`, `root`, `shadow`,
+`adm`, `incus`, `incus-admin`, …) that isn't in `[[expected_groups]]`, a group renamed to or
+from a privileged name or given GID 0, a new group with GID 0, a privileged group deleted.
+**DEFCON 4:** anything else (a package's new system group, a member removed).
+**Do:** `journalctl -t gpasswd -t groupadd -t groupmod -t groupdel` and `getent group <g>`
+where it happened. A privileged membership you didn't make: treat as compromise of that host
+or container (`gpasswd -a x sudo` is a root shell's way to persist).
+
+## password-changed
+
+**Fires (defcon ≥ 0.6.0):** `passwd`, `chpasswd` or `usermod -p` changed a password field
+(SR-06). **DEFCON 2:** root's, or an expected account's (vanityhost's accounts log in by key
+only; their password field is `*`). **DEFCON 3:** any other account; also `usermod -p` on any
+account (09-viewers and 11-backup lock their new accounts with `usermod -p '*'` once, at
+install: that line is expected then and only then).
+**Do:** `journalctl -t passwd -t chpasswd -t usermod` and `getent shadow <user> | cut -d: -f2`
+(`*` or `!…` = locked). A password on an account that should have none is a way back in:
+lock it (`usermod -p '*' <user>`), find who set it.
+
+## su-session
+
+**Fires (defcon ≥ 0.6.0):** `su` opened a session (SR-06). **DEFCON 2** to root, **DEFCON 3**
+to any other user; a failed `su` is DEFCON 3. vanityhost never uses `su` (the phases use
+`runuser`, which logs nothing here).
+**Do:** `journalctl -t su`: who, to whom, from which session. Not you: who has a shell there?
+
+## sudo-denied
+
+**Fires (defcon ≥ 0.6.0, DEFCON 2):** sudo refused a user who isn't in sudoers, or a command
+sudoers doesn't allow them (`user NOT in sudoers`, `command not allowed`) (SR-06). Before 0.6.0
+these were silent: only a sudoer's wrong password raised [sudo-fail](#sudo-fail).
+**Means:** someone with a shell as that user tried root. The viewer user can't get here
+(vh-view runs `sudo -n` only for its listed commands); a web or DNS service account can.
+**Do:** `journalctl -t sudo` on that host: the user, the TTY, the command. Then that user's
+processes (`ps -u <user> f`) and how they got a shell.
+
+## sudo-unexpected
+
+**Fires (defcon ≥ 0.6.0, DEFCON 2):** a sudo **ran** that `[[expected_sudo]]` doesn't list
+(SR-06; [docs/security-review.md §2a](security-review.md)): the admin user may run anything
+on the host, each viewer user exactly its viewer commands, nothing in a container. root's own
+sudo is never scored. The list is rendered from the config by lib/render.py (01-base's admin
+user, 09-viewers' commands); an operator adding a sudoer by hand gets this page until the list
+says so.
+**Do:** `journalctl -t sudo`: who ran what. A viewer running anything but a viewer, or any
+sudo in a container: that account is compromised (the viewer key: see
+[vh-view-refused](#vh-view-refused) step 3).
 
 ## user-deleted
 
@@ -365,15 +433,33 @@ the secondary's status page; a manual NOTIFY: `incus exec ns -- rndc notify <zon
 A zone transfer or NOTIFY failed (named's log via dnscheck). Same checks as
 `dns-secondary-stale`.
 
+## unknown-log-program
+
+**Fires (defcon ≥ 0.6.0, DEFCON 3):** a program logs into logmon that no defcon rule handles
+and `[defcon].ignore_programs` doesn't list (SR-15, the rename guard; keyed `host:program`,
+so each pair raises once per `suppress_hours`). The self-test (50-defcon) fails on the same
+condition over the last 24 h.
+**Means:** a daemon renamed by an upgrade (Debian 13's `sshd` → `sshd-session` made defcon
+blind to logins until 0.4.5), or a new service. Either way defcon reads nothing from it now.
+**Do:** `incus exec logmon -- tail /var/log/remote/<host>/<program>.log`. A renamed daemon
+whose old name a rule handles: a defcon fix (match the new name too), with real lines from
+the lab. Chatter with no security meaning: add it to `[defcon].ignore_programs` with a
+one-line reason (config.example.toml shows the form), re-run 08-defcon. Never ignore a
+program that logs authentication, accounts, sudo/su, or a decoy.
+
 ## sudo-fail
 
-A sudo password failure on a host or container. You (a typo)? Otherwise someone with a
-shell is trying root: find the session (`journalctl -t sudo`).
+A sudo password failure by a sudoer on a host or container. You (a typo)? Otherwise someone
+with a shell is trying root: find the session (`journalctl -t sudo`). A user who isn't a
+sudoer gets [sudo-denied](#sudo-denied) (DEFCON 2) instead.
 
 ## znc-auth-fail
 
 Failed logins to ZNC (reachable over WireGuard only). A client with an old password, or
-a WireGuard peer guessing. Check the source address.
+a WireGuard peer guessing. Check the source address. ZNC logs nothing about failed logins on
+its own: 07-roles loads its `adminlog` module with target syslog (SR-03), which writes
+`[<user>] failed to login from <address>`. No such lines at all while clients connect: check
+`LoadModule = adminlog` in the container's znc.conf and `moddata/adminlog/.registry`.
 
 ## multi-vector
 
@@ -607,7 +693,10 @@ in the host's auth log (`journalctl -t vh-view`, auth.warning), forwarded to log
 viewer user (09-viewers) asked for something other than one of the six viewers with their
 own arguments.
 
-**Severity:** none by itself (no page). It means one of:
+**Severity** (defcon ≥ 0.6.0, rule `vh-view-refused`, SR-01): **DEFCON 4** for a plain
+mismatch from a trusted address (a viewer name or flag this host doesn't have); **DEFCON 2**
+for probing (an empty request, characters vh-view refuses, a shell tool like `id` or `bash`)
+or any request from an untrusted address. Before 0.6.0 nothing scored it. It means one of:
 
 1. **A client mismatch** (most common): a clusterwatch version that sends a command or flag
    this host's vh-view doesn't know, or a typo in a manual `ssh viewer@… <command>`.

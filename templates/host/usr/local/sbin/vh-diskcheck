@@ -264,7 +264,7 @@ def main():
         ct, dest = s["logmon"], s["out_dir"].rstrip("/") + "/disk.json"
         ok = subprocess.run(["incus", "file", "push", "-q", "--mode", "0640", os.path.join(STATE_DIR, "disk.json"),
                              f"{ct}{dest}.new"], capture_output=True).returncode == 0
-        ok = ok and subprocess.run(["incus", "exec", ct, "--", "sh", "-c", 'chown defcon:defcon "$1.new" && mv -f "$1.new" "$1"',
+        ok = ok and subprocess.run(["incus", "exec", ct, "--", "sh", "-c", 'chown "defcon:$(stat -c %G "${1%/*}")" "$1.new" && mv -f "$1.new" "$1"',
                                     "sh", dest], capture_output=True).returncode == 0
         if not ok:
             log("WARN", run, "logmon", metric="push", note="disk.json-not-pushed")

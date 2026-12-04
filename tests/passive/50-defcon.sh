@@ -14,6 +14,31 @@ lvl=$(ct logmon cat "$VH_DEFCON_STATE_DIR/level" 2>/dev/null)
 ct logmon systemctl start defcon-heartbeat.service >/dev/null 2>&1 || true
 age=$(( $(date +%s) - $(ct logmon stat -c %Y "$VH_DEFCON_OUT_DIR/heartbeat" 2>/dev/null || echo 0) ))
 [[ $age -lt 300 ]] && ok "defcon heartbeat fresh (${age}s)" || bad "defcon heartbeat ${age}s old"
+# SR-17: the pull user reads the summaries (positive control: the heartbeat) and nothing of
+# defcon's: not the alerts file (webhook, ntfy topic), and it is in no group but its own
+pu=${VH_DEFCON_PULL_USER:-spool}
+if [[ -z ${VH_DEFCON_PULL_AUTHORIZED_KEYS_FILE:-} ]]; then skip "no defcon pull user configured"
+elif ! ct logmon id -u "$pu" >/dev/null 2>&1; then bad "pull user $pu missing"
+else
+  ct logmon runuser -u "$pu" -- test -r "$VH_DEFCON_OUT_DIR/heartbeat" &&
+    ok "$pu reads $VH_DEFCON_OUT_DIR/heartbeat" || bad "$pu can't read the summaries in $VH_DEFCON_OUT_DIR"
+  ct logmon test -f "$VH_SECRETS_ALERTS_FILE" || bad "alerts file $VH_SECRETS_ALERTS_FILE missing: the next check would prove nothing"
+  if ct logmon runuser -u "$pu" -- cat "$VH_SECRETS_ALERTS_FILE" >/dev/null 2>&1; then bad "$pu can read the alerts file (SR-17)"
+  else ok "$pu can't read the alerts file"; fi
+  g=$(ct logmon id -Gn "$pu" 2>/dev/null)
+  [[ $g == "$pu" ]] && ok "$pu is in group $pu only" || bad "$pu groups: '$g' (expected '$pu' only)"
+fi
+# SR-15, the rename guard: every program that logged into logmon in the last 24 h is handled
+# by a defcon rule or in ignore_programs (else defcon raises unknown-log-program)
+known=$(ct logmon runuser -u defcon -- /usr/local/bin/defcon --config /etc/defcon/defcon.toml --programs 2>/dev/null | awk '{print $2}')
+progs=$(ct logmon find "$VH_LOGGING_REMOTE_DIR" -mindepth 2 -maxdepth 2 -name '*.log' -mmin -1440 -printf '%f\n' 2>/dev/null | sed 's/\.log$//' | sort -u)
+if [[ $(wc -l <<<"$known") -lt 10 ]]; then bad "defcon --programs gave $(grep -c . <<<"$known") names (a defcon < 0.6.0?): the rename guard can't be checked"
+elif [[ -z $progs ]]; then bad "no program logged into $VH_LOGGING_REMOTE_DIR in 24 h: nothing to check"
+else
+  unk=$(grep -vxF -f <(printf '%s\n' "$known") <<<"$progs" | tr '\n' ' ')
+  [[ -z $unk ]] && ok "rename guard: all $(wc -l <<<"$progs") programs logging to logmon are known to defcon" ||
+    bad "programs no defcon rule handles and not in ignore_programs: $unk(docs/runbook.md#unknown-log-program)"
+fi
 es=$(ct logmon systemctl show -p ExecStart --value defcon 2>/dev/null)
 if [[ $es != *defcon* ]]; then bad "can't read defcon's ExecStart"
 elif [[ $es == *--dry-run* ]]; then skip "defcon runs with --dry-run (alerts are not sent: the lab)"

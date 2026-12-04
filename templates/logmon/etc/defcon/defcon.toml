@@ -34,6 +34,9 @@ disk_overdue_minutes = @@{defcon_disk_overdue}
 updates_overdue_hours = @@{defcon_updates_overdue}
 
 honey_out_ignore_ports = @@{defcon_honey_out_ignore_ports}
+# 0.6.0 (SR-15): programs that log but carry no signal ([defcon].ignore_programs); any other
+# program no rule handles is unknown-log-program (DEFCON 3)
+ignore_programs = @@{defcon_ignore_programs}
 
 # Request URI substrings (lowercase) that mark a probe.
 @@{defcon_attack_paths}

@@ -101,6 +101,11 @@ def bind_list(items):
     return "{ " + "".join(f"{i}; " for i in items) + "}"
 
 
+# [defcon].ignore_programs when the config has none: the same list, with its reasons, as
+# config.example.toml (SR-15)
+DEFCON_IGNORE_PROGRAMS = ["runuser", "systemd-logind", "(systemd)", "(sd-pam)", "unix_chkpwd", "honey-untrusted"]
+
+
 def toml_list(items):
     return "[" + ", ".join(json.dumps(i) if isinstance(i, str) else str(i) for i in items) + "]"
 
@@ -167,7 +172,6 @@ def build(cfg, serial):
     honey_bridge = r("honeynet.bridge")
     block = ipaddress.ip_network(r("uplink.block"))
     pool = r("incus.storage_pool")
-    rootfs = lambda c: f"/var/lib/incus/storage-pools/{pool}/containers/{c}/rootfs"  # noqa: E731
     logmon_ip = r("roles.logmon.backnet_ip")
     log_port = r("logging.port")
     remote_dir = r("logging.remote_dir").rstrip("/")
@@ -191,6 +195,10 @@ def build(cfg, serial):
         sshd_kbd=yn(r("host.sshd.kbd_interactive_authentication")),
         sshd_root=yn(r("host.sshd.permit_root_login")),
         sshd_x11=yn(r("host.sshd.x11_forwarding")),
+        sshd_tcp_fwd=yn(g("host.sshd.allow_tcp_forwarding", False)),
+        sshd_auth_methods=("AuthenticationMethods publickey"
+                           if not r("host.sshd.password_authentication") and not r("host.sshd.kbd_interactive_authentication")
+                           else "# AuthenticationMethods: passwords are enabled ([host.sshd])"),
         # the restricted viewer user (09-viewers) logs in too; its forced command is vh-view
         sshd_allow_users=" ".join([r("host.admin_user")] + (
             [g("viewers.user")] if g("viewers.install", True) and g("viewers.user") else []) + (
@@ -246,8 +254,14 @@ def build(cfg, serial):
                   f"ip saddr $CANARY {canary_out}",
                   "ip saddr $CANARY drop"]
     if on("honey"):
-        inp_honey = [f'iifname "{honey_bridge}" udp dport {{ 53, 67 }} accept',
-                     f'iifname "{honey_bridge}" tcp dport 53 accept']
+        # the honeypot gets DHCP from the host (its fixed lease) and nothing else: no DNS
+        # (the honeynet has dns.mode=none: SR-16), and every other packet to the host is
+        # HONEY-IN (defcon: honeypot-to-host, DEFCON 2) and dropped (SR-14)
+        inp_honey = [f'iifname "{honey_bridge}" meta nfproto ipv4 udp dport 67 accept   # the honeypot\'s DHCP (its fixed lease)',
+                     f'iifname "{honey_bridge}" meta pkttype != unicast drop',
+                     f'iifname "{honey_bridge}" limit rate {fw("honey_out_log_per_sec")}/second '
+                     f'log prefix "HONEY-IN: " level info',
+                     f'iifname "{honey_bridge}" drop']
         fwd_honey = [f'iifname "{honey_bridge}" ip daddr $LOGMON tcp dport {log_port} accept',
                      # stale honeypot replies (no SYN, or SYN+ACK to a gone session) are not
                      # egress attempts: drop them unlogged so they don't page honeypot-egress
@@ -274,7 +288,8 @@ def build(cfg, serial):
     if wgf("logmon_ssh"):
         fwd_wg.append(f'iifname "{wg_if}" ip daddr $LOGMON tcp dport 22 accept     # crash pulls the log spool')
     if wgf("ping"):
-        fwd_wg.append(f'iifname "{wg_if}" icmp type echo-request accept')
+        # SR-27: the containers on the backnet only (not the honeypot, not the internet)
+        fwd_wg.append(f'iifname "{wg_if}" ip daddr {r("backnet.cidr")} icmp type echo-request accept')
     ping = g("roles.www.ping_limit_per_sec", 0) if on("www") else 0
     ctx.update(
         public_defines=[f"define {n:<6} = {a:<18} # {c}" for n, a, c in pub_defs],
@@ -288,9 +303,11 @@ def build(cfg, serial):
         input_honeynet=inp_honey,
         input_wg_ssh=(f'iifname "{wg_if}" tcp dport 22 accept                    # SSH over WireGuard'
                       if wgf("ssh_to_host") else ""),
+        input_wg_ping=(f'iifname "{wg_if}" icmp type echo-request accept         # ping the host over WireGuard'
+                       if wgf("ping") else ""),
         input_break_glass=(f"iifname $PUBIF ip saddr {r('admin.home_ip')} ip daddr {host_ip} tcp dport 22 accept"
                            if g("admin.home_ssh_fallback", False) else ""),
-        input_ping=(f"ip daddr $IP_WWW icmp type echo-request limit rate {ping}/second accept" if ping else ""),
+        input_ping=(f"iifname $PUBIF ip daddr $IP_WWW icmp type echo-request limit rate {ping}/second accept" if ping else ""),
         telescope_rate=fw("telescope_log_per_sec"), fwd_drop_rate=fw("fwd_drop_log_per_sec"),
         isolate_rate=fw("isolate_log_per_sec"),
         forward_honeynet=fwd_honey, forward_dnat=dnat, forward_wg=fwd_wg, nat_rules=nat,
@@ -299,7 +316,10 @@ def build(cfg, serial):
 
     # ---- logging: forward, caps, heartbeat
     fac = [f'$syslogfacility-text == "{f}"' for f in r("logging.forward.facilities")]
-    prog = [f'$programname == "{p}"' for p in g("logging.forward.programs", [])]
+    progs = list(g("logging.forward.programs", []))
+    if "sshd" in progs:   # SR-04: OpenSSH 10 (Debian 13) logs logins as these, not sshd
+        progs += [p for p in ("sshd-session", "sshd-auth") if p not in progs]
+    prog = [f'$programname == "{p}"' for p in progs]
     terms = fac + prog
     if not terms:
         raise RenderError("logging.forward: no facilities or programs to forward")
@@ -339,7 +359,7 @@ def build(cfg, serial):
                   for i, (a, n) in enumerate(srch)]
     rr = lambda k: r(f"logging.receive_rotate.{k}")  # noqa: E731
     ctx.update(
-        srchost_entries=srch_lines,
+        srchost_entries=srch_lines, logmon_src_name="logmon",   # srchost's name for logmon's address
         remote_frequency=rr("frequency"), remote_maxsize=rr("maxsize"), remote_rotate=rr("rotate"),
         remote_compress=["compress", "delaycompress"] if rr("compress") else [],
     )
@@ -419,6 +439,22 @@ def build(cfg, serial):
     for h, n, lo, hi, home, sh, by in acc:
         acc_lines += ["", f"[[expected_accounts]]   # {by}", f'host    = "{h}"', f'name    = "{n}"',
                       f"uid_min = {lo}", f"uid_max = {hi}", f'home    = "{home}"', f'shell   = "{sh}"']
+    # the viewer commands (09-viewers: sudoers allows exactly these), shared with manifest()
+    vcmds = []
+    if g("viewers.install", True):
+        vcmds = (["weblog"] if on("www") else []) + ["scopelog"] + (["honeylog"] if on("honey") else []) + ["attackcheck", "defconlog"]
+        if on("ns") and g("viewers.dnscheck.enabled", True):
+            vcmds.append("dnscheck")
+    ctx["viewer_cmds"] = vcmds
+    # defcon >= 0.6.0: the sudo vanityhost expects (docs/security-review.md §2a): the admin
+    # user anything on the host; each viewer user exactly the viewer commands. Nothing in a
+    # container. Any other sudo that runs is DEFCON 2 sudo-unexpected.
+    sudo = [(hostname, r("host.admin_user"), [], "01-base: the admin user")]
+    if vcmds and g("viewers.user", ""):
+        sudo.append((hostname, g("viewers.user"), [f"/usr/local/bin/{n}" for n in vcmds], "09-viewers: sudoers.d/viewers"))
+    for h, u, cmds, by in sudo:
+        acc_lines += ["", f"[[expected_sudo]]   # {by}", f'host     = "{h}"', f'user     = "{u}"',
+                      "commands = " + (toml_wrapped(cmds) if cmds else "[]   # any")]
     grp = [(hostname, r("host.admin_user"), "sudo", "01-base"), ("logmon", "defcon", "adm", "08-defcon")]
     for h, n, gr, by in grp:
         acc_lines += ["", f"[[expected_groups]]   # {by}", f'host  = "{h}"', f'name  = "{n}"', f'group = "{gr}"']
@@ -435,6 +471,7 @@ def build(cfg, serial):
                                          "d2_repeat_minutes", "d2_escalate_minutes",
                                          "d1_repeat_minutes", "ack_poll_seconds", "keep_days")},
         defcon_honey_out_ignore_ports=toml_list(d("honey_out_ignore_ports")),
+        defcon_ignore_programs=toml_wrapped(g("defcon.ignore_programs", DEFCON_IGNORE_PROGRAMS)),
         # 11-backup: the pull user's completed sessions are the pulls (defcon >= 0.4.4)
         defcon_backup=[
             "# backup-overdue: no completed pull by this user for this long (defcon >= 0.4.4)",
@@ -506,7 +543,7 @@ def build(cfg, serial):
         s = lambda k: r(f"site.{k}")        # noqa: E731
         canon = g("site.canonical", "")
         site_name = f"{canon}.{domain}" if canon else domain
-        apex_block = ([f"{domain} {{", f"\tredir https://{site_name}{{uri}} permanent", "}", ""]
+        apex_block = ([f"{domain} {{", f"\tredir https://{site_name}{{uri}} permanent", "\timport access_log", "}", ""]
                       if canon and g("site.apex_redirect", True) else [])
         headers = [f"{k} {json.dumps(v)}" for k, v in g("site.headers", {}).items()]
         if g("site.strip_server_header", False):
@@ -549,8 +586,6 @@ def build(cfg, serial):
             ac_web_tail=vw("attackcheck_web_tail_lines"), ac_honey_tail=vw("attackcheck_honey_tail_lines"),
             ac_sample=vw("attackcheck_bandwidth_sample"), weblog_uri_width=vw("weblog_uri_width"),
             weblog_ua_width=vw("weblog_ua_width"),
-            www_access_log=rootfs(g("roles.www.name", "www")) + r("site.access_log.path") if on("www") else "",
-            honey_log_path=rootfs(g("roles.honey.name", "honey")) + r("honey.log_file") if on("honey") else "",
         )
         if on("ns") and g("viewers.dnscheck.enabled", True):
             ctx.update(ns_ip=r("roles.ns.backnet_ip"), dns_stale_min=vw("dnscheck.stale_minutes"),
@@ -619,15 +654,8 @@ def manifest(cfg, ctx, roles):
     if g("host.admin_shell", ""):
         add(h, "/usr/local/bin/ctinit", "host/usr/local/bin/ctinit", "0755")
     if g("viewers.install", True):
-        names = []
-        if on("www"):
-            names.append("weblog")
-        names.append("scopelog")
-        if on("honey"):
-            names.append("honeylog")
-        names += ["attackcheck", "defconlog"]
-        if on("ns") and g("viewers.dnscheck.enabled", True):
-            names.append("dnscheck")
+        names = list(ctx["viewer_cmds"])
+        if "dnscheck" in names:
             add(h, "/etc/systemd/system/dnscheck.service", "host/etc/systemd/system/dnscheck.service")
             add(h, "/etc/systemd/system/dnscheck.timer", "host/etc/systemd/system/dnscheck.timer")
         for n in names:
@@ -645,7 +673,11 @@ def manifest(cfg, ctx, roles):
             ctx["viewer_sudo_lines"] = ([
                 "# the restricted viewer user: its only command is /usr/local/bin/vh-view (forced in",
                 "# authorized_keys), which validates the request and runs one of these (09-viewers)",
-                f"{vu} ALL=(root) NOPASSWD: {paths}"] if vu else [])
+                # SR-25: explicit defaults, and dnscheck without arguments (vh-view never passes
+                # any; --syslog is the timer's, as root)
+                f'Defaults:{vu} env_reset, secure_path="/usr/sbin:/usr/bin:/sbin:/bin", !mail_badpass',
+                f"{vu} ALL=(root) NOPASSWD: " + ", ".join(
+                    f"/usr/local/bin/{n}" + (' ""' if n == "dnscheck" else "") for n in names)] if vu else [])
             add(h, "/etc/sudoers.d/viewers", "host/etc/sudoers.d/viewers", "0440")
         ctx["ac_web"] = fill(tpl("_parts/attackcheck-web.sh"), ctx, "attackcheck-web").rstrip("\n") if on("www") else ""
         ctx["ac_honey"] = fill(tpl("_parts/attackcheck-honey.sh"), ctx, "attackcheck-honey").rstrip("\n") if on("honey") else ""
@@ -689,6 +721,7 @@ def manifest(cfg, ctx, roles):
         common("honey")
     lm = "logmon"
     add(lm, "/etc/rsyslog.d/10-receive.conf", "logmon/etc/rsyslog.d/10-receive.conf")
+    add(lm, "/etc/rsyslog.d/20-local.conf", "logmon/etc/rsyslog.d/20-local.conf")
     add(lm, "/etc/rsyslog.d/srchost.json", "logmon/etc/rsyslog.d/srchost.json")
     add(lm, "/etc/systemd/system/rsyslog.service.d/vanityhost.conf",
         "logmon/etc/systemd/system/rsyslog.service.d/vanityhost.conf")

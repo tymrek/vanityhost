@@ -42,17 +42,20 @@ USAGE:
   --dry-run       print alerts to stdout instead of sending them
   --test LEVEL    inject a fake DEFCON LEVEL (1-3) event at startup, then run normally
   --replay FILE   run the rules over an existing log (rsyslog Line format) and report; sends nothing
+  --programs      print the programs a rule handles and the configured ignore_programs, then exit
 ";
 
 fn main() {
     let mut args = std::env::args().skip(1);
     let (mut cfg_path, mut dry, mut test, mut replay) = ("/etc/defcon/defcon.toml".to_string(), false, None, None);
+    let mut programs = false;
     while let Some(a) = args.next() {
         match a.as_str() {
             "--config" => cfg_path = args.next().unwrap_or_else(|| die("--config needs a path")),
             "--dry-run" => dry = true,
             "--test" => test = args.next().and_then(|v| v.parse::<u8>().ok()).filter(|l| (1..=3).contains(l)),
             "--replay" => replay = args.next(),
+            "--programs" => programs = true,
             "-h" | "--help" => {
                 print!("{USAGE}");
                 return;
@@ -66,6 +69,16 @@ fn main() {
         Config::default()
     };
 
+    if programs {
+        // SR-15: what defcon knows, for vanityhost's self-test (tests/passive/50-defcon.sh)
+        for p in rules::HANDLED_PROGRAMS {
+            println!("handled {p}");
+        }
+        for p in &cfg.ignore_programs {
+            println!("ignored {p}");
+        }
+        return;
+    }
     if let Some(file) = replay {
         return run_replay(&cfg, &file);
     }

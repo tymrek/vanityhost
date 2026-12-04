@@ -69,6 +69,17 @@ for n, line in enumerate(open(src), 1):
         print(f"line {n}: not a bare public key (options are added here, not taken from the file)", file=sys.stderr)
         bad += 1
         continue
+    if m.group(1) == "ssh-rsa":   # SR-26: no short RSA keys (ed25519 or a security key preferred)
+        import base64, struct
+        b, parts = base64.b64decode(m.group(2) + "=="), []
+        while b and len(parts) < 3:
+            (k,), b = struct.unpack(">I", b[:4]), b[4:]
+            parts.append(b[:k]); b = b[k:]
+        bits = len(parts[2].lstrip(b"\0")) * 8 if len(parts) == 3 else 0
+        if bits < 3072:
+            print(f"line {n}: an RSA key of {bits} bits: use ed25519 (or RSA >= 3072)", file=sys.stderr)
+            bad += 1
+            continue
     keys.append(f'restrict,command="/usr/bin/rrsync -ro {root}" {m.group(1)} {m.group(2)}{m.group(3) or ""}')
 if bad or not keys:
     print("no usable key" if not bad else "", file=sys.stderr)
@@ -80,12 +91,27 @@ PY
   ct_pkg "$C" openssh-server rsync python3 || true
   ct_x "$C" /usr/bin/rrsync -h >/dev/null 2>&1 || fail "$C: /usr/bin/rrsync doesn't run (missing, or python3 missing)"
   # home = the spool (read-only to it): sshd chdirs there, no "Could not chdir" on every pull
+  # its own group (SR-17): out_dir is defcon:$PU 2750, so it reads the summaries and nothing
+  # of defcon's (the alerts file is root:defcon 0640)
+  if ct_x "$C" getent group "$PU" >/dev/null 2>&1; then unchanged "$C: group $PU"
+  else ct_x "$C" groupadd --system "$PU"; changed "$C: group $PU"; fi
   if ! ct_x "$C" id -u "$PU" >/dev/null 2>&1; then
-    ct_x "$C" useradd --system --no-create-home --home-dir "$OUT" --shell /bin/sh --gid defcon "$PU"
-    changed "$C: system user $PU (group defcon: reads $OUT, nothing else)"
-  elif [[ $(ct_x "$C" getent passwd "$PU" | cut -d: -f6) != "$OUT" ]]; then
-    ct_x "$C" usermod --home "$OUT" "$PU"; changed "$C: $PU's home is $OUT"
-  else unchanged "$C: user $PU"; fi
+    ct_x "$C" useradd --system --no-create-home --home-dir "$OUT" --shell /bin/sh --gid "$PU" "$PU"
+    changed "$C: system user $PU (group $PU: reads $OUT, nothing else)"
+  else
+    if [[ $(ct_x "$C" getent passwd "$PU" | cut -d: -f6) != "$OUT" ]]; then
+      ct_x "$C" usermod --home "$OUT" "$PU"; changed "$C: $PU's home is $OUT"
+    else unchanged "$C: user $PU"; fi
+    if [[ $(ct_x "$C" id -gn "$PU") != "$PU" ]] || ct_x "$C" id -Gn "$PU" | tr ' ' '\n' | grep -qvx "$PU"; then
+      ct_x "$C" usermod -g "$PU" -G "" "$PU"; changed "$C: $PU's only group is $PU (was in defcon: SR-17)"
+    else unchanged "$C: $PU in group $PU only"; fi
+  fi
+  if [[ $(ct_x "$C" stat -c '%U %G %a' "$OUT" 2>/dev/null || true) == "defcon $PU 2750" ]]; then unchanged "$C:$OUT defcon:$PU 2750"
+  else
+    ct_x "$C" chown -R "defcon:$PU" "$OUT"
+    ct_x "$C" chmod 2750 "$OUT"
+    changed "$C:$OUT defcon:$PU 2750 (setgid: new summaries are $PU's to read)"
+  fi
   ct_x "$C" install -d -o root -g root -m 0755 /etc/ssh/authorized_keys
   ct_install_src "$C" "$WORK/pull_keys" "/etc/ssh/authorized_keys/$PU" 0644 || true
   cat > "$WORK/pull_sshd" <<SSHD
@@ -97,17 +123,33 @@ AuthorizedKeysFile /etc/ssh/authorized_keys/%u
 AllowUsers $PU
 AllowTcpForwarding no
 AllowAgentForwarding no
+AllowStreamLocalForwarding no
 X11Forwarding no
 PermitTunnel no
+AuthenticationMethods publickey
+LogLevel VERBOSE
 SSHD
-  if ct_install_src "$C" "$WORK/pull_sshd" /etc/ssh/sshd_config.d/50-local.conf 0644; then
+  # 05-: sshd takes the first value it reads, so this file must sort before any other drop-in
+  # (SR-21; it was 50-local.conf until 2026-12-04)
+  local dropin=/etc/ssh/sshd_config.d/05-vanityhost.conf reload=0
+  if ct_install_src "$C" "$WORK/pull_sshd" "$dropin" 0644; then reload=1; fi
+  if ct_x "$C" test -e /etc/ssh/sshd_config.d/50-local.conf; then
+    ct_x "$C" rm -f /etc/ssh/sshd_config.d/50-local.conf; changed "$C: old drop-in 50-local.conf removed"; reload=1
+  fi
+  if [[ $reload -eq 1 ]]; then
     if ! ct_x "$C" sshd -t; then
-      ct_restore "$C" /etc/ssh/sshd_config.d/50-local.conf
+      ct_restore "$C" "$dropin"
       fail "$C: sshd -t rejected the drop-in: previous one put back"
     fi
     ct_x "$C" systemctl reload-or-restart ssh.service
     changed "$C: ssh reloaded"
   fi
+  # what sshd really does (another drop-in could win): verify, don't assume
+  local t
+  t=$(ct_x "$C" sshd -T 2>/dev/null | awk '$1 ~ /^(permitrootlogin|passwordauthentication|kbdinteractiveauthentication|allowusers|allowtcpforwarding|allowagentforwarding|allowstreamlocalforwarding|permittunnel)$/ {print $1"="$2}' | sort | tr '\n' ' ')
+  [[ $t == "allowagentforwarding=no allowstreamlocalforwarding=no allowtcpforwarding=no allowusers=$PU kbdinteractiveauthentication=no passwordauthentication=no permitrootlogin=no permittunnel=no " ]] ||
+    fail "$C: effective sshd settings are '$t', not the drop-in's (another sshd_config.d file wins?)"
+  unchanged "$C: sshd effective settings verified (sshd -T)"
   ct_unit_enable_now "$C" ssh.service || true
   say "pull access: $PU@${VH_ROLES_LOGMON_BACKNET_IP:-<logmon backnet_ip>}:./ (rrsync -ro $OUT), over WireGuard"
 }
@@ -127,8 +169,12 @@ do_apply() {
        changed "$C: system user defcon"; fi
   if ct_x "$C" id -nG defcon | grep -qw adm; then unchanged "$C: defcon in group adm"
   else ct_x "$C" usermod -aG adm defcon; changed "$C: defcon in group adm (reads the received logs)"; fi
-  if [[ $(ct_x "$C" stat -c '%U %G %a' "$OUT" 2>/dev/null || true) == "defcon defcon 750" ]]; then unchanged "$C:$OUT defcon:defcon 0750"
-  else ct_x "$C" install -d -o defcon -g defcon -m 0750 "$OUT"; changed "$C:$OUT defcon:defcon 0750"; fi
+  # out_dir: defcon:defcon 0750 without a pull user; pull_access makes it defcon:<pull user> 2750
+  if ! ct_x "$C" test -d "$OUT"; then
+    ct_x "$C" install -d -o defcon -g defcon -m 0750 "$OUT"; changed "$C:$OUT defcon:defcon 0750"
+  elif [[ -z $PKEYS && $(ct_x "$C" stat -c '%U %G %a' "$OUT") != "defcon defcon 750" ]]; then
+    ct_x "$C" chown -R defcon:defcon "$OUT"; ct_x "$C" chmod 0750 "$OUT"; changed "$C:$OUT defcon:defcon 0750"
+  else unchanged "$C:$OUT"; fi
 
   # secrets: never printed; a placeholder only if absent
   if ct_x "$C" test -f "$SECRETS"; then

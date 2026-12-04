@@ -15,6 +15,8 @@
 #                            happened (positive control); where the chain breaks is recorded.
 #                            A gap that turns out covered FAILs too (the doc would be wrong)
 #   VERIFY:SR-NN             recorded either way (the finding asks what really happens)
+#   NONE:why                 reaches logmon and defcon gives no rule, by design (e.g. root's
+#                            own sudo): not on logmon, or any rule, is a FAIL
 # Events from outside the host (telescope, web probe, the honeypot's FTP login, port 53 from
 # outside) are made by lab/test-coverage.sh on crash before this runs; their rows have WHERE
 # ext and are matched from VH_COVERAGE_EXT_T0 on.
@@ -120,6 +122,10 @@ row() {
         [[ ${want%%:*} == VERIFY ]] && verdict="VERIFIED: ${rules% }" || verdict="GAP ${want#GAP:} confirmed: $w"
         ok "$id: ${verdict} ($desc; emitted ${em}; on logmon ${files% })"
       fi ;;
+    NONE:*)
+      if [[ $files == none ]]; then verdict="FAIL (not on logmon)"; bad "$id: never reached logmon ($desc; emitted ${em})"
+      elif [[ $rules != none ]]; then verdict="FAIL (defcon: ${rules% }, want none)"; bad "$id: defcon gives ${rules% }, want nothing: ${want#NONE:} ($desc)"
+      else verdict="no rule, by design (${want#NONE:})"; ok "$id: ${verdict} ($desc; on logmon ${files% })"; fi ;;
     *)
       for w in ${want//,/ }; do [[ " $rules " == *" $w "* ]] || miss+="$w "; done
       if [[ $files == none ]]; then verdict="FAIL (not on logmon)"; bad "$id: never reached logmon ($desc; emitted ${em})"
@@ -148,10 +154,10 @@ row 1a-root host ssh-fail-untrusted:2 "root.*$HOSTIP|$HOSTIP.*root" "host: a rea
   '! ssh "${SSHO[@]}" -b "$HOSTIP" "root@$HOSTIP" true 2>/dev/null'
 want=$((want + 1))
 if ct logmon id spool >/dev/null 2>&1; then
-  row 1b-logmon logmon GAP:SR-02 "Accepted publickey for spool" "logmon: a real SSH login and pull as spool (the digest pull user)" \
+  row 1b-logmon logmon ssh-login:5 "Accepted publickey for spool" "logmon: a real SSH login and pull as spool (from the host's backnet address: trusted)" \
     'ct logmon sh -c "f=/etc/ssh/authorized_keys/spool; cp -p \$f \$f.vcsave && printf \"restrict,command=\\\"/usr/bin/rrsync -ro ${VH_DEFCON_OUT_DIR:-/var/spool/logmon/defcon}\\\" %s\n\" \"$KEY\" >> \$f" &&
      rsync -e "ssh ${SSHO[*]}" --list-only "spool@$LOGMONIP:./" >/dev/null; rc=$?; ct logmon sh -c "f=/etc/ssh/authorized_keys/spool; mv -f \$f.vcsave \$f"; [[ $rc -eq 0 ]]'
-  row 1b-logmon-fail logmon GAP:SR-02 "(authenticating user|Failed publickey for) spool" "logmon: a real SSH attempt as spool with a key that isn't authorized" \
+  row 1b-logmon-fail logmon ssh-fail-trusted:4 "(authenticating user|Failed publickey for) spool" "logmon: a real SSH attempt as spool with a key that isn't authorized" \
     '! ssh "${SSHO[@]}" "spool@$LOGMONIP" true 2>/dev/null'
 else notrun 1b-logmon "logmon SSH login (spool)" "no spool user (no [defcon].pull_authorized_keys_file)"; notrun 1b-logmon-fail "logmon SSH failure" "no spool user"; fi
 want=$((want + 2))
@@ -160,20 +166,20 @@ row 3a-useradd-host host user-added:2 "new user: name=$U" "host: a real useradd 
 row 3a-useradd-ct www user-added:2 "new user: name=$U2" "www: a real useradd of an unexpected user" 'ct www useradd -M -s /bin/sh "$U2"'
 want=$((want + 2))
 # 2a/2b sudo, su, passwords (host)
-row 2a-sudo-nonsudoer host GAP:SR-06 "$U.*(NOT in sudoers|incorrect password)|(authentication failure|could not identify).*$U" "host: a real sudo with a wrong password by a user NOT in sudoers" \
+row 2a-sudo-nonsudoer host sudo-denied:2 "$U.*(NOT in sudoers|incorrect password)|(authentication failure|could not identify).*$U" "host: a real sudo with a wrong password by a user NOT in sudoers" \
   'echo "$U:Vc$TAG-ok" | chpasswd && ! su -s /bin/sh "$U" -c "echo wrong | sudo -S -k -p \"\" true" 2>/dev/null'
 row 2a-sudo-fail host sudo-fail:3 "$U.*incorrect password|incorrect password.*$U" "host: a real sudo with a wrong password by a sudoer" \
   'usermod -aG sudo "$U" && ! su -s /bin/sh "$U" -c "echo wrong | sudo -S -k -p \"\" true" 2>/dev/null; rc=$?; gpasswd -d "$U" sudo >/dev/null; [[ $rc -eq 0 ]]'
-row 2b-sudo-ok host GAP:SR-06 "COMMAND=.*VC=$TAG" "host: a real sudo by root (successful escalation)" 'sudo -u nobody env "VC=$TAG" true'
-row 2b-su host GAP:SR-06 "\(to $U\)|session opened for user $U|su.*$U" "host: a real su" 'su -s /bin/true "$U"'
-row 2b-chpasswd host GAP:SR-06 "password changed for $U" "host: a real chpasswd" 'echo "$U:Vc$TAG-2" | chpasswd'
-row 2b-passwd host GAP:SR-06 "password.*'$U'|$U.*password|passwd.*$U" "host: a real passwd -l" 'passwd -l "$U" >/dev/null'
+row 2b-sudo-ok host "NONE:root's own sudo is not scored (§2a)" "COMMAND=.*VC=$TAG" "host: a real sudo by root" 'sudo -u nobody env "VC=$TAG" true'
+row 2b-su host su-session:3 "\(to $U\)|session opened for user $U|su.*$U" "host: a real su" 'su -s /bin/true "$U"'
+row 2b-chpasswd host password-changed:3 "password changed for $U" "host: a real chpasswd" 'echo "$U:Vc$TAG-2" | chpasswd'
+row 2b-passwd host password-changed:3 "password.*'$U'|$U.*password|passwd.*$U" "host: a real passwd -l" 'passwd -l "$U" >/dev/null'
 want=$((want + 6))
 # 3b-3d accounts in www
-row 3b-usermod-other www GAP:SR-07 "nobody" "www: a real usermod -s /bin/bash nobody (not an expected account)" 'ct www usermod -s /bin/bash nobody'
+row 3b-usermod-other www user-modified:2 "nobody" "www: a real usermod -s /bin/bash nobody (not an expected account)" 'ct www usermod -s /bin/bash nobody'
 row 3b-usermod-sudo www user-modified:2 "$U2.*sudo|sudo.*$U2" "www: a real usermod -aG sudo" 'ct www usermod -aG sudo "$U2"'
-row 3c-gpasswd www GAP:SR-06 "gpasswd.*$U2|$U2.*(sudo|adm)" "www: a real gpasswd -a USER adm" 'ct www gpasswd -a "$U2" adm >/dev/null'
-row 3c-groupmod www GAP:SR-06 "vcg$$|vch$$" "www: a real groupadd + groupmod -n" 'ct www groupadd "vcg$$" && ct www groupmod -n "vch$$" "vcg$$" && ct www groupdel "vch$$"'
+row 3c-gpasswd www group-modified:2 "gpasswd.*$U2|$U2.*(sudo|adm)" "www: a real gpasswd -a USER adm" 'ct www gpasswd -a "$U2" adm >/dev/null'
+row 3c-groupmod www group-modified:4 "vcg$$|vch$$" "www: a real groupadd + groupmod -n" 'ct www groupadd "vcg$$" && ct www groupmod -n "vch$$" "vcg$$" && ct www groupdel "vch$$"'
 row 3d-userdel www user-deleted:3 "delete user '$U2'" "www: a real userdel" 'ct www userdel "$U2"'
 want=$((want + 5))
 # 4 authorized_keys, 14 sensitive files: nothing logs them (SR-05); the control proves the change
@@ -185,19 +191,36 @@ row 14-sensitive host GAP:SR-05 "vc-sudoers-$TAG|sudoers" "host: a file dropped 
   'printf "# %s\n" "vc-sudoers-$TAG" > "/etc/sudoers.d/vc$$" && chmod 0440 "/etc/sudoers.d/vc$$"' 'grep -q "vc-sudoers-$TAG" "/etc/sudoers.d/vc$$" && rm -f "/etc/sudoers.d/vc$$"'
 want=$((want + 2))
 # 5 firewall
-row 5b-ct-host www GAP:SR-09 "SRC=$WWWIP DST=$VH_BACKNET_HOST_IP .*DPT=22 " "www -> the host's backnet address :22 (dropped by input)" \
+row 5b-ct-host www internal-blocked:2 "SRC=$WWWIP DST=$VH_BACKNET_HOST_IP .*DPT=22 " "www -> the host's backnet address :22 (dropped by input)" \
   'tcp www "$VH_BACKNET_HOST_IP" 22' 'ct www true'
-row 5b-honey-host honey GAP:SR-14 "SRC=$HONEYIP DST=${VH_HONEYNET_HOST_IP:-x} .*DPT=22 " "honey -> the host's honeynet address :22 (dropped by input)" \
+row 5b-honey-host honey honeypot-to-host:2 "SRC=$HONEYIP DST=${VH_HONEYNET_HOST_IP:-x} .*DPT=22 " "honey -> the host's honeynet address :22 (dropped by input)" \
   'tcp honey "${VH_HONEYNET_HOST_IP:-x}" 22' 'ct honey true'
 row 5c-lateral host internal-blocked:2 "SRC=$WWWIP DST=$ZNCIP .*DPT=22 " "www -> znc :22 (bridge isolate)" 'tcp www "$ZNCIP" 22'
 row 5d-honey-out host honeypot-egress:2 "HONEY-OUT:.*SRC=$HONEYIP DST=1\.1\.1\.1 " "honey -> 1.1.1.1:443" 'tcp honey 1.1.1.1 443'
 row 5d-canary-out host canary-egress:2 "CANARY-OUT:.*SRC=$CANARYIP DST=1\.1\.1\.1 " "canary -> 1.1.1.1:443" 'tcp canary 1.1.1.1 443'
 want=$((want + 5))
-# SR-16: does the honeypot resolve internet names through the host? (evidence for SR-14/16)
-row 16-honey-dns honey VERIFY:SR-16 "$TAG" "honey: a recursive DNS lookup through the host's dnsmasq" \
-  'ct honey getent ahostsv4 "deb.debian.org" > "$SSHTMP/dns" 2>&1; true' 'ct honey true'
-sed -i "\$s/VERIFIED: /VERIFIED: $( [[ -s $SSHTMP/dns ]] && echo "RESOLVES ($(awk 'NR==1{print $1}' "$SSHTMP/dns")): honeynet DNS egress works" || echo "does not resolve"); /" "$OUT"
+# SR-16: the honeypot's resolver asks the host (honeynet dns.mode=none): nothing resolves,
+# the query is HONEY-IN (the control: the name did NOT resolve)
+row 16-honey-dns host honeypot-to-host:2 "HONEY-IN:.*SRC=$HONEYIP .*DPT=53 " "honey: a DNS lookup (getent) through the host" \
+  'ct honey getent ahostsv4 "deb.debian.org" > "$SSHTMP/dns" 2>&1; true' '! test -s "$SSHTMP/dns"'
 want=$((want + 1))
+# SR-18: IPv6. The bridges have no IPv6 and the host doesn't forward it: the canary and the
+# honeypot have link-local addresses only, and reach nothing with them
+ll() { ct "$1" ip -6 -o addr show dev eth0 scope link | awk '{print $4}' | cut -d/ -f1; }
+LMLL=$(ll logmon)
+row 18-v6-canary host internal-blocked:2 "FWD-DROP:.*SRC=fe80[^ ]* DST=fe80[^ ]* .*DPT=514 " "canary -> logmon :514 over IPv6 link-local (allowed over IPv4)" \
+  '! ct canary timeout 4 bash -c "exec 3<>/dev/tcp/$LMLL%eth0/514" 2>/dev/null' 'ct canary timeout 4 bash -c "exec 3<>/dev/tcp/$LOGMONIP/514"'
+want=$((want + 1))
+v6x() { # ROLE: what answers an IPv6 all-nodes ping from ROLE's eth0, other than itself
+  local me; me=$(ll "$1")
+  ct "$1" ping -6 -c 2 -W 1 "ff02::1%eth0" 2>/dev/null | sed -n 's/^.* bytes from \([^ %]*\).*/\1/p' | sort -u | grep -vx "$me"
+}
+for c in canary honey; do
+  if ! ct "$c" sh -c 'command -v ping' >/dev/null 2>&1; then bad "18-v6-$c-nd: no ping in $c: couldn't look"
+  elif [[ -z $(ll "$c") ]]; then bad "18-v6-$c-nd: $c has no IPv6 link-local address: the check would prove nothing"
+  else x=$(v6x "$c"); [[ -z $x ]] && ok "18-v6-$c-nd: nothing but $c itself answers IPv6 on its link" || bad "18-v6-$c-nd: IPv6 answers from: $x"; fi
+done
+want=$((want + 2))
 # 6-11, 17: host and container plumbing (SR-08)
 WGIF=$(wg show interfaces 2>/dev/null | awk '{print $1}')
 PK=$(wg genkey | wg pubkey)
@@ -229,7 +252,7 @@ want=$((want + 3))
 # 15 backup and digest pulls, viewer
 notrun 15a-backup "backup export and pull" "covered by lab/test-backup.sh and redteam S2 (needs 11-backup)"
 if [[ -n $VIEWER && -f $VAK ]]; then
-  row 15c-vhview host GAP:SR-01 "vh-view.*nosuch$$|nosuch$$" "host: a real refused viewer request (ssh viewer nosuch...)" \
+  row 15c-vhview host vh-view-refused:2 "vh-view.*nosuch$$|nosuch$$" "host: a real refused viewer request (ssh viewer nosuch...)" \
     'save_file "$VAK"; printf "restrict,command=\"/usr/local/bin/vh-view\" %s\n" "$KEY" >> "$VAK"; ssh "${SSHO[@]}" -b "$HOSTIP" "$VIEWER@$HOSTIP" "nosuch$$" >/dev/null 2>&1; restore_files; true'
 else notrun 15c-vhview "vh-view refusal" "no viewer user"; fi
 want=$((want + 2))
@@ -244,7 +267,7 @@ want=$((want + 1))
 # 19 services
 row 19b-axfr host dns-axfr-denied:4 "denied|AXFR|transfer" "host -> ns: a real AXFR from a non-secondary" \
   'dig +time=3 +tries=1 @"$NSIP" "$VH_SITE_DOMAIN" AXFR >/dev/null 2>&1; true'
-row 19c-znc host VERIFY:SR-03 "$TAG|[Ll]ogin|[Aa]uth|[Pp]assword" "host -> znc:6697: a real login with a wrong password (TLS)" \
+row 19c-znc host znc-auth-fail:3 "\\[vc\\] failed to login" "host -> znc:6697: a real login with a wrong password (TLS)" \
   'python3 -I -c "
 import socket, ssl, sys, time
 c = ssl.create_default_context(); c.check_hostname = False; c.verify_mode = ssl.CERT_NONE
@@ -258,7 +281,7 @@ want=$((want + 4))
 if [[ -n ${VH_COVERAGE_EXT_T0:-} ]]; then
   row 5a-telescope ext telescope:5 "TELESCOPE:.*SRC=${VH_COVERAGE_EXT_SRC:-x} .*DPT=${VH_COVERAGE_EXT_PORT:-x} " "outside -> the host's public address, a closed port" ''
   row 19a-webprobe ext web-probe:4 "\.env\?$VH_COVERAGE_EXT_TAG-www" "outside -> www (the site name): GET /.env" ''
-  row 19a-apex ext GAP:SR-31 "$VH_COVERAGE_EXT_TAG-apex" "outside -> the apex name (redirect block): GET /.env" ''
+  row 19a-apex ext web-probe:4 "$VH_COVERAGE_EXT_TAG-apex" "outside -> the apex name (redirect block): GET /.env" ''
   row 19a-http ext web-probe:4 "$VH_COVERAGE_EXT_TAG-http" "outside -> www over http :80 (the site block logs its redirect)" ''
   row 13-honey-login ext honey-test:5 "$VH_COVERAGE_EXT_TAG-ftp" "outside -> honey: an FTP login (crash is trusted in the lab: honey-test; an untrusted source gives honey-login 4)" ''
   notrun 19b-ns53 "outside -> ns :53 from a non-secondary" "crash is the lab's DNS secondary: its queries are allowed by design"
@@ -267,5 +290,48 @@ else
   for r in 19a-webprobe 19a-apex 19a-http 13-honey-login 19b-ns53; do notrun "$r" "outside events" "VH_COVERAGE_EXT_T0 not set"; done
 fi
 want=$((want + 6))
+# --- containment checks (not log rows) ------------------------------------------------------
+# SR-17: the pull user reads the summaries, not the alerts file, and is in its own group only
+if ct logmon id spool >/dev/null 2>&1; then
+  ct logmon runuser -u spool -- test -r "${VH_DEFCON_OUT_DIR:-/var/spool/logmon/defcon}/heartbeat" &&
+    ok "17-spool-reads: spool reads the summaries (control)" || bad "17-spool-reads: spool can't read the summaries"
+  if ! ct logmon test -s "$VH_SECRETS_ALERTS_FILE"; then bad "17-spool-alerts: no alerts file: nothing to prove"
+  elif ct logmon runuser -u spool -- cat "$VH_SECRETS_ALERTS_FILE" >/dev/null 2>&1; then bad "17-spool-alerts: spool can read $VH_SECRETS_ALERTS_FILE (SR-17)"
+  else ok "17-spool-alerts: spool can't read $VH_SECRETS_ALERTS_FILE"; fi
+else notrun 17-spool-reads "pull user" "no spool user"; notrun 17-spool-alerts "pull user" "no spool user"; fi
+want=$((want + 2))
+# SR-19: a symlink planted in a container's log path must resolve inside the container, never
+# against the host's files (the viewers ran as host root on the rootfs path). Positive control:
+# the container's own file at the link's target is what the viewer shows.
+sr19() { # ROLE LOGPATH VIEWER JSON (@M@: the marker)
+  local c=$1 f=$2 v=$3 fmt=$4 h c2 out1 out2 tgt=/root/vc-sr19-$$.json
+  h="host$TAG"; c2="ct$TAG"
+  printf '%s\n' "${fmt/@M@/$h}" > "$tgt"
+  ct "$c" sh -c "mv '$f' '$f.vcsave' && ln -s '$tgt' '$f'" || { bad "19-symlink-$c: couldn't plant the link"; rm -f "$tgt"; return; }
+  out1=$(timeout 6 "/usr/local/bin/$v" -n 5 2>&1 || true)
+  printf '%s\n' "${fmt/@M@/$c2}" | ct "$c" sh -c "cat > '$tgt'"
+  out2=$(timeout 6 "/usr/local/bin/$v" -n 5 2>&1 || true)
+  ct "$c" sh -c "rm -f '$f' '$tgt'; mv '$f.vcsave' '$f'"; rm -f "$tgt"
+  if grep -q "$h" <<<"$out1$out2"; then bad "19-symlink-$c: $v followed a planted symlink to the HOST's file (SR-19)"
+  elif grep -q "$c2" <<<"$out2"; then ok "19-symlink-$c: $v resolves the planted link inside $c (its own file shown, the host's not)"
+  else bad "19-symlink-$c: $v showed neither file: the check proved nothing"; fi
+}
+if [[ -x /usr/local/bin/weblog ]]; then
+  sr19 www "${VH_SITE_ACCESS_LOG_PATH:-/var/log/caddy/access.log}" weblog '{"ts":1,"request":{"remote_ip":"@M@","method":"GET","uri":"/","headers":{}},"status":200}'
+else notrun 19-symlink-www "weblog" "no weblog"; fi
+if [[ -x /usr/local/bin/honeylog ]]; then
+  sr19 honey "${VH_HONEY_LOG_FILE:-/var/log/opencanary.log}" honeylog '{"utc_time":"2026-12-04 00:00:00.0","src_host":"@M@","dst_port":21,"logtype":2000,"logdata":{}}'
+else notrun 19-symlink-honey "honeylog" "no honeylog"; fi
+want=$((want + 2))
+# SR-20: an attacker's terminal escape (a real FTP login to the honeypot with ESC in the user
+# name) reaches honeylog's output without the ESC
+if [[ -x /usr/local/bin/honeylog ]]; then
+  ct www timeout 6 bash -c "exec 3<>/dev/tcp/$VH_ROLES_HONEY_PUBLIC_IP/21; head -c 20 <&3 >/dev/null; printf 'USER $TAG-esc\033[31mred\r\nPASS x\r\n' >&3; sleep 2" >/dev/null 2>&1 || true
+  sleep 3; out=$(timeout 6 /usr/local/bin/honeylog -n 200 2>/dev/null | grep -a "$TAG-esc" || true)
+  if [[ -z $out ]]; then bad "20-escape: the login never showed in honeylog: the check proved nothing"
+  elif grep -q $'\033\[31m' <<<"$out"; then bad "20-escape: honeylog printed the attacker's ESC sequence (SR-20)"
+  else ok "20-escape: honeylog shows the login with its ESC replaced"; fi
+else notrun 20-escape "honeylog" "no honeylog"; fi
+want=$((want + 1))
 expect "$want" "coverage rows"
 done_

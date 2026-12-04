@@ -110,6 +110,29 @@ for 6 h unless they get worse.
 - New keys: `expected_accounts`, `expected_groups`, `privileged_groups`, `host_name`,
   `disk_overdue_minutes`; all default to off/empty, so a 0.4 config loads unchanged.
 
+## 0.6.0
+
+Security review 2026-12 (vanityhost docs/security-review.md, -results.md), every rule tested
+with real events in the lab:
+
+- **Groups, passwords, su, sudo** (SR-06): `gpasswd`/`groupadd`/`groupmod`/`groupdel` are
+  **`group-modified`** (DEFCON 2 for a privileged group not in `expected_groups`, GID 0, or a
+  rename to or from a privileged name; else 4); `passwd`/`chpasswd`/`usermod -p` are
+  **`password-changed`** (2 for root or an expected account, else 3); `su` sessions are
+  **`su-session`** (2 to root, else 3; a failed su 3); sudo by a non-sudoer is
+  **`sudo-denied`** (2); a sudo that ran and isn't in the new `[[expected_sudo]]` list
+  (`host`, `user`, `commands`; empty = any) is **`sudo-unexpected`** (2). root's own sudo is
+  never scored.
+- **usermod of any account** (SR-07): a login shell, a home under `/root` or UID 0 is
+  `user-modified` 2; other changes to a non-expected account 4.
+- **vh-view** (SR-01): **`vh-view-refused`**: 4 for a plain mismatch from a trusted address,
+  2 for probing (empty request, refused characters, a shell tool) or an untrusted source.
+- **HONEY-IN** (SR-14): the honeypot sending the host anything is **`honeypot-to-host`** (2).
+- **FWD-DROP** with an IPv6 link-local source is a container (SR-18): `internal-blocked` 2.
+- **The rename guard** (SR-15): a program no rule handles and `ignore_programs` doesn't list
+  is **`unknown-log-program`** (3, keyed `host:program`). `--programs` prints the handled
+  list and the ignore list (vanityhost's self-test compares them with what logs).
+
 ## 0.5.1
 
 - **Container updates** (vanityhost 12-updates, program `vh-updates`, accepted only from

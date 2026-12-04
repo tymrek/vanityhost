@@ -28,6 +28,7 @@ import ipaddress
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -108,9 +109,12 @@ def load_config(path):
 # ---------------------------------------------------------------------------
 def pull(cfg):
     os.makedirs(cfg["local_dir"], mode=0o700, exist_ok=True)
-    ssh = f"ssh -i {cfg['ssh_key']} -o BatchMode=yes -o ConnectTimeout=15 -o IdentitiesOnly=yes"
+    # SR-24: StrictHostKeyChecking=yes always (on the command line it beats an accept-new in
+    # ~/.ssh/config); paths quoted for rsync -e
+    ssh = (f"ssh -i {shlex.quote(cfg['ssh_key'])} -o BatchMode=yes -o ConnectTimeout=15 -o IdentitiesOnly=yes"
+           " -o StrictHostKeyChecking=yes")
     if cfg["known_hosts"]:
-        ssh += f" -o UserKnownHostsFile={cfg['known_hosts']} -o StrictHostKeyChecking=yes"
+        ssh += f" -o UserKnownHostsFile={shlex.quote(cfg['known_hosts'])}"
     cmd = ["rsync", "-a", "--timeout=60", "-e", ssh, cfg["remote"], cfg["local_dir"] + "/"]
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode != 0:

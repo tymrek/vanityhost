@@ -9,7 +9,7 @@
 #   --tarballs DIR  where the source tarball is kept (default ~/cluster_docs/defcon)
 #
 # Steps: refuses uncommitted changes under DIR (a pinned binary must come from a commit); cargo test
-# --release; cargo build --release; then
+# --release --locked; cargo build --release --locked; then
 #   - private.toml: [defcon].binary_sha256 = the new binary's sha256 (only that line, in
 #     place); warns if [defcon].binary_file isn't named defcon-<version>
 #   - lab/lab.toml regenerated (lab/mkconfig.py), so the lab pins the same binary
@@ -41,8 +41,10 @@ VERSION=$(sed -n 's/^version *= *"\(.*\)"/\1/p' "$SRC/Cargo.toml" | head -n 1)
 COMMIT=$(git -C "$SRC" log -1 --format=%h -- .)
 [[ -n $VERSION ]] || die "no version in $SRC/Cargo.toml"
 
-(cd "$SRC" && cargo test --release --quiet 2>&1 | grep -E '^test result' ) || die "cargo test failed"
-(cd "$SRC" && cargo build --release --quiet) || die "cargo build failed"
+# --locked (SR-23): build exactly Cargo.lock, never a silently updated one
+out=$(cd "$SRC" && cargo test --release --locked --quiet 2>&1) || { printf '%s\n' "$out" | tail -n 20 >&2; die "cargo test failed"; }
+grep -E '^test result: ok' <<<"$out" || die "cargo test printed no passing result"
+(cd "$SRC" && cargo build --release --locked --quiet) || die "cargo build failed"
 BIN=$SRC/target/release/defcon
 SHA=$(sha256sum < "$BIN" | cut -d' ' -f1)
 

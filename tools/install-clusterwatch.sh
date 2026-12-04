@@ -42,7 +42,7 @@ VERSION=$(sed -n 's/^version *= *"\(.*\)"/\1/p' "$SRC/Cargo.toml" | head -n 1)
 
 # 1. build
 say "building clusterwatch $VERSION from $SRC"
-(cd "$SRC" && cargo build --release --quiet) || die "cargo build failed"
+(cd "$SRC" && cargo build --release --locked --quiet) || die "cargo build failed"   # --locked: SR-23
 BIN=$SRC/target/release/clusterwatch
 
 # 2. the config: copied once, never overwritten

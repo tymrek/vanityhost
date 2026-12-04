@@ -18,7 +18,11 @@
 #      is refused (never deleted or converted).
 #   3. [backnet].bridge: ipv4.address [backnet].host_ip/<prefix of cidr>, ipv4.nat
 #      [backnet].nat, ipv6.address none.
-#      [honeynet].bridge (when roles.honey is enabled): the same, ipv4.nat always false
+#      [honeynet].bridge (when roles.honey is enabled): the same, ipv4.nat always false and
+#      no DNS for the honeypot (SR-16: its dnsmasq forwarded recursive queries to the
+#      internet, a way out of a no-egress network): dns.mode=none (no instance names) and
+#      raw.dnsmasq port=0 (dnsmasq serves no DNS at all; dns.mode alone leaves :53 open).
+#      DHCP stays, for its lease
 #      (an invariant: the honeypot's logs must keep its real source address).
 #      Each key is compared and only a differing one is set; keys not managed here are
 #      left alone. A bridge whose address is taken by another interface is refused.
@@ -134,7 +138,7 @@ networks() {
   if [[ ${VH_ROLES_HONEY_ENABLED:-0} == 1 ]]; then
     address_free "$VH_HONEYNET_HOST_IP" "$VH_HONEYNET_BRIDGE"
     bridge "$VH_HONEYNET_BRIDGE" "ipv4.address=$VH_HONEYNET_HOST_IP/$(prefix_of "$VH_HONEYNET_CIDR")" \
-      "ipv4.nat=false" "ipv6.address=none"
+      "ipv4.nat=false" "ipv6.address=none" "dns.mode=none" "raw.dnsmasq=port=0"
   elif incus network show "$VH_HONEYNET_BRIDGE" >/dev/null 2>&1; then
     say "roles.honey is disabled; bridge $VH_HONEYNET_BRIDGE exists and is left alone (07-roles removes roles)"
   fi

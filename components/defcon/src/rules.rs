@@ -41,6 +41,15 @@ pub fn split(line: &str) -> Option<Line<'_>> {
 /// defcon's own lines (alerts in dry-run, "counted" lines) are never input: if its journal
 /// ever reaches the log directory, it must not match a rule, mark a host as alive or keep
 /// log-silence quiet.
+/// Every program name process() dispatches on (SR-15); a unit test keeps it equal to the
+/// match arms. `defcon --programs` prints it with the configured ignore list.
+pub const HANDLED_PROGRAMS: &[&str] = &[
+    "kernel", "sshd", "sshd-session", "sshd-auth", "sudo", "su", "vh-view", "passwd", "chpasswd",
+    "gpasswd", "groupadd", "groupmod", "groupdel", "useradd", "adduser", "usermod", "vh-disk",
+    "vh-updates", "userdel", "deluser", "named", "znc", "dnscheck", "vh-backup-export",
+    "caddy-access", "opencanary", "heartbeat",
+];
+
 pub fn own(l: &Line) -> bool {
     l.prog == "defcon"
 }
@@ -243,6 +252,145 @@ impl Rules {
         }
     }
 
+    /// sudo (0.6.0, docs/security-review.md §2a): "U : [N incorrect password attempts ;]
+    /// [user NOT in sudoers ;] PWD=… ; USER=T ; COMMAND=C". A wrong password: sudo-fail 3.
+    /// A refusal (not in sudoers, command not allowed): sudo-denied 2. A sudo that ran and
+    /// doesn't match [[expected_sudo]] (root never counts): sudo-unexpected 2.
+    fn sudo(&self, host: &str, msg: &str, push: &mut impl FnMut(u8, &'static str, &str, String)) {
+        let text = sanitize(msg);
+        let Some((user, rest)) = msg.split_once(" : ") else { return };
+        let user = user.trim();
+        let key = format!("{host}:{user}");
+        if rest.contains("incorrect password attempt") {
+            push(3, "sudo-fail", &key, format!("sudo password failure on {host}: {text}"));
+            return;
+        }
+        if rest.contains("user NOT in sudoers") || rest.contains("command not allowed") || rest.contains("NOT allowed") {
+            push(2, "sudo-denied", &key, format!("{user} tried sudo on {host} without the right to: {text}"));
+            return;
+        }
+        let Some(cmd) = rest.split(" ; ").find_map(|f| f.trim().strip_prefix("COMMAND=")) else { return };
+        if user == "root" {
+            return;
+        }
+        let path = cmd.split_whitespace().next().unwrap_or("");
+        let ok = self.cfg.expected_sudo.iter().any(|e| {
+            e.host == host && e.user == user && (e.commands.is_empty() || e.commands.iter().any(|c| c == path))
+        });
+        if !ok {
+            push(2, "sudo-unexpected", &key, format!("unexpected sudo on {host} by {user}: {text}"));
+        }
+    }
+
+    /// vh-view (0.6.0, SR-01): "refused for U from IP: CMD (see …)". A plain mismatch from a
+    /// trusted address (a viewer name or flag this host doesn't have): DEFCON 4. Probing (an
+    /// empty request = an interactive login, characters vh-view refuses, a shell tool) or any
+    /// untrusted source: DEFCON 2.
+    fn vh_view(&self, host: &str, msg: &str, push: &mut impl FnMut(u8, &'static str, &str, String)) {
+        let Some(rest) = msg.strip_prefix("refused for ") else { return };
+        let Some((who, cmd)) = rest.split_once(": ") else { return };
+        let cmd = cmd.rsplit_once(" (see docs/").map(|(c, _)| c).unwrap_or(cmd).trim();
+        let ip = who.split(" from ").nth(1).unwrap_or("").trim();
+        let user = who.split(" from ").next().unwrap_or("?");
+        const PROBES: &[&str] = &["sh", "bash", "dash", "zsh", "id", "whoami", "uname", "cat", "ls", "sudo", "su",
+            "nc", "ncat", "curl", "wget", "python", "python3", "perl", "env", "scp", "sftp", "rsync", "find", "echo"];
+        let first = cmd.split_whitespace().next().unwrap_or("");
+        let probing = cmd.is_empty()
+            || !cmd.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == ' ' || c == '-')
+            || PROBES.contains(&first);
+        let trusted = self.trusted.contains(ip);
+        let key = format!("{host}:{user}");
+        let text = sanitize(msg);
+        if probing || !trusted {
+            push(2, "vh-view-refused", &key, format!("the viewer account on {host} was asked for something it refuses ({}): a stolen viewer key being tried? {text}",
+                if trusted { "probing" } else { "untrusted source" }));
+        } else {
+            push(4, "vh-view-refused", &key, format!("viewer request refused on {host} (a client/version mismatch?): {text}"));
+        }
+    }
+
+    /// su (0.6.0): "pam_unix(su:session): session opened for user U(uid=N) by B(uid=M)".
+    /// Nothing in vanityhost uses su: to root DEFCON 2, to anyone else 3 (su-session).
+    /// "FAILED SU (to U) B on T": DEFCON 3.
+    fn su(host: &str, msg: &str, push: &mut impl FnMut(u8, &'static str, &str, String)) {
+        let text = sanitize(msg);
+        if let Some(rest) = msg.strip_prefix("pam_unix(su:session): session opened for user ") {
+            let target = rest.split('(').next().unwrap_or("?");
+            let root = target == "root" || rest.starts_with(&format!("{target}(uid=0)"));
+            let key = format!("{host}:{target}");
+            push(if root { 2 } else { 3 }, "su-session", &key, format!("su session on {host}: {text}"));
+        } else if msg.starts_with("FAILED SU") || msg.starts_with("FAILED su") {
+            push(3, "su-session", &format!("{host}:failed"), format!("failed su on {host}: {text}"));
+        }
+    }
+
+    /// passwd / chpasswd (0.6.0): "password for 'U' changed by 'B'", "pam_unix(…:chauthtok):
+    /// password changed for U". Every account vanityhost knows is key-only and locked: root or
+    /// an expected account DEFCON 2, any other 3 (password-changed).
+    fn password(&self, host: &str, msg: &str, push: &mut impl FnMut(u8, &'static str, &str, String)) {
+        let user = if let Some(r) = msg.strip_prefix("password for '") {
+            r.split('\'').next()
+        } else {
+            msg.split_once("password changed for ").map(|(_, u)| u.split_whitespace().next().unwrap_or("?"))
+        };
+        let Some(user) = user else { return };
+        let key = format!("{host}:{user}");
+        let text = sanitize(msg);
+        if user == "root" || self.expected(host, user).is_some() {
+            push(2, "password-changed", &key, format!("password set for {user} on {host} (root or a key-only account vanityhost made): {text}"));
+        } else {
+            push(3, "password-changed", &key, format!("password changed for {user} on {host}: {text}"));
+        }
+    }
+
+    /// gpasswd, groupadd, groupmod, groupdel (0.6.0): group-modified. A membership in a
+    /// privileged group (not in expected_groups), a privileged group renamed or deleted, or
+    /// a group given GID 0: DEFCON 2; everything else 4.
+    fn group(&self, prog: &str, host: &str, msg: &str, push: &mut impl FnMut(u8, &'static str, &str, String)) {
+        let text = sanitize(msg);
+        let privileged = |g: &str| self.cfg.privileged_groups.iter().any(|p| p == g);
+        let gid0 = msg.contains("GID=0,") || msg.ends_with("GID=0") || msg.contains("new gid: 0)") || msg.contains("/0,") || msg.contains("/0)");
+        let (group, level): (String, u8) = match prog {
+            "gpasswd" => {
+                // "user U added by B to group G" / "user U removed by B from group G"
+                let Some(g) = msg.rsplit(" group ").next() else { return };
+                let g = g.trim();
+                if msg.contains(" added by ") {
+                    let u = msg.strip_prefix("user ").and_then(|r| r.split(' ').next()).unwrap_or("?");
+                    let expected = self.cfg.expected_groups.iter().any(|e| e.host == host && e.name == u && e.group == g);
+                    (g.to_string(), if privileged(g) && !expected { 2 } else { 4 })
+                } else if msg.contains(" removed by ") {
+                    (g.to_string(), 4)
+                } else {
+                    return;
+                }
+            }
+            "groupadd" => {
+                // three lines per group; score the last ("new group: name=G, GID=N")
+                let Some(r) = msg.strip_prefix("new group: name=") else { return };
+                let g = r.split(',').next().unwrap_or("?").to_string();
+                let l = if gid0 { 2 } else { 4 };
+                (g, l)
+            }
+            "groupmod" => {
+                // "group changed in /etc/group (group G/N, new name: H)": score /etc/group only
+                let Some(r) = msg.strip_prefix("group changed in /etc/group (group ") else { return };
+                let g = r.split(['/', ',', ')']).next().unwrap_or("?").to_string();
+                let new = r.split("new name: ").nth(1).map(|x| x.trim_end_matches(')').to_string()).unwrap_or_default();
+                let l = if privileged(&g) || (!new.is_empty() && privileged(&new)) || msg.contains("new gid: 0)") { 2 } else { 4 };
+                (g, l)
+            }
+            "groupdel" => {
+                // "group 'G' removed" (the last of three lines)
+                let Some(r) = msg.strip_prefix("group '") else { return };
+                let Some(g) = r.strip_suffix("' removed") else { return };
+                (g.to_string(), if privileged(g) { 2 } else { 4 })
+            }
+            _ => return,
+        };
+        push(level, "group-modified", &format!("{host}:{group}"), format!("{prog} on {host}: {text}"));
+    }
+
     /// usermod (shadow 4.17): "change user 'X' shell|home|UID from 'A' to 'B'", "change user
     /// name 'A' to 'B'", "add 'X' to [shadow ]group 'G'". An expected account changed to a
     /// value its entry doesn't have, a rename of one, or any account added to a privileged
@@ -256,22 +404,46 @@ impl Rules {
                 let (old, new) = (q[1], q[3]);
                 if self.expected(host, old).is_some() || self.expected(host, new).is_some() {
                     push(2, "user-modified", &format!("{host}:{old}"), format!("account renamed on {host} ({old} -> {new}, an expected account): {text}"));
+                } else {
+                    push(4, "user-modified", &format!("{host}:{old}"), format!("account renamed on {host} ({old} -> {new})"));
                 }
             }
+            return;
+        }
+        // "change user 'X' password" (usermod -p): 09/11 lock their accounts this way at
+        // creation ('*'), and the line can't tell a lock from a password: DEFCON 3
+        if msg.starts_with("change user ") && q.len() == 3 && q[2].trim() == "password" {
+            let name = q[1];
+            push(3, "password-changed", &format!("{host}:{name}"), format!("password field changed for {name} on {host} (usermod -p: a lock at install, else a password): {text}"));
             return;
         }
         if msg.starts_with("change user ") && q.len() >= 6 {
             let name = q[1];
             let field = q[2].trim().trim_end_matches(" from").trim();
             let new = q[5];
-            let Some(e) = self.expected(host, name).cloned() else { return };
+            let key = format!("{host}:{name}");
+            let Some(e) = self.expected(host, name).cloned() else {
+                // 0.6.0 (SR-07): any other account. A login shell, a home under /root or
+                // UID 0 turns a service account into a way in: DEFCON 2; the rest DEFCON 4.
+                let risky = match field {
+                    "shell" => !(new.ends_with("/nologin") || new.ends_with("/false")),
+                    "home" => new == "/root" || new.starts_with("/root/"),
+                    "UID" => new == "0",
+                    _ => return,
+                };
+                if risky {
+                    push(2, "user-modified", &key, format!("account {name} on {host}: {field} changed to {new}: {text}"));
+                } else {
+                    push(4, "user-modified", &key, format!("account {name} on {host}: {field} changed to {new}"));
+                }
+                return;
+            };
             let ok = match field {
                 "shell" => new == e.shell,
                 "home" => new == e.home,
                 "UID" => new.parse::<u32>().is_ok_and(|u| u >= e.uid_min && u <= e.uid_max),
                 _ => return,
             };
-            let key = format!("{host}:{name}");
             if ok {
                 push(4, "user-modified", &key, format!("expected account {name} on {host}: {field} set to {new}, as expected"));
             } else {
@@ -324,11 +496,11 @@ impl Rules {
                 // OpenSSH 10 (Debian 13) logs sessions and authentication as sshd-session (and
                 // sshd-auth), only the listener as sshd: every name is the same sshd here
                 "sshd" | "sshd-session" | "sshd-auth" => self.sshd(l.msg, &mut push),
-                "sudo" => {
-                    if l.msg.contains("incorrect password attempt") {
-                        push(3, "sudo-fail", "", format!("sudo password failure on {}: {}", l.host, sanitize(l.msg)));
-                    }
-                }
+                "sudo" => self.sudo(l.host, l.msg, &mut push),
+                "su" => Self::su(l.host, l.msg, &mut push),
+                "vh-view" => self.vh_view(l.host, l.msg, &mut push),
+                "passwd" | "chpasswd" => self.password(l.host, l.msg, &mut push),
+                "gpasswd" | "groupadd" | "groupmod" | "groupdel" => self.group(l.prog, l.host, l.msg, &mut push),
                 "useradd" | "adduser" => self.useradd(l.host, l.msg, now, &mut push),
                 "usermod" => self.usermod(l.host, l.msg, &mut push),
                 "vh-disk" => self.vh_disk(l.host, l.msg, now, &mut push),
@@ -353,7 +525,16 @@ impl Rules {
                 }
                 "caddy-access" => self.caddy(l.msg, now, &mut push),
                 "opencanary" => self.canary(l.host, l.msg, now, &mut push),
-                _ => {}
+                "heartbeat" => {} // liveness: main tracks it (host-silence)
+                p => {
+                    // 0.6.0 (SR-15): the rename guard. A daemon renamed by an upgrade (sshd ->
+                    // sshd-session) or a new service logging is seen, not silently dropped
+                    if !self.cfg.ignore_programs.iter().any(|x| x == p) {
+                        push(3, "unknown-log-program", &format!("{}:{p}", l.host),
+                             format!("unrecognised program '{p}' logging from {} (sample: {}): a daemon renamed after an upgrade, or a new service? Handle it in defcon or add it to [defcon].ignore_programs",
+                                     l.host, sanitize(&l.msg.chars().take(160).collect::<String>())));
+                    }
+                }
             }
         }
         for (level, rule, key, text) in evs {
@@ -383,9 +564,18 @@ impl Rules {
             if !self.cfg.honey_out_ignore_ports.contains(&port) {
                 push(2, "honeypot-egress", dst, format!("honeypot container tried to connect OUT to {dst} {proto}/{dpt} — possible honeypot compromise"));
             }
+        } else if msg.starts_with("HONEY-IN:") {
+            // 0.6.0 (SR-14): the honeypot sent the host itself something other than its DHCP
+            // (a port scan of the host, DNS, SSH): DEFCON 2, link broadcast/multicast aside
+            if is_unicast(dst, kv(msg, "MAC").unwrap_or("")) {
+                push(2, "honeypot-to-host", &src, format!("the honeypot {src} sent the HOST {dst} {proto}/{dpt}: a compromised honeypot probing its way out — investigate now"));
+            }
         } else if msg.starts_with("FWD-DROP:") {
             let unicast = is_unicast(dst, kv(msg, "MAC").unwrap_or(""));
-            if self.containers.contains(&src) && unicast {
+            // 0.6.0 (SR-18): an IPv6 link-local source can only be on a local link, and only
+            // the bridges' FWD-DROP rules log one: a container (the bridges have no IPv6)
+            let v6_link_local = src.to_ascii_lowercase().starts_with("fe80:");
+            if (self.containers.contains(&src) || v6_link_local) && unicast {
                 push(2, "internal-blocked", &src, format!("container {src} blocked going to {dst} {proto}/{dpt}: lateral movement? investigate now"));
             } else if self.internal.contains(&src) {
                 push(3, "internal-blocked", &src, format!("internal host {src} blocked going to {dst} {proto}/{dpt} (lateral movement?)"));
@@ -808,6 +998,8 @@ mod tests {
             ("2026-12-04T01:50:00+00:00 irc usermod:  change user name 'viewer' to 'vhy'", "irc:viewer"),
             ("2026-12-04T01:50:00+00:00 irc usermod:  add 'viewer' to group 'sudo'", "irc:viewer"),
             ("2026-12-04T01:50:00+00:00 www usermod:  add 'nobody' to group 'adm'", "www:nobody"),
+            // 0.6.0 (SR-07): a login shell for any account
+            ("2026-12-04T01:50:00+00:00 www usermod:  change user 'nobody' shell from '/usr/sbin/nologin' to '/bin/bash'", "www:nobody"),
         ] {
             assert_eq!(one(l), vec![("user-modified", 2, key.to_string())], "{l}");
         }
@@ -817,15 +1009,157 @@ mod tests {
         assert_eq!(one("2026-12-04T01:50:00+00:00 irc usermod:  add 'admin' to group 'sudo'"), vec![("user-modified", 4, "irc:admin".into())]);
         for l in [
             "2026-12-04T01:50:00+00:00 irc usermod:  add 'viewer' to shadow group 'sudo'",
-            "2026-12-03T03:16:40+00:00 irc usermod:  change user 'viewer' password",
             "2026-12-04T01:50:00+00:00 www usermod:  add 'nobody' to group 'users'",
-            "2026-12-04T01:50:00+00:00 www usermod:  change user 'nobody' shell from '/usr/sbin/nologin' to '/bin/bash'",
             "2026-12-04T01:50:00+00:00 www userdel:  delete 'vhy' from group 'adm'",
         ] {
             assert!(one(l).is_empty(), "{l}: {:?}", one(l));
         }
+        // 0.6.0: usermod -p (09/11 lock new accounts with '*'; the line can't tell a lock from a password)
+        assert_eq!(one("2026-12-03T03:16:40+00:00 irc usermod:  change user 'viewer' password"), vec![("password-changed", 3, "irc:viewer".into())]);
+        assert_eq!(one("2026-12-03T03:16:40+00:00 www usermod:  change user 'caddy' password"), vec![("password-changed", 3, "www:caddy".into())]);
         assert_eq!(one("2026-12-04T01:50:00+00:00 irc userdel:  delete user 'viewer'"), vec![("user-deleted", 2, "irc:viewer".into())]);
         assert_eq!(one("2026-12-04T01:50:00+00:00 www userdel:  delete user 'vh-rt-123'"), vec![("user-deleted", 3, "www:vh-rt-123".into())]);
+    }
+
+    #[test]
+    fn sr06_groups_passwords_su_sudo() {
+        // verbatim Debian 13 lines from the lab (docs/security-review.md §1.1, §2a)
+        let cfg = Config {
+            expected_sudo: vec![
+                crate::config::ExpectedSudo { host: "irc".into(), user: "admin".into(), commands: vec![] },
+                crate::config::ExpectedSudo { host: "irc".into(), user: "viewer".into(), commands: vec!["/usr/local/bin/weblog".into()] },
+            ],
+            ..cfg_accounts()
+        };
+        let t = |s: &str| format!("2026-12-04T12:17:41+00:00 {s}");
+        let lines: Vec<String> = [
+            "www gpasswd:  user vcw added by root to group adm",                 // privileged: 2
+            "www gpasswd:  user vcw added by root to group audio",               // 4
+            "irc gpasswd:  user admin added by root to group sudo",              // expected: 4
+            "irc gpasswd:  user vcu removed by root from group sudo",            // 4
+            "www groupadd:  group added to /etc/group: name=vcg, GID=1001",       // not scored
+            "www groupadd:  new group: name=vcg, GID=1001",                       // 4
+            "www groupmod:  group changed in /etc/group (group vcg/1001, new name: sudo)", // to a privileged name: 2
+            "www groupmod:  group changed in /etc/gshadow (group vcg, new name: sudo)",    // not scored
+            "www groupdel:  group 'vch' removed from /etc/group",                 // not scored
+            "www groupdel:  group 'vch' removed",                                 // 4
+            "irc passwd:  password for 'vcu' changed by 'root'",                  // 3
+            "irc chpasswd:  pam_unix(chpasswd:chauthtok): password changed for viewer", // expected: 2
+            "irc chpasswd:  pam_unix(chpasswd:chauthtok): password changed for root",   // 2
+            "irc su:  pam_unix(su:session): session opened for user vcu(uid=1002) by admin(uid=0)", // 3
+            "irc su:  pam_unix(su:session): session opened for user root(uid=0) by vcu(uid=1002)",  // 2
+            "irc su:  (to vcu) root on none",                                    // not scored
+            "irc sudo:  vcu : user NOT in sudoers ; PWD=/x ; USER=root ; COMMAND=/usr/bin/true",   // denied 2
+            "irc sudo:  vcu : 1 incorrect password attempt ; PWD=/x ; USER=root ; COMMAND=/usr/bin/true", // fail 3
+            "irc sudo:  pam_unix(sudo:auth): authentication failure; logname=admin uid=1002 euid=0 tty= ruser=vcu rhost=  user=vcu", // not scored
+            "irc sudo:    admin : PWD=/home/admin ; USER=root ; COMMAND=/usr/bin/incus list", // expected
+            "irc sudo:  viewer : PWD=/home/viewer ; USER=root ; COMMAND=/usr/local/bin/weblog -n 50", // expected
+            "irc sudo:  viewer : PWD=/home/viewer ; USER=root ; COMMAND=/usr/bin/bash", // unexpected 2
+            "irc sudo:  root : PWD=/ ; USER=nobody ; COMMAND=/usr/bin/env VC=x true",    // root: never
+            "www sudo:  admin : PWD=/ ; USER=root ; COMMAND=/usr/bin/id",                // in a container: 2
+            "irc sudo:  pam_unix(sudo:session): session opened for user root(uid=0) by admin(uid=1000)", // not scored
+        ].iter().map(|x| t(x)).collect();
+        let got = evs(&cfg, &lines.iter().map(|l| (1000, l.as_str())).collect::<Vec<_>>());
+        let got: Vec<(&str, u8, &str)> = got.iter().map(|(r, l, k)| (*r, *l, k.as_str())).collect();
+        assert_eq!(got, vec![
+            ("group-modified", 2, "www:adm"), ("group-modified", 4, "www:audio"), ("group-modified", 4, "irc:sudo"),
+            ("group-modified", 4, "irc:sudo"), ("group-modified", 4, "www:vcg"), ("group-modified", 2, "www:vcg"),
+            ("group-modified", 4, "www:vch"),
+            ("password-changed", 3, "irc:vcu"), ("password-changed", 2, "irc:viewer"), ("password-changed", 2, "irc:root"),
+            ("su-session", 3, "irc:vcu"), ("su-session", 2, "irc:root"),
+            ("sudo-denied", 2, "irc:vcu"), ("sudo-fail", 3, "irc:vcu"),
+            ("sudo-unexpected", 2, "irc:viewer"), ("sudo-unexpected", 2, "www:admin"),
+        ]);
+    }
+
+    #[test]
+    fn sr01_vh_view_refused() {
+        // a trusted documentation address (RFC 5737), no real one
+        let cfg = Config { trusted: vec!["192.0.2.0/24".into()], ..cfg_lab() };
+        let t = |s: &str| format!("2026-12-04T12:17:41+00:00 irc vh-view:  {s} (see docs/runbook.md#vh-view-refused)");
+        let lines: Vec<String> = [
+            "refused for viewer from 192.0.2.10: honeylog",              // trusted, a mismatch: 4
+            "refused for viewer from 192.0.2.10: weblog -x",             // 4
+            "refused for viewer from 192.0.2.10: id",                    // trusted but probing: 2
+            "refused for viewer from 192.0.2.10: ",                      // empty: an interactive login: 2
+            "refused for viewer from 192.0.2.10: cat /etc/shadow",       // characters: 2
+            "refused for viewer from 198.51.100.218: nosuch40519",      // untrusted: 2
+        ].iter().map(|x| t(x)).collect();
+        let got = evs(&cfg, &lines.iter().map(|l| (1000, l.as_str())).collect::<Vec<_>>());
+        let lv: Vec<u8> = got.iter().map(|(r, l, _)| { assert_eq!(*r, "vh-view-refused"); *l }).collect();
+        assert_eq!(lv, vec![4, 4, 2, 2, 2, 2]);
+    }
+
+    #[test]
+    fn sr14_honey_in() {
+        let k = |m: &str| format!("2026-12-04T12:17:41+00:00 irc kernel: HONEY-IN: IN=honeynet OUT= {m}");
+        let lines = [
+            k("MAC=10:66:6a:00:00:01:10:66:6a:00:00:02:08:00 SRC=10.110.20.220 DST=10.110.20.218 LEN=60 PROTO=TCP SPT=40000 DPT=22"),
+            k("MAC=10:66:6a:00:00:01:10:66:6a:00:00:02:08:00 SRC=10.110.20.220 DST=10.110.20.218 LEN=60 PROTO=UDP SPT=40000 DPT=53"),
+            k("MAC=ff:ff:ff:ff:ff:ff:10:66:6a:00:00:02:08:00 SRC=10.110.20.220 DST=10.110.20.255 LEN=60 PROTO=UDP SPT=137 DPT=137"),
+        ];
+        let got = evs(&cfg_lab(), &lines.iter().map(|l| (1000, l.as_str())).collect::<Vec<_>>());
+        let got: Vec<(&str, u8, &str)> = got.iter().map(|(r, l, k)| (*r, *l, k.as_str())).collect();
+        assert_eq!(got, vec![("honeypot-to-host", 2, "10.110.20.220"), ("honeypot-to-host", 2, "10.110.20.220")]);
+    }
+
+    #[test]
+    fn sr18_ipv6_link_local_from_a_container() {
+        let l = "2026-12-04T13:27:33+00:00 irc kernel:  FWD-DROP: IN=veth268b5c7f OUT=vethcd9abe98 MAC=10:66:6a:84:ef:42:10:66:6a:28:cd:37:86:dd SRC=fe80:0000:0000:0000:1266:6aff:fe28:cd37 DST=fe80:0000:0000:0000:1266:6aff:fe84:ef42 LEN=80 TC=0 HOPLIMIT=64 FLOWLBL=441574 PROTO=TCP SPT=40000 DPT=514 WINDOW=64800 RES=0x00 SYN URGP=0";
+        let m = "2026-12-04T13:27:33+00:00 irc kernel:  FWD-DROP: IN=veth268b5c7f OUT=vethcd9abe98 MAC=33:33:00:00:00:01:10:66:6a:28:cd:37:86:dd SRC=fe80:0000:0000:0000:1266:6aff:fe28:cd37 DST=ff02:0000:0000:0000:0000:0000:0000:0001 LEN=80 PROTO=ICMPv6 TYPE=128 CODE=0";
+        let got = evs(&cfg_lab(), &[(1000, l), (1000, m)]);
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert_eq!((got[0].0, got[0].1), ("internal-blocked", 2));
+        assert_eq!((got[1].0, got[1].1), ("fwd-drop", 5));
+    }
+
+    #[test]
+    fn sr15_handled_programs_match_the_arms() {
+        let src = include_str!("rules.rs");
+        let a = src.find("match l.prog {").unwrap();
+        let b = a + src[a..].find("p => {").unwrap();
+        let mut arms: Vec<&str> = Vec::new();
+        for line in src[a..b].lines() {
+            let t = line.trim_start();
+            if t.starts_with('"') {
+                let head = t.split("=>").next().unwrap();
+                arms.extend(head.split('|').map(|x| x.trim().trim_matches('"')).filter(|x| !x.is_empty()));
+            }
+        }
+        let mut h: Vec<&str> = HANDLED_PROGRAMS.to_vec();
+        arms.sort(); h.sort();
+        assert_eq!(arms, h);
+    }
+
+    #[test]
+    fn sr15_unknown_program() {
+        let cfg = Config { ignore_programs: vec!["runuser".into()], ..cfg_lab() };
+        let got = evs(&cfg, &[
+            (1000, "2026-12-04T12:00:00+00:00 www sshd-newname:  Accepted publickey for admin from 192.0.2.9 port 1 ssh2"),
+            (1000, "2026-12-04T12:00:00+00:00 www runuser:  pam_unix(runuser:session): session opened for user znc(uid=989) by (uid=0)"),
+            (1000, "2026-12-04T12:00:00+00:00 www heartbeat:  alive"),
+        ]);
+        let got: Vec<(&str, u8, &str)> = got.iter().map(|(r, l, k)| (*r, *l, k.as_str())).collect();
+        assert_eq!(got, vec![("unknown-log-program", 3, "www:sshd-newname")]);
+    }
+
+    #[test]
+    fn sr07_usermod_other_accounts() {
+        let t = |s: &str| format!("2026-12-04T12:17:41+00:00 {s}");
+        let lines: Vec<String> = [
+            "www usermod:  change user 'nobody' shell from '/usr/sbin/nologin' to '/bin/bash'", // 2
+            "www usermod:  change user 'nobody' shell from '/bin/bash' to '/usr/sbin/nologin'", // 4
+            "www usermod:  change user 'caddy' home from '/var/lib/caddy' to '/root'",          // 2
+            "www usermod:  change user 'caddy' UID from '997' to '0'",                         // 2
+            "www usermod:  change user 'caddy' UID from '997' to '998'",                       // 4
+            "www usermod:  change user name 'caddy' to 'cady'",                                // 4
+        ].iter().map(|x| t(x)).collect();
+        let got = evs(&cfg_accounts(), &lines.iter().map(|l| (1000, l.as_str())).collect::<Vec<_>>());
+        let got: Vec<(&str, u8, &str)> = got.iter().map(|(r, l, k)| (*r, *l, k.as_str())).collect();
+        assert_eq!(got, vec![
+            ("user-modified", 2, "www:nobody"), ("user-modified", 4, "www:nobody"), ("user-modified", 2, "www:caddy"),
+            ("user-modified", 2, "www:caddy"), ("user-modified", 4, "www:caddy"), ("user-modified", 4, "www:caddy"),
+        ]);
     }
 
     #[test]

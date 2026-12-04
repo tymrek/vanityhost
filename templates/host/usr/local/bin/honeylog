@@ -2,15 +2,17 @@
 # honeylog: live honeypot view, one line per event
 # usage: honeylog  (last @@{default_lines}, then live)  |  honeylog -n 50  |  honeylog -n 0 (live only)
 [ "$(id -u)" -ne 0 ] && exec sudo "$0" "$@"
-N=@@{default_lines}; [ "$1" = "-n" ] && N="$2"
+N=@@{default_lines}
+case $# in 0) ;; 2) [ "$1" = "-n" ] && N="$2" || N=x ;; *) N=x ;; esac   # SR-25: nothing else accepted
 [[ "$N" =~ ^[0-9]+$ ]] || { echo "usage: $(basename "$0") [-n COUNT]" >&2; exit 2; }
-F=@@{honey_log_path}
-tail -n "$N" -F "$F" 2>/dev/null |
-  jq -R -r --unbuffered 'fromjson? | select(.logtype != 1001) |
-    [ (.utc_time[11:19]),
-      .src_host,
+# read inside the container (SR-19): a symlink planted in the honeypot resolves there, never
+# against the host's files (host root used to tail the rootfs path)
+incus exec --mode=non-interactive @@{ct_honey} -- tail -n "$N" -F @@{opencanary_log} 2>/dev/null |
+  jq -R -r --unbuffered 'def c: tostring | gsub("[\u0000-\u001f\u007f-\u009f]"; "?"); fromjson? | select(.logtype != 1001) |
+    [ (.utc_time[11:19]|c),
+      (.src_host|c),
       (@@{honey_port_names}[(.dst_port|tostring)] // (.dst_port|tostring)),
-      (.logdata.USERNAME // .logdata.username // "-"),
-      (.logdata.PASSWORD // .logdata.password // "-"),
-      (.logdata.PATH // .logdata.CMD // "") ] | @tsv' |
+      (.logdata.USERNAME // .logdata.username // "-" | c),
+      (.logdata.PASSWORD // .logdata.password // "-" | c),
+      (.logdata.PATH // .logdata.CMD // "" | c) ] | @tsv' |
   gawk -F'\t' '{ printf "%s  %-15s \033[33m%-6s\033[0m  user=%-16s pass=%-20s %s\n", $1, $2, $3, $4, $5, $6; fflush() }'

@@ -36,6 +36,8 @@ password_authentication      = false
 kbd_interactive_authentication = false
 permit_root_login            = false
 x11_forwarding               = false
+# allow_tcp_forwarding       = false  # ssh -L/-R/-W for the admin user (SR-21: off; agent, Unix
+                                      # socket and tunnel forwarding are always off)
 # sshd listens on port 22. It is reachable only over WireGuard and, if enabled, from
 # [admin].home_ip. See [firewall].
 
@@ -117,12 +119,18 @@ enabled    = true                   # config.py check fails if false: the canary
 backnet_ip = "10.10.10.230"
 # no public address, no forward: reachable from the backnet and the WireGuard side only.
 # It may reach only logmon:514 (and DHCP on the host); anything else is CANARY-OUT.
+# limits_memory = "512MiB"          # Incus limits (SR-29): what a flood against a decoy can take
+# limits_cpu = "1"
+# limits_processes = 256
 
 [roles.honey]                       # OpenCanary on [honeynet], no NAT, egress only to logmon:514
 enabled    = true
 public_ip  = "198.51.100.220"
 honeynet_ip = "10.10.20.220"
 dns_name   = "sql"                  # A record that points at the honeypot (lure)
+# limits_memory = "512MiB"          # Incus limits (SR-29): Twisted has unauthenticated memory/CPU
+# limits_cpu = "1"                  # exhaustion CVEs; one client must not take the host's memory
+# limits_processes = 256
 
 # ---------------------------------------------------------------------------
 # Administrative access                         (nftables.conf input chain, wg0.conf)
@@ -260,7 +268,7 @@ remote_dir        = "/var/log/remote"   # on logmon: <host>/<program>.log
 [logging.forward]                   # /etc/rsyslog.d/50-forward.conf: one identical file on the
                                     # host and in every container except logmon
 facilities = ["auth", "authpriv", "kern", "local5", "local6"]
-programs   = ["znc", "sshd"]
+programs   = ["znc", "sshd"]   # "sshd" brings "sshd-session" and "sshd-auth" (Debian 13: SR-04)
 queue_max_disk = "100m"             # disk-assisted queue, saved on shutdown, retries forever
 
 [logging.receive_rotate]            # logrotate on logmon for remote_dir/*/*.log (logmon/remote)
@@ -324,6 +332,18 @@ d1_repeat_minutes   = 5
 ack_poll_seconds    = 30
 keep_days           = 30
 honey_out_ignore_ports = [53, 123]
+# defcon >= 0.6.0 (SR-15, the rename guard): programs that log into logmon but carry no
+# security signal. Any other program no rule handles is unknown-log-program (DEFCON 3): a
+# daemon renamed by an upgrade (sshd -> sshd-session) or a new service. One reason each:
+ignore_programs = [
+  "runuser",          # the phases run service commands as their users (root only: no signal)
+  "systemd-logind",   # session bookkeeping; the login itself is scored from sshd-session
+  "(systemd)",        # PAM session of a user's systemd manager (after every login)
+  "(sd-pam)",         # its PAM helper
+  "unix_chkpwd",      # PAM's password helper: every failure is also logged, and scored, by
+                      # the program that asked (sudo, su, sshd)
+  "honey-untrusted",  # 10-receive.conf's quarantine: honeynet lines claiming another name
+]
 # Probe and crawler lists (defcon >= 0.1). Production relies on defcon's built-in lists;
 # written explicitly here (decision 1). Lowercase substrings.
 attack_paths = [            # request URI substrings that mark a probe

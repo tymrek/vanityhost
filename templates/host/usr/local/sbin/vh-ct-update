@@ -296,7 +296,7 @@ def main():
     if "--no-push" not in args and s.get("logmon"):
         dest = s["out_dir"].rstrip("/") + "/updates.json"
         ok = sh("incus", "file", "push", "-q", "--mode", "0640", out, f"{s['logmon']}{dest}.new", timeout=60)[0] == 0
-        ok = ok and ct(s["logmon"], "sh", "-c", 'chown defcon:defcon "$1.new" && mv -f "$1.new" "$1"', "sh", dest, timeout=60)[0] == 0
+        ok = ok and ct(s["logmon"], "sh", "-c", 'chown "defcon:$(stat -c %G "${1%/*}")" "$1.new" && mv -f "$1.new" "$1"', "sh", dest, timeout=60)[0] == 0
         if not ok:
             log("FAILED", role="logmon", stage="push", reason="updates.json-not-pushed")
     return 0

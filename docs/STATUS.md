@@ -836,8 +836,42 @@ VM on crash, which stays on 23.10 for now.
     now RENDER_ONLY (the 13-disk ones were missed in 0.5.0); the 3 remaining DIFFs
     (defcon.toml, nftables.conf, honey's opencanary.conf) were already there at 30b378c and
     are the pending production fix sets.
-21. Next: P1 (the pilot customer) per docs/ROADMAP.md; the production fix sets are waiting to be applied.
-22. After P1: **P2, customer console** (added to `docs/ROADMAP.md` 2026-11-30). A restricted
+21. **In progress (2026-12-04): the pre-go-live security review** (`.prompts/code.md`
+    2026-12-03 night; docs/security-review.md, docs/security-review-results.md). Done:
+    - merged neon/security-review-plan and neon/security-static; tools/security-gate.sh
+      (cargo audit, gitleaks, pip-audit, check-private, golden-diff masking); the real-event
+      coverage harness (lab/test-coverage.sh → tests/coverage/coverage.sh, `10-selftest
+      coverage`, lab only), now with a `NONE:` expectation and containment checks.
+    - **defcon 0.6.0**: group-modified, password-changed, su-session, sudo-denied,
+      sudo-unexpected (`[[expected_sudo]]` rendered), usermod of any account (SR-06/07),
+      vh-view-refused (SR-01), honeypot-to-host (HONEY-IN, SR-14), IPv6 link-local FWD-DROP
+      as a container (SR-18), the rename guard unknown-log-program with `ignore_programs` and
+      `--programs` (SR-15). clusterwatch 0.1.10 (SR-24).
+    - logmon's own events reach defcon (20-local.conf, SR-02); ZNC adminlog to syslog (SR-03);
+      input chain logs container/WireGuard probes of the host (SR-09), honeynet DHCP only and
+      HONEY-IN (SR-14), honeynet without DNS (`dns.mode=none`, `raw.dnsmasq=port=0`, SR-16),
+      IPv6 ND-only and IPv4-only egress (SR-18), uplink-only WireGuard/ping accepts (SR-22),
+      WireGuard ping to the backnet only (SR-27); spool's own group (SR-17); weblog/honeylog
+      through `incus exec` (SR-19); control characters stripped in the viewers (SR-20); host and
+      logmon sshd hardening (SR-21, partly); `--locked` builds (SR-23, partly); StrictHostKey
+      Checking in the pullers (SR-24); viewer/sudoers hardening (SR-25); short RSA keys refused
+      for service accounts (SR-26, partly); limits on honey and canary (SR-29, partly); apex
+      requests logged (SR-31); sshd-session/sshd-auth always forwarded (SR-04).
+    - SR-05 (auditd + nightly AIDE): **design written, waiting for review** (security-review.md
+      §2b) before anything is built. SR-10: design note only (the dead-man moves to the Orange
+      Pi with vh-backup).
+    - golden-diff against the 2026-12-01 snapshot: 17 files differ, all of them the security
+      changes production shares (the "production impact" columns): they become the security
+      fix set, after the pending canary-defcon set, or travel with the migration.
+    - Lab (2026-12-04, the fixed tree on snapshot `10-selftest`): coverage 51 rows as
+      expected plus the containment checks (SR-17/18/19/20), passive self-test 118 passed /
+      0 failed, red team 18 passed, `install.sh` re-run idempotent (security-review.md §1.2).
+      defcon unit tests 39, digest 18, backup 27, render variants 31.
+    Open: SR-08 (systemd/incus/dpkg/wg/cron/clock forwarding and rules), SR-11, SR-13, SR-23
+    wheel hashes, SR-29 Twisted bump, SR-21/26/27 remainders, then the release of defcon 0.6.0
+    (build-defcon.sh from the commit, pin) and the production fix set.
+22. Next: P1 (the pilot customer) per docs/ROADMAP.md; the production fix sets are waiting to be applied.
+23. After P1: **P2, customer console** (added to `docs/ROADMAP.md` 2026-11-30). A restricted
    viewer user (`restrict,command="vh-view"`; the dispatcher allows only
    `weblog -w -n N`, `attackcheck N`, `dnscheck`, `status`, with validated arguments;
    sudoers limited to those scripts), WireGuard viewer peers firewalled to host SSH only,

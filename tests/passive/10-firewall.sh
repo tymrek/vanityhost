@@ -32,4 +32,13 @@ if [[ ! -r /etc/nftables.conf ]]; then bad "/etc/nftables.conf missing"
 elif grep -qE '^[^#]*flush ruleset' /etc/nftables.conf; then bad "/etc/nftables.conf flushes the whole ruleset"
 else ok "no flush ruleset (Incus keeps its tables)"; fi
 check "nftables.service enabled" systemctl is-enabled --quiet nftables.service
+# SR-16: no DNS server for the honeypot (05-incus: dns.mode=none, raw.dnsmasq port=0); the
+# control: dnsmasq's DHCP socket on the same address is seen
+if [[ ${VH_ROLES_HONEY_ENABLED:-0} == 1 ]]; then
+  hip=${VH_HONEYNET_HOST_IP:-}
+  if [[ -z $hip ]]; then bad "no [honeynet].host_ip: can't check the honeynet's DNS"
+  elif ! ss -Hlnup | grep -q 'dnsmasq'; then bad "no dnsmasq socket seen at all: the honeynet DNS check would prove nothing"
+  elif ss -Hlnu "src $hip:53" | grep -q . || ss -Hlnt "src $hip:53" | grep -q .; then bad "something listens on the honeynet's $hip:53 (SR-16)"
+  else ok "nothing serves DNS on the honeynet ($hip:53)"; fi
+fi
 done_

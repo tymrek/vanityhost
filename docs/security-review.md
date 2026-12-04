@@ -168,6 +168,74 @@ expected, on HEAD `6af8c13` + the harness, defcon 0.5.1, snapshot `10-selftest`.
 | 13-honey-login | outside -> honey: an FTP login (crash is trusted in the lab: honey-test; an untrusted source gives honey-login 4) | honey-test:5 | - | honey/opencanary.log | honey-test:5 | covered |
 | 19b-ns53 | outside -> ns :53 from a non-secondary | - | - | - | - | NOT RUN: crash is the lab's DNS secondary: its queries are allowed by design |
 
+
+### 1.2 After the step-2b fixes (2026-12-04, rerun)
+
+The same harness on the fixed tree (defcon 0.6.0 pre-release build, every changed phase
+applied to snapshot `10-selftest`): **51 rows, every one as expected**, plus containment
+checks that aren't log rows, all PASS: spool reads the summaries but not the alerts file
+(SR-17); canary and honey reach nothing over IPv6, canary → logmon:514 over link-local is
+dropped and paged while IPv4 connects (SR-18); a symlink planted in www's and honey's log
+path resolves inside the container, never to the host's file (SR-19); an attacker's ESC
+sequence in an FTP user name reaches honeylog without the ESC (SR-20). Same tree: passive
+self-test 118 passed / 0 failed (new: no DNS on the honeynet, the rename guard over 29
+programs, spool's group), red team 18 passed, a full `install.sh` re-run idempotent.
+Remaining GAP rows: SR-05 (4, 14: design §2b, waiting for review), SR-08 (6-11, 17), SR-10.
+
+| Row | Real event | Expected | Emitted (program(facility)) | On logmon | defcon (replay) | Result |
+|---|---|---|---|---|---|---|
+| 1a-login | host: a real SSH login from an untrusted address | ssh-login-untrusted:1 | sshd-session(auth) | <host>/sshd-session.log | ssh-login-untrusted:1 | covered |
+| 1a-badkey | host: a real SSH attempt with a key that isn't authorized | ssh-fail-untrusted:2 | sshd-session(auth) | <host>/sshd-session.log | ssh-fail-untrusted:2 | covered |
+| 1a-root | host: a real SSH attempt as root (PermitRootLogin no, not in AllowUsers) | ssh-fail-untrusted:2 | sshd-session(auth) | <host>/sshd-session.log | ssh-fail-untrusted:2 | covered |
+| 1b-logmon | logmon: a real SSH login and pull as spool (from the host's backnet address: trusted) | ssh-login:5 | sshd-session(auth) | logmon/sshd-session.log | ssh-login:5 | covered |
+| 1b-logmon-fail | logmon: a real SSH attempt as spool with a key that isn't authorized | ssh-fail-trusted:4 | sshd-session(auth) | logmon/sshd-session.log | ssh-fail-trusted:4 | covered |
+| 3a-useradd-host | host: a real useradd of an unexpected user | user-added:2 | useradd(authpriv) | <host>/useradd.log | user-added:2 | covered |
+| 3a-useradd-ct | www: a real useradd of an unexpected user | user-added:2 | useradd(authpriv) | www/useradd.log | user-added:2 | covered |
+| 2a-sudo-nonsudoer | host: a real sudo with a wrong password by a user NOT in sudoers | sudo-denied:2 | sudo(authpriv) | <host>/sudo.log | sudo-denied:2 | covered |
+| 2a-sudo-fail | host: a real sudo with a wrong password by a sudoer | sudo-fail:3 | sudo(authpriv) | <host>/sudo.log | sudo-fail:3 | covered |
+| 2b-sudo-ok | host: a real sudo by root | NONE:root's own sudo is not scored (§2a) | sudo(authpriv) | <host>/sudo.log | none | no rule, by design (root's own sudo is not scored (§2a)) |
+| 2b-su | host: a real su | su-session:3 | su(auth) su(authpriv) | <host>/su.log | su-session:3 | covered |
+| 2b-chpasswd | host: a real chpasswd | password-changed:3 | chpasswd(authpriv) | <host>/chpasswd.log | password-changed:3 | covered |
+| 2b-passwd | host: a real passwd -l | password-changed:3 | passwd(authpriv) | <host>/passwd.log | password-changed:3 | covered |
+| 3b-usermod-other | www: a real usermod -s /bin/bash nobody (not an expected account) | user-modified:2 | usermod(authpriv) | www/usermod.log | user-modified:2 | covered |
+| 3b-usermod-sudo | www: a real usermod -aG sudo | user-modified:2 | usermod(authpriv) | www/usermod.log | user-modified:2 | covered |
+| 3c-gpasswd | www: a real gpasswd -a USER adm | group-modified:2 | gpasswd(authpriv) | www/gpasswd.log | group-modified:2 | covered |
+| 3c-groupmod | www: a real groupadd + groupmod -n | group-modified:4 | groupadd(authpriv) groupmod(authpriv) groupdel(authpriv) | www/groupadd.log www/groupdel.log www/groupmod.log | group-modified:4 | covered |
+| 3d-userdel | www: a real userdel | user-deleted:3 | userdel(authpriv) | www/userdel.log | user-deleted:3 | covered |
+| 4-authkeys | host: a key appended to an authorized_keys file | GAP:SR-05 | none | none | none | GAP SR-05 confirmed: not on logmon |
+| 14-sensitive | host: a file dropped into /etc/sudoers.d | GAP:SR-05 | none | none | none | GAP SR-05 confirmed: not on logmon |
+| 5b-ct-host | www -> the host's backnet address :22 (dropped by input) | internal-blocked:2 | none | <host>/kernel.log | internal-blocked:2 | covered |
+| 5b-honey-host | honey -> the host's honeynet address :22 (dropped by input) | honeypot-to-host:2 | none | <host>/kernel.log | honeypot-to-host:2 | covered |
+| 5c-lateral | www -> znc :22 (bridge isolate) | internal-blocked:2 | kernel(kern) | <host>/kernel.log | internal-blocked:2 | covered |
+| 5d-honey-out | honey -> 1.1.1.1:443 | honeypot-egress:2 | kernel(kern) | <host>/kernel.log | honeypot-egress:2 | covered |
+| 5d-canary-out | canary -> 1.1.1.1:443 | canary-egress:2 | kernel(kern) | <host>/kernel.log | canary-egress:2 | covered |
+| 16-honey-dns | honey: a DNS lookup (getent) through the host | honeypot-to-host:2 | kernel(kern) | <host>/kernel.log | honeypot-to-host:2 | covered |
+| 18-v6-canary | canary -> logmon :514 over IPv6 link-local (allowed over IPv4) | internal-blocked:2 | kernel(kern) | <host>/kernel.log | internal-blocked:2 | covered |
+| 6-wg | host: a real wg set: a peer added and removed | GAP:SR-08 | none | none | none | GAP SR-08 confirmed: not on logmon |
+| 7-systemd | www: a real systemctl stop/start of a timer | GAP:SR-08 | systemd(daemon) | none | none | GAP SR-08 confirmed: not on logmon |
+| 8-dpkg | www: a real dpkg -i and -r of a package | GAP:SR-08 | none | none | none | GAP SR-08 confirmed: not on logmon |
+| 9-incus | host: a real incus config set/unset on www | GAP:SR-08 | none | none | none | GAP SR-08 confirmed: not on logmon |
+| 10-cron | www: a file dropped into /etc/cron.d | GAP:SR-08 | none | none | none | GAP SR-08 confirmed: not on logmon |
+| 11-segfault | host: a real segfault (python3 dereferencing NULL) | GAP:SR-08 | kernel(kern) | <host>/kernel.log | none | GAP SR-08 confirmed: no rule |
+| 17-clock | host: a real clock set (to the same second) | GAP:SR-08 | none | none | none | GAP SR-08 confirmed: not on logmon |
+| 12-canary-http | www -> canary http POST (a login) | canary-hit:1 | none | canary/opencanary.log | canary-hit:1 | covered |
+| 12-canary-ssh | www -> canary ssh (a client version string) | canary-hit:1 | none | canary/opencanary.log | canary-hit:1 | covered |
+| 13-honey-internal | www -> honey's public address: FTP USER | honey-internal:1 | none | honey/opencanary.log | honey-internal:1 | covered |
+| 15a-backup | backup export and pull | - | - | - | - | NOT RUN: covered by lab/test-backup.sh and redteam S2 (needs 11-backup) |
+| 15c-vhview | host: a real refused viewer request (ssh viewer nosuch...) | vh-view-refused:2 | vh-view(auth) | <host>/vh-view.log | vh-view-refused:2 | covered |
+| 16-defcon-stop | logmon: defcon stopped for 70 s | GAP:SR-10 | systemd(daemon) | none | none | GAP SR-10 confirmed: not on logmon (defcon-heartbeat reported inactive: not found in the heartbeat file) |
+| 18-heartbeat | www: heartbeat lines arriving (the silence timeouts: defcon unit tests) | VERIFY:SR-08 | systemd(daemon) | www/heartbeat.log | none | VERIFIED: none |
+| 19b-axfr | host -> ns: a real AXFR from a non-secondary | dns-axfr-denied:4 | none | ns/named.log | dns-axfr-denied:4 | covered |
+| 19c-znc | host -> znc:6697: a real login with a wrong password (TLS) | znc-auth-fail:3 | none | znc/znc.log | znc-auth-fail:3 | covered |
+| 19b-stale | dnscheck: a stale secondary | - | - | - | - | NOT RUN: needs a stale lab secondary (SR-13) |
+| 19d-disk | disk alerts | - | - | - | - | NOT RUN: covered by lab/test-defcon-050.sh case 3 (real loopback fill) |
+| 5a-telescope | outside -> the host's public address, a closed port | telescope:5 | - | <host>/kernel.log | telescope:5 | covered |
+| 19a-webprobe | outside -> www (the site name): GET /.env | web-probe:4 | - | www/caddy-access.log | web-probe:4 | covered |
+| 19a-apex | outside -> the apex name (redirect block): GET /.env | web-probe:4 | - | www/caddy-access.log | web-probe:4 | covered |
+| 19a-http | outside -> www over http :80 (the site block logs its redirect) | web-probe:4 | - | www/caddy-access.log | web-probe:4 | covered |
+| 13-honey-login | outside -> honey: an FTP login (crash is trusted in the lab: honey-test; an untrusted source gives honey-login 4) | honey-test:5 | - | honey/opencanary.log | honey-test:5 | covered |
+| 19b-ns53 | outside -> ns :53 from a non-secondary | - | - | - | - | NOT RUN: crash is the lab's DNS secondary: its queries are allowed by design |
+
 ---
 
 ## 2. Rename guard design (`unknown-log-program`)
@@ -222,6 +290,124 @@ did not recognise. A Debian upgrade that renames *any* daemon (e.g. `sudo` → `
      and `defcon3_or_worse`. Also add a dedicated summary line in `numbers_block` when
      present (`unknown programs: <count> (<host>:<prog>, ...)` — passing only the count,
      never program names, into `llm_payload()`).
+
+
+---
+
+## 2a. SR-06 design: groups, passwords, su and unexpected sudo (defcon 0.6.0)
+
+Proposed 2026-12-04; built on the Debian 13 lines observed in the lab (§1.1), quoted as defcon
+sees them (`program: message`):
+
+```
+gpasswd:  user U added by root to group adm          gpasswd:  user U removed by root from group sudo
+groupadd: new group: name=G, GID=1001                 groupdel: group 'G' removed
+groupmod: group changed in /etc/group (group G/1001, new name: H)
+passwd:   password for 'U' changed by 'root'          chpasswd: pam_unix(chpasswd:chauthtok): password changed for U
+su:       pam_unix(su:session): session opened for user U(uid=1002) by A(uid=0)
+sudo:     A : PWD=/x ; USER=root ; COMMAND=/usr/bin/true
+sudo:     U : user NOT in sudoers ; PWD=/x ; USER=root ; COMMAND=/usr/bin/true
+sudo:     U : 1 incorrect password attempt ; PWD=/x ; USER=root ; COMMAND=/usr/bin/true
+```
+
+Rules (all with a runbook anchor; keys `host:user` or `host:group`):
+
+| Rule | Lines | Level |
+|---|---|---|
+| `group-modified` | gpasswd add to a `privileged_groups` group (not in `expected_groups`) | **2** (4 when expected) |
+| | gpasswd add to any other group; gpasswd remove; groupadd; groupdel or groupmod of a non-privileged group | 4 |
+| | groupmod/groupdel of a privileged group, or groupadd/groupmod to GID 0 | **2** |
+| `password-changed` | passwd / chpasswd for root or an `expected_accounts` account (all key-only and locked by design) | **2** |
+| | for any other account (the operator changing their own password: acknowledge) | 3 |
+| `su-session` | su session opened for root (uid 0) | **2** |
+| | for any other user (nothing in vanityhost uses su: phases use `incus exec`/`runuser`) | 3 |
+| `sudo-denied` | `user NOT in sudoers`, `command not allowed`: someone without the right tried | **2** |
+| `sudo-unexpected` | a sudo that ran (`A : PWD=… ; USER=T ; COMMAND=C`) not matching `[[expected_sudo]]` | **2** |
+| `sudo-fail` | unchanged: `incorrect password attempt` | 3 |
+
+`[[expected_sudo]]` (new in defcon.toml, rendered by `lib/render.py`; no built-in list, like
+`expected_accounts`): `{ host, user, commands }`, `commands = []` meaning any. Rendered: the
+admin user on the host (any command); each viewer user on the host with exactly the viewer
+commands sudoers allows them. `root` running sudo is never unexpected (it already is root).
+There is no expected sudo in any container (the installer works with `incus exec` as root),
+so any successful sudo there by a non-root user is DEFCON 2, as is a new sudoers rule the
+first time it is used anywhere. The pam `authentication failure` line that precedes a
+denial isn't scored separately.
+
+SR-07 goes with it: `usermod` of a **non-expected** account setting a login shell (anything
+but `nologin`/`false`), a home under `/root`, or UID 0 → `user-modified` **2**; other
+non-expected changes 4.
+
+## 2b. SR-05 design: file watches (auditd) and a nightly AIDE backstop — FOR REVIEW
+
+Proposed 2026-12-04. **Not built**: it adds packages to the host and every container, so it
+waits for the operator's review (the prompt's stop point).
+
+**Two layers.** auditd sees a write as it happens (who, which process, which file) but only
+for paths it watches and only while it runs; AIDE compares the whole tree once a night and
+catches what auditd missed (a stopped auditd, a path nobody thought of, a change made from
+the host into a container's rootfs, which a container's own auditd can't see).
+
+**auditd (real time).**
+
+- Where: **the host** watches its own files *and* the containers' trees through their rootfs
+  paths (`/var/lib/incus/storage-pools/<pool>/containers/<c>/rootfs/...`). Containers are
+  unprivileged system containers: the kernel's audit subsystem belongs to the host's
+  namespace, and auditd inside a container can't load rules. So **no auditd package in the
+  containers**; one auditd on the host covers all of them, including writes made from inside
+  a container (same inode, the host's watch sees it).
+- Watches (`-w PATH -p wa -k vh-<key>`), rendered from the config by lib/render.py
+  (`/etc/audit/rules.d/50-vanityhost.rules`, `-e 2` last: immutable until reboot):
+
+  | Key | Paths (host, and each container's rootfs where it applies) |
+  |---|---|
+  | `vh-keys` | every `authorized_keys` vanityhost manages (admin, viewer, vhbackup; `/etc/ssh/authorized_keys/` in logmon), `/root/.ssh`, `/etc/ssh/` |
+  | `vh-accounts` | `/etc/passwd`, `/etc/shadow`, `/etc/group`, `/etc/gshadow` |
+  | `vh-sudo` | `/etc/sudoers`, `/etc/sudoers.d/` |
+  | `vh-fw` | `/etc/nftables.conf`, `/etc/nftables-isolate.nft` (host only) |
+  | `vh-defcon` | logmon's `/etc/defcon/`, `/usr/local/bin/defcon` |
+  | `vh-zones` | ns's zone directory and `named.conf*` |
+  | `vh-units` | `/etc/systemd/system/` (host and containers: a new unit is persistence) |
+
+- Forwarding: audisp's `syslog` plugin (`active = yes`, `args = LOG_AUTHPRIV`) sends the
+  records to rsyslog as program `audisp-syslog`; 50-forward.conf adds it to
+  `[logging.forward].programs`.
+- defcon 0.7.0 (`audit` rule): a record with key `vh-*` → **DEFCON 2** `file-changed`, the
+  key, the path (with the container named from the rootfs path), `exe=` and `auid=`;
+  **DEFCON 4** when the writer is a known phase or package tool on the host while
+  install.sh or apt runs (`exe` in `/usr/bin/dpkg`, `/usr/sbin/useradd`, … and `auid` = the
+  admin user), so a re-apply doesn't page. Runbook entry `file-changed`.
+- Volume: watches are on rarely written files; `-p wa` (write, attribute) only, no syscall
+  rules, no `execve` auditing. `max_log_file_action = rotate`, 5 × 8 MB, under the journal
+  cap (13-disk counts it).
+
+**AIDE (nightly backstop).**
+
+- Host only, again through the rootfs paths, so the containers get no package either. One
+  `aide.conf` rendered from the same path list plus `/usr/local/bin`, `/usr/local/sbin`,
+  `/etc/systemd`, `/etc/rsyslog.d` (the forwarding itself), `/etc/wireguard` (permissions
+  only, never content hashes of the key: `p+u+g`, no `sha512`).
+- `vh-aide.timer` (03:40, after backups): `aide --check`; a difference logs one line per path
+  to syslog as `vh-aide` → defcon `aide-diff` **DEFCON 2** (a path in a `vh-*` group) or
+  **3** (anything else); a failed or missing check → `aide-overdue` **3**, like
+  `updates-check-overdue`.
+- The database: `aide --init` by the phase that installs it, and again by every phase that
+  changes a watched file on purpose (`vh-aide --accept` after 01/03/07/08/09 apply; 12-updates
+  after an upgrade), so a re-apply is not a finding the next night. The database is
+  root-only on the host, and copied with the backup export, so a tampered database shows up
+  as a difference from yesterday's copy.
+
+**What it adds.** Host: `auditd`, `audispd-plugins`, `aide` (Debian 13 main; ~3 MB). Containers:
+nothing. A new phase `14-integrity` (after 13-disk), its self-test (a real write to each
+key's path, the record on logmon, defcon's rule: rows 4 and 14 of §1 become covered), lab
+test, runbook entries `file-changed`, `aide-diff`, `aide-overdue`.
+
+**Production impact.** irc has none of this; it would arrive with the migration or a fix set
+after defcon 0.7.0.
+
+**Questions for review.** (1) Host-only (as above) vs auditd in each container: host-only is
+my recommendation (containers can't load audit rules anyway). (2) `-e 2` (immutable rules,
+changes need a reboot) or not. (3) AIDE at 03:40 vs a different time on irc.
 
 ---
 
@@ -518,19 +704,19 @@ Every item below was verified directly in the repository while building §1 and 
 
 | ID | Severity | Component | Finding | Evidence | Production impact (irc) | Status |
 |---|---|---|---|---|---|---|
-| **SR-01** | **High** | `defcon`, `09-viewers` | **`vh-view` refused viewer requests have no `defcon` rule.** `vh-view` logs `auth.warning` tag `vh-view` (forwarded to `<host>/vh-view.log`), and `docs/runbook.md#vh-view-refused` exists, but `rules.rs` has no `"vh-view"` match arm — probing a stolen `viewer` key raises zero events (not even DEFCON 4/3). | `templates/host/usr/local/bin/vh-view:13`, `components/defcon/src/rules.rs:285-319` | No: irc has no vh-view (comes with the migration's 09-viewers). | OPEN |
-| **SR-02** | **High** | `logmon`, `06-logmon`, `08-defcon` | **All local auth/account events inside `logmon` (including `logmon:22` `spool` SSH logins and failures) are invisible to `defcon`.** `logmon` has no `50-forward.conf`, and `10-receive.conf` only routes TCP:514 into `ruleset="remote"`. `expected_accounts` for `defcon`/`spool` on `logmon` and SSH alerting on `logmon:22` never receive real `logmon` lines. | `lib/render.py:609`, `templates/logmon/etc/rsyslog.d/10-receive.conf:28`, `phases/08-defcon.sh:78-105` | Yes: irc's logmon has no forwarding of its own events. | OPEN |
-| **SR-03** | **High** | `znc`, `defcon` | **`znc` auth-failure forwarding is unverified on Debian 13 and at high risk of an `sshd-session`-style blind spot.** `znc.service` runs `znc --foreground` (stdout → journald `daemon`), not explicit syslog; verify in lab whether failed ZNC logins actually reach `znc/znc.log` with `programname == "znc"` and match `rules.rs:302`. | `templates/znc/etc/systemd/system/znc.service:8`, `components/defcon/src/rules.rs:300-306` | Yes: the same `znc --foreground` unit on irc. | OPEN: **confirmed blind in the lab** (§1.1 row 19c: a wrong-password login logs nothing anywhere) |
-| **SR-04** | **Medium** | `logging`, `config.example.toml` | **`[logging.forward].programs` lists `"sshd"` without `"sshd-session"` or `"sshd-auth"`.** Currently works only because `auth`/`authpriv` facilities catch them; narrowing facilities or an OpenSSH helper logging elsewhere would silently drop SSH logs. | `config.example.toml:262-263` | Yes: irc's 50-forward.conf lists `sshd` only (works through auth/authpriv). | OPEN |
+| **SR-01** | **High** | `defcon`, `09-viewers` | **`vh-view` refused viewer requests have no `defcon` rule.** `vh-view` logs `auth.warning` tag `vh-view` (forwarded to `<host>/vh-view.log`), and `docs/runbook.md#vh-view-refused` exists, but `rules.rs` has no `"vh-view"` match arm — probing a stolen `viewer` key raises zero events (not even DEFCON 4/3). | `templates/host/usr/local/bin/vh-view:13`, `components/defcon/src/rules.rs:285-319` | No: irc has no vh-view (comes with the migration's 09-viewers). | **FIXED** (defcon 0.6.0 `vh-view-refused`: 4 mismatch from a trusted address, 2 probing or untrusted; row 15c covered, lab, real events (§1.1 coverage rerun 2026-12-04)) |
+| **SR-02** | **High** | `logmon`, `06-logmon`, `08-defcon` | **All local auth/account events inside `logmon` (including `logmon:22` `spool` SSH logins and failures) are invisible to `defcon`.** `logmon` has no `50-forward.conf`, and `10-receive.conf` only routes TCP:514 into `ruleset="remote"`. `expected_accounts` for `defcon`/`spool` on `logmon` and SSH alerting on `logmon:22` never receive real `logmon` lines. | `lib/render.py:609`, `templates/logmon/etc/rsyslog.d/10-receive.conf:28`, `phases/08-defcon.sh:78-105` | Yes: irc's logmon has no forwarding of its own events. | **FIXED** (logmon `20-local.conf`: its own events written into `<remote_dir>/logmon/<prog>.log`, which defcon tails; rows 1b covered: spool login `ssh-login:5`, bad key `ssh-fail-trusted:4` from the host's trusted backnet address, lab, real events (§1.1 coverage rerun 2026-12-04)) |
+| **SR-03** | **High** | `znc`, `defcon` | **`znc` auth-failure forwarding is unverified on Debian 13 and at high risk of an `sshd-session`-style blind spot.** `znc.service` runs `znc --foreground` (stdout → journald `daemon`), not explicit syslog; verify in lab whether failed ZNC logins actually reach `znc/znc.log` with `programname == "znc"` and match `rules.rs:302`. | `templates/znc/etc/systemd/system/znc.service:8`, `components/defcon/src/rules.rs:300-306` | Yes: the same `znc --foreground` unit on irc. | **FIXED** (07-roles loads ZNC's `adminlog` with target syslog: `[user] failed to login from IP` → `znc-auth-fail:3`; row 19c covered, lab, real events (§1.1 coverage rerun 2026-12-04)) |
+| **SR-04** | **Medium** | `logging`, `config.example.toml` | **`[logging.forward].programs` lists `"sshd"` without `"sshd-session"` or `"sshd-auth"`.** Currently works only because `auth`/`authpriv` facilities catch them; narrowing facilities or an OpenSSH helper logging elsewhere would silently drop SSH logs. | `config.example.toml:262-263` | Yes: irc's 50-forward.conf lists `sshd` only (works through auth/authpriv). | **FIXED** (render: `"sshd"` in `[logging.forward].programs` adds `sshd-session` and `sshd-auth`) |
 | **SR-05** | **High** | Host, all containers | **No real-time or scheduled file-integrity monitoring for `authorized_keys`, `/etc/{passwd,shadow,sudoers*,ssh}`, `/etc/nftables*`, `/etc/defcon/*`, or zone files.** Direct file edits bypass `useradd`/`usermod` completely. (Planned: AIDE + `auditd` on `ROADMAP.md`.) | `docs/ROADMAP.md` (DEFCON doctrine), `phases/` | Yes. | OPEN (planned) |
-| **SR-06** | **High** | `defcon` (`rules.rs`) | **`gpasswd`, `groupmod`, `su`, `passwd`, `chpasswd`, and unexpected `sudo` commands have no `defcon` rules.** `gpasswd -a <user> sudo` (or `adduser <user> sudo`) logs as `gpasswd`, completely bypassing `rules.rs:246` (`usermod` only); setting a password on a key-only account via `passwd`/`chpasswd` is completely silent. Lab (§1.1): a wrong `sudo` password by a user **not in sudoers** never logs "incorrect password attempt" (only `authentication failure` / `user NOT in sudoers`), so `sudo-fail` misses it too. | `components/defcon/src/rules.rs:246-258,290-298` | Yes (irc runs defcon 0.4.0). | OPEN |
-| **SR-07** | **Medium** | `defcon` (`rules.rs`) | **`usermod` shell/home/UID monitoring ignores every non-expected account.** `rules.rs:230` returns early unless the modified user is in `expected_accounts`; `usermod -s /bin/bash nobody` or `usermod -s /bin/bash caddy` or `usermod -o -u 0 nobody` emits nothing. | `components/defcon/src/rules.rs:226-244` | Yes, wider: 0.4.0 has no usermod rule at all. | OPEN |
+| **SR-06** | **High** | `defcon` (`rules.rs`) | **`gpasswd`, `groupmod`, `su`, `passwd`, `chpasswd`, and unexpected `sudo` commands have no `defcon` rules.** `gpasswd -a <user> sudo` (or `adduser <user> sudo`) logs as `gpasswd`, completely bypassing `rules.rs:246` (`usermod` only); setting a password on a key-only account via `passwd`/`chpasswd` is completely silent. Lab (§1.1): a wrong `sudo` password by a user **not in sudoers** never logs "incorrect password attempt" (only `authentication failure` / `user NOT in sudoers`), so `sudo-fail` misses it too. | `components/defcon/src/rules.rs:246-258,290-298` | Yes (irc runs defcon 0.4.0). | **FIXED** (defcon 0.6.0, design §2a: `group-modified`, `password-changed`, `su-session`, `sudo-denied`, `sudo-unexpected` with `[[expected_sudo]]`; rows 2a/2b/3c covered, root's own sudo `NONE` by design, lab, real events (§1.1 coverage rerun 2026-12-04)) |
+| **SR-07** | **Medium** | `defcon` (`rules.rs`) | **`usermod` shell/home/UID monitoring ignores every non-expected account.** `rules.rs:230` returns early unless the modified user is in `expected_accounts`; `usermod -s /bin/bash nobody` or `usermod -s /bin/bash caddy` or `usermod -o -u 0 nobody` emits nothing. | `components/defcon/src/rules.rs:226-244` | Yes, wider: 0.4.0 has no usermod rule at all. | **FIXED** (defcon 0.6.0: login shell, home under /root or UID 0 on any account → `user-modified:2`; row 3b-usermod-other covered, lab, real events (§1.1 coverage rerun 2026-12-04)) |
 | **SR-08** | **Medium** | `logging`, `defcon` | **No forwarding or rules for `systemd`, `incusd`, `cron`, `dpkg`/`apt`, `wg`, `systemd-timesyncd`, or non-firewall `kernel` events (OOM, segfaults, module loads, AppArmor denials).** `daemon`/`cron` facilities are not forwarded, and `rules.rs:326-364` ignores all `kernel` lines except the four firewall prefixes. | `config.example.toml:262`, `components/defcon/src/rules.rs:326-364` | Yes. | OPEN |
-| **SR-09** | **Medium** | `03-firewall` (`nftables.conf`) | **`inet edge input` drops probes from `incusbr0` and `wg0` to the host silently.** Only `iifname $PUBIF` is logged (`TELESCOPE`) and `$CANARY` (`CANARY-OUT`). A compromised container probing `[backnet].host_ip:22` or a WireGuard peer probing non-22 host ports generates zero log lines. | `templates/host/etc/nftables.conf:16-31`, `lib/render.py:236-238` | Yes: irc's input chain logs `$PUBIF` only. | OPEN |
-| **SR-10** | **Medium** | `logmon`, `08-defcon` | **No host-side or in-repo dead-man check if `defcon.service` stops.** Relies solely on external workstation `logmon-deadman` (not in this repo; blind when workstation is off/asleep). | `templates/logmon/usr/local/bin/defcon-heartbeat`, `docs/runbook.md#dead-man-switch` | Yes: the dead-man runs on crash only. | OPEN |
+| **SR-09** | **Medium** | `03-firewall` (`nftables.conf`) | **`inet edge input` drops probes from `incusbr0` and `wg0` to the host silently.** Only `iifname $PUBIF` is logged (`TELESCOPE`) and `$CANARY` (`CANARY-OUT`). A compromised container probing `[backnet].host_ip:22` or a WireGuard peer probing non-22 host ports generates zero log lines. | `templates/host/etc/nftables.conf:16-31`, `lib/render.py:236-238` | Yes: irc's input chain logs `$PUBIF` only. | **FIXED** (input chain: backnet → host other than DHCP/DNS logged `FWD-DROP` → `internal-blocked:2`; a WireGuard peer on another host port → 3; row 5b-ct-host covered, lab, real events (§1.1 coverage rerun 2026-12-04)) |
+| **SR-10** | **Medium** | `logmon`, `08-defcon` | **No host-side or in-repo dead-man check if `defcon.service` stops.** Relies solely on external workstation `logmon-deadman` (not in this repo; blind when workstation is off/asleep). | `templates/logmon/usr/local/bin/defcon-heartbeat`, `docs/runbook.md#dead-man-switch` | Yes: the dead-man runs on crash only. | OPEN, design only (operator, 2026-12-03): **the dead-man moves to the always-on puller box (the Orange Pi) alongside vh-backup.** It pulls `heartbeat` from logmon's out_dir as the pull user over WireGuard every 5 min, alerts through its own ntfy/Discord credentials (not logmon's) on `defcon=inactive`, a heartbeat older than 15 min, or no answer; crash keeps its copy as a second opinion. Not built yet. |
 | **SR-11** | **Low** | `defcon`, `11-backup` | **`backup-pull` matches SSH `Disconnected from user <pu>` regardless of `rrsync` exit status.** A failed `rrsync` over a clean SSH disconnect still resets `backup-overdue` (mitigated by puller-side `vh-backup` failure alerts; verify puller alerting end-to-end). | `components/defcon/src/rules.rs:368-377` | No: no backup on irc yet. | OPEN |
 | **SR-12** | **Medium** | `07-roles` (`honey`) | **`apt-daily.timer` and `apt-daily-upgrade.timer` are not masked in `honey`** (unlike `canary`), risking spurious `HONEY-OUT` DEFCON 2 pages from Debian's default timers. (Scheduled to be fixed in `phases/12-updates.sh`.) | `phases/07-roles.sh:275-336` vs `409-412` | Check in the next fix set (irc's honey timers not in the snapshot). | **FIXED** (efcf418: 12-updates masks both timers in every container; lab-verified in all 6) |
 | **SR-13** | **Low** | `tests/active/redteam.sh` | **Case `D1` still injects a forged `logger -t dnscheck "STALE ..."` line** instead of running real `dnscheck --syslog` against a stale lab secondary. | `tests/active/redteam.sh:168` | No (lab test only). | OPEN |
-| **SR-14** | **Medium** | `03-firewall` (`honeynet`) | **`inet edge input` drops `honeynet` → host probes silently (no `HONEY-OUT` log).** `input_honeynet` allows DNS/DHCP (53/67) to the host and drops everything else silently because `HONEY-OUT` logging exists only in `chain forward`, not `chain input`. Also verify DNS tunneling risk on `honeynet` → host:53. | `templates/host/etc/nftables.conf:16-31`, `lib/render.py:242-251` | Yes: irc accepts honeynet :53/:67, logs nothing else. | OPEN |
-| **SR-15** | **Medium** | `defcon` (all rules) | **No rename guard (`unknown-log-program`).** `_ => {}` in `rules.rs:318` silently discards any unrecognised `$programname`, leaving the system vulnerable to future daemon renames like `sshd` → `sshd-session`. | `components/defcon/src/rules.rs:318` | Yes (0.4.0). | OPEN |
-| **SR-31** | **Medium** | `www` (Caddyfile) | **Requests to the apex name are never logged.** The apex block is a bare `redir` with no `log`, so `/.env` probes against `example.com` (rather than the site name) reach Caddy and leave no line; `web-probe` can't see them. The site name over https and http is logged (lab, §1.1). Requests by bare IP / unknown Host not tested yet. | `templates/www/etc/caddy/Caddyfile` (`@@{apex_block}`), `lib/render.py:509`; lab row 19a-apex | Yes: irc's apex block has no `log` either. | OPEN |
+| **SR-14** | **Medium** | `03-firewall` (`honeynet`) | **`inet edge input` drops `honeynet` → host probes silently (no `HONEY-OUT` log).** `input_honeynet` allows DNS/DHCP (53/67) to the host and drops everything else silently because `HONEY-OUT` logging exists only in `chain forward`, not `chain input`. Also verify DNS tunneling risk on `honeynet` → host:53. | `templates/host/etc/nftables.conf:16-31`, `lib/render.py:242-251` | Yes: irc accepts honeynet :53/:67, logs nothing else. | **FIXED** (input chain: honeynet → host other than DHCP logged `HONEY-IN` → defcon 0.6.0 `honeypot-to-host:2`; honeynet :53 removed (SR-16): nothing in the honeypot needs DNS, OpenCanary listens on all 8 ports after the change and the honeynet has no egress to resolve for; rows 5b-honey-host and 16-honey-dns covered, lab, real events (§1.1 coverage rerun 2026-12-04)) |
+| **SR-15** | **Medium** | `defcon` (all rules) | **No rename guard (`unknown-log-program`).** `_ => {}` in `rules.rs:318` silently discards any unrecognised `$programname`, leaving the system vulnerable to future daemon renames like `sshd` → `sshd-session`. | `components/defcon/src/rules.rs:318` | Yes (0.4.0). | **FIXED** (defcon 0.6.0 `unknown-log-program` (3) for any program neither handled nor in `[defcon].ignore_programs` (six defaults, each with its reason, from a real lab run); `defcon --programs`; 50-defcon self-test FAILs on an unknown program that logged in 24 h; unit test keeps the handled list equal to the match arms) |
+| **SR-31** | **Medium** | `www` (Caddyfile) | **Requests to the apex name are never logged.** The apex block is a bare `redir` with no `log`, so `/.env` probes against `example.com` (rather than the site name) reach Caddy and leave no line; `web-probe` can't see them. The site name over https and http is logged (lab, §1.1). Requests by bare IP / unknown Host not tested yet. | `templates/www/etc/caddy/Caddyfile` (`@@{apex_block}`), `lib/render.py:509`; lab row 19a-apex | Yes: irc's apex block has no `log` either. | **FIXED** (the apex redirect block imports the same `(access_log)` snippet as the site: coverage row 19a-apex expects `web-probe:4`) |

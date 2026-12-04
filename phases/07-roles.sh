@@ -282,7 +282,9 @@ role_honey() {
     incus init "$VH_INCUS_IMAGE" "$c" >/dev/null || fail "incus init $VH_INCUS_IMAGE $c"
     changed "container $c created from $VH_INCUS_IMAGE"
     need=1 why="new container"
-  else
+  fi
+  ct_limits "$c" "${VH_ROLES_HONEY_LIMITS_MEMORY:-512MiB}" "${VH_ROLES_HONEY_LIMITS_CPU:-1}" "${VH_ROLES_HONEY_LIMITS_PROCESSES:-256}"
+  if [[ $need -eq 0 ]]; then
     [[ $(incus list "$c" -f csv -c s) == RUNNING ]] || { incus start "$c" >/dev/null; changed "container $c started"; }
     local p missing=()
     for p in "${HONEY_PKGS[@]}"; do
@@ -373,7 +375,9 @@ role_canary() {
     incus init "$VH_INCUS_IMAGE" "$c" >/dev/null || fail "incus init $VH_INCUS_IMAGE $c"
     changed "container $c created from $VH_INCUS_IMAGE"
     need=1 why="new container"
-  else
+  fi
+  ct_limits "$c" "${VH_ROLES_CANARY_LIMITS_MEMORY:-512MiB}" "${VH_ROLES_CANARY_LIMITS_CPU:-1}" "${VH_ROLES_CANARY_LIMITS_PROCESSES:-256}"
+  if [[ $need -eq 0 ]]; then
     [[ $(incus list "$c" -f csv -c s) == RUNNING ]] || { incus start "$c" >/dev/null; changed "container $c started"; }
     local p missing=()
     for p in "${CANARY_PKGS[@]}"; do
@@ -641,6 +645,30 @@ role_znc() {
     install -d -m 0700 "$STATE_DIR"
     echo "$want" > "$rec"
     changed "$c:$conf from $secret (0600 znc:znc; not printed)"
+    restart=1
+  fi
+  # SR-03 (docs/security-review.md): ZNC logs no failed login on its own (lab, 2026-12-04).
+  # Its global module adminlog writes "[user] failed to login from IP" to syslog (ident znc,
+  # facility daemon): 50-forward.conf sends it (programname znc), defcon's znc-auth-fail
+  # matches it. Added to the installed znc.conf (with ZNC stopped) and set to syslog.
+  if ct_x "$c" grep -qE '^[[:space:]]*LoadModule[[:space:]]*=[[:space:]]*adminlog([[:space:]]|$)' "$conf"; then
+    unchanged "$c: ZNC module adminlog loaded"
+  else
+    ct_x "$c" systemctl stop znc.service >/dev/null 2>&1 || true
+    ct_x "$c" sed -i '0,/^[[:space:]]*<User /s//LoadModule = adminlog\n&/' "$conf"
+    ct_x "$c" grep -qE '^LoadModule = adminlog$' "$conf" || fail "znc: couldn't add LoadModule = adminlog to $conf"
+    changed "$c: ZNC module adminlog (failed logins to syslog: znc-auth-fail)"
+    restart=1
+  fi
+  # ZNC keeps its own lines in the registry (path …): only the target line is ours
+  local reg=$dir/moddata/adminlog/.registry
+  if ct_x "$c" grep -qx 'target syslog' "$reg" 2>/dev/null; then
+    unchanged "$c: adminlog target syslog"
+  else
+    ct_x "$c" systemctl stop znc.service >/dev/null 2>&1 || true
+    ct_x "$c" install -d -o znc -g znc -m 0700 "$dir/moddata" "$dir/moddata/adminlog"
+    ct_x "$c" sh -c "touch '$reg' && sed -i '/^target /d' '$reg' && echo 'target syslog' >> '$reg' && chown znc:znc '$reg' && chmod 0600 '$reg'"
+    changed "$c: adminlog target syslog"
     restart=1
   fi
   if ct_x "$c" test -s "$dir/znc.pem"; then

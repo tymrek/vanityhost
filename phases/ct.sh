@@ -52,6 +52,18 @@ ct_ensure() {
   ct_x "$c" systemctl is-system-running --wait >/dev/null 2>&1 || true
 }
 
+# C MEMORY CPU PROCESSES: Incus resource limits (SR-29: the decoys run code any internet
+# client can feed; one of them must not take the host's memory, CPU or PIDs). Set live.
+ct_limits() {
+  local c=$1 kv k v cur
+  for kv in "limits.memory=$2" "limits.cpu=$3" "limits.processes=$4"; do
+    k=${kv%%=*} v=${kv#*=}
+    cur=$(incus config get "$c" "$k" 2>/dev/null || true)
+    if [[ $cur == "$v" ]]; then unchanged "$c: $k=$v"
+    else incus config set "$c" "$k=$v" || fail "$c: incus config set $k=$v"; changed "$c: $k '${cur}' -> '$v'"; fi
+  done
+}
+
 ct_pkg() {
   local c=$1; shift
   local p missing=()

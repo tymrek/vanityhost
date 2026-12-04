@@ -198,10 +198,17 @@ fn ssh_cmd(remote: &[String]) -> Command {
     ssh_cmd_with(remote, &[])
 }
 
+/// One word for the shell rsync -e hands the ssh command line to (SR-24: a key path with a
+/// space or a leading '-' can't break or inject).
+fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
 /// ssh to `ssh_host`; `extra` are ssh options placed before the configured ssh_args.
 fn ssh_cmd_with(remote: &[String], extra: &[&str]) -> Command {
     let mut c = Command::new("ssh");
-    c.args(["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"]);
+    // SR-24: StrictHostKeyChecking=yes on the command line beats an accept-new in ~/.ssh/config
+    c.args(["-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"]);
     c.args(extra);
     c.args(&cfg().ssh_args);
     c.arg(&cfg().ssh_host);
@@ -298,7 +305,7 @@ fn spawn_health(h: Arc<Mutex<Health>>, ctx: egui::Context) {
             let dst = std::env::temp_dir().join(format!("clusterwatch-hb-{}", std::process::id()));
             let key = &cfg().heartbeat_key;
             let ok = Command::new("rsync")
-                .args(["--timeout=20", "-e", &format!("ssh -i {key} -o BatchMode=yes -o ConnectTimeout=10"), &cfg().heartbeat_remote])
+                .args(["--timeout=20", "-e", &format!("ssh -i {} -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=10", sh_quote(key)), &cfg().heartbeat_remote])
                 .arg(&dst)
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())

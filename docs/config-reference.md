@@ -95,7 +95,7 @@ defaults are the example values (`components/clusterwatch/clusterwatch.example.t
 | `install` | bool | `true` | Install the viewers at all. |
 | `passwordless_sudo` | bool | `true` | `[host].admin_user` may run the viewers as root without a password (`/etc/sudoers.d/viewers`). |
 | `user` | string | `"viewer"` | The restricted read-only viewer user (SSH keys only, forced command `vh-view`). A new plain name, not root, not the admin user. `""` = no viewer user. |
-| `authorized_keys_file` | path | `"/etc/vanityhost/viewer_authorized_keys"` | On the host: the viewer user's public keys, one per line, no options (09 adds `restrict,command="/usr/local/bin/vh-view"`; a line with its own options is refused). Missing = the user exists, nobody can log in. |
+| `authorized_keys_file` | path | `"/etc/vanityhost/viewer_authorized_keys"` | On the host: the viewer user's public keys, one per line, no options (09 adds `restrict,command="/usr/local/bin/vh-view"`; a line with its own options is refused). Missing = the user exists, nobody can log in. Key types: ed25519, ECDSA, security keys (`sk-…`), or RSA of at least 3072 bits (SR-26: a shorter RSA key fails the phase). |
 | `default_lines` | int | `10` | `-n` default of weblog, scopelog, honeylog, defconlog. |
 | `attackcheck_default_minutes` | int | `10` | attackcheck's window when called without an argument. |
 | `attackcheck_web_tail_lines` | int | `200000` | Access-log lines attackcheck scans per run. |
@@ -130,8 +130,8 @@ Alerts name their runbook entry ([runbook.md](runbook.md); defcon ≥ 0.4.2). A 
 | `binary_file` | path | `"/usr/local/lib/vanityhost/defcon-0.5.1"` | On the host: the defcon binary 08 installs into logmon. Build it with `tools/build-defcon.sh`. |
 | `binary_sha256` | string | `""` | The binary's sha256; 08 refuses any other (and an empty pin). `tools/build-defcon.sh` writes it into private.toml. |
 | `dry_run` | bool | `false` | `--dry-run`: alerts go to defcon's journal, never to Discord/ntfy (the lab sets it). |
-| `pull_user` | string | `"spool"` | In logmon: the user the operator's digest pulls `out_dir` as (group defcon; only `rrsync -ro out_dir`, by key, over WireGuard). [digest.md](digest.md). |
-| `pull_authorized_keys_file` | path | `""` | On the host: bare public keys (one per line) for `pull_user`; 08 adds `restrict,command="/usr/bin/rrsync -ro <out_dir>"` to each. `""` = no pull access (08 warns). |
+| `pull_user` | string | `"spool"` | In logmon: the user the operator's digest pulls `out_dir` as (its own group, the only one it is in; `out_dir` is `defcon:<pull_user>` 2750, so it reads the summaries and nothing of defcon's, not the alerts file: SR-17; only `rrsync -ro out_dir`, by key, over WireGuard). [digest.md](digest.md). |
+| `pull_authorized_keys_file` | path | `""` | On the host: bare public keys (one per line) for `pull_user`; 08 adds `restrict,command="/usr/bin/rrsync -ro <out_dir>"` to each. `""` = no pull access (08 warns). Key types: ed25519, ECDSA, security keys (`sk-…`), or RSA of at least 3072 bits (SR-26: a shorter RSA key fails the phase). |
 | `out_dir` | path | `"/var/spool/logmon/defcon"` | In logmon: hourly summaries and the heartbeat file the digest and the dead-man switch pull. |
 | `state_dir` | path | `"/var/lib/defcon"` | In logmon: the `level` file and (defcon ≥ 0.5.0) `offsets.json`, the position in every log, so a restart resumes where it stopped (deleting it makes the next start skip to the end of every log). Must be `/var/lib/<name>` (systemd StateDirectory). |
 | `extra_trusted` | list | `[]` | Sources trusted in addition to the generated list (`[admin].home_ip`, the WireGuard network, the backnet, 127.0.0.0/8). `internal` (backnet, honeynet, WireGuard) and `containers` (backnet, honeynet) are generated. |
@@ -177,6 +177,16 @@ the host, `defcon` in `adm` in logmon. A matching `useradd` is
 [user-added](runbook.md#user-added); `usermod` and `userdel`:
 [user-modified](runbook.md#user-modified), [user-deleted](runbook.md#user-deleted).
 
+`ignore_programs` (defcon ≥ 0.6.0; list; default the six in config.example.toml, each with
+its reason): programs that log but carry no security signal. Any other program no rule
+handles raises [unknown-log-program](runbook.md#unknown-log-program) (DEFCON 3, SR-15).
+
+defcon ≥ 0.6.0 also gets `[[expected_sudo]]` (`host`, `user`, `commands`; SR-06), derived the
+same way: `[host].admin_user` on the host with `commands = []` (anything), and
+`[viewers].user` on the host with exactly the installed viewer commands
+(`/usr/local/bin/<viewer>`, the same list as `sudoers.d/viewers`). Any other sudo that runs,
+by a user other than root, is [sudo-unexpected](runbook.md#sudo-unexpected) (DEFCON 2).
+
 `[defcon.expect_hosts]`: `<host> = <minutes>` overrides the allowed silence per host
 (`host-silence`); the table is generated from the host and every enabled role except logmon
 (15 min each).
@@ -202,7 +212,10 @@ Top-level `schema_version` must be `1` (`config.py check` rejects any other valu
 
 `[host.sshd]` (rendered to `/etc/ssh/sshd_config.d/10-hardening.conf`):
 `password_authentication` (`false`), `kbd_interactive_authentication` (`false`),
-`permit_root_login` (`false`), `x11_forwarding` (`false`).
+`permit_root_login` (`false`), `x11_forwarding` (`false`), `allow_tcp_forwarding` (`false`).
+Always written (SR-21): `AllowAgentForwarding no`, `AllowStreamLocalForwarding no` (the Incus
+socket), `PermitTunnel no`, `LogLevel VERBOSE` (key fingerprints in the auth
+log), and `AuthenticationMethods publickey` when both password settings are `false`. `MaxAuthTries` stays at OpenSSH's 6: 01 reloads sshd without a rollback timer, and an agent offering more keys than the limit before the right one would lock the admin out.
 
 `[host.sysctl]` (rendered to `/etc/sysctl.d/90-quic.conf`): sysctl key/value pairs;
 defaults set `"net.core.rmem_max" = 7500000` and `"net.core.wmem_max" = 7500000` for
@@ -231,7 +244,7 @@ Caddy HTTP/3 UDP buffers.
 | `[backnet].cidr` | CIDR | `"10.10.10.0/24"` | Backnet IPv4 range (IPv6 disabled). |
 | `[backnet].host_ip` | IPv4 | `"10.10.10.218"` | Bridge address on the host. |
 | `[backnet].nat` | bool | `true` | `ipv4.nat` on the backnet bridge (containers → internet; never → WireGuard). |
-| `[honeynet].bridge` | string | `"honeynet"` | Isolated bridge for `honey` (`ipv4.nat` is always `false`, not configurable). |
+| `[honeynet].bridge` | string | `"honeynet"` | Isolated bridge for `honey` (`ipv4.nat` is always `false` and `dns.mode=none` and `raw.dnsmasq=port=0`: no DNS server for the honeypot, SR-16; not configurable). |
 | `[honeynet].cidr` | CIDR | `"10.10.20.0/24"` | Honeynet IPv4 range. |
 | `[honeynet].host_ip` | IPv4 | `"10.10.20.218"` | Honeynet bridge address on the host. |
 | `[incus].storage_pool` | string | `"default"` | Incus storage pool name (driver must be `dir`). |
@@ -254,8 +267,8 @@ are mandatory (`config.py check` and `render.py` fail if either is disabled).
 | `[roles.ns]` | `enabled` (`true`), `public_ip` (`"198.51.100.221"`, also SNAT source for NOTIFYs), `backnet_ip` (`"10.10.10.221"`). |
 | `[roles.logmon]` | `enabled` (`true`, required), `backnet_ip` (`"10.10.10.224"`). |
 | `[roles.znc]` | `enabled` (`true`), `backnet_ip` (`"10.10.10.223"`), `port` (`6697`), `datadir` (`"/var/lib/znc"`). |
-| `[roles.canary]` | `enabled` (`true`, required), `backnet_ip` (`"10.10.10.230"`). |
-| `[roles.honey]` | `enabled` (`true`), `public_ip` (`"198.51.100.220"`), `honeynet_ip` (`"10.10.20.220"`), `dns_name` (`"sql"`, lure A record). |
+| `[roles.canary]` | `enabled` (`true`, required), `backnet_ip` (`"10.10.10.230"`, `limits_memory` (`"512MiB"`), `limits_cpu` (`"1"`), `limits_processes` (`256`): Incus limits set live by 07 (SR-29: a flood against a decoy can't take the host's memory, CPU or PIDs). |
+| `[roles.honey]` | `enabled` (`true`), `public_ip` (`"198.51.100.220"`), `honeynet_ip` (`"10.10.20.220"`), `dns_name` (`"sql"`, lure A record, `limits_memory` (`"512MiB"`), `limits_cpu` (`"1"`), `limits_processes` (`256`): Incus limits set live by 07 (SR-29: a flood against a decoy can't take the host's memory, CPU or PIDs). |
 
 ---
 
@@ -318,7 +331,7 @@ are mandatory (`config.py check` and `render.py` fail if either is disabled).
 | `[logging].port` | int | `514` | TCP syslog receiver port on `logmon`. |
 | `[logging].max_message_size` | string | `"64k"` | rsyslog `$MaxMessageSize` on `logmon`. |
 | `[logging].remote_dir` | path | `"/var/log/remote"` | Received logs directory on `logmon` (`<host>/<program>.log`). |
-| `[logging.forward]` | table | `facilities = ["auth", "authpriv", "kern", "local5", "local6"]`, `programs = ["znc", "sshd"]`, `queue_max_disk = "100m"` | `/etc/rsyslog.d/50-forward.conf` on host and non-logmon containers. |
+| `[logging.forward]` | table | `facilities = ["auth", "authpriv", "kern", "local5", "local6"]`, `programs = ["znc", "sshd"]`, `queue_max_disk = "100m"` | `/etc/rsyslog.d/50-forward.conf` on host and non-logmon containers. `"sshd"` in `programs` also forwards `sshd-session` and `sshd-auth` (OpenSSH 10's names for logins and authentication, SR-04). |
 | `[logging.receive_rotate]` | table | `frequency = "daily"`, `maxsize = "500M"`, `rotate = 30`, `compress = true` | `/etc/logrotate.d/remote` on `logmon`. |
 | `[logging.local]` | table | `journal_max_use = "200M"`, `rotate_files`, `rotate = 3`, `frequency = "daily"`, `maxsize = "100M"`, `compress = true`, `logrotate_timer = "hourly"` | Local journald and logrotate caps on host and every container. |
 | `[logging.heartbeat]` | table | `interval = "5min"`, `on_boot = "1min"`, `accuracy = "15s"`, `message = "alive"` | Per-host heartbeat timer (`local6.info`, tag `heartbeat`) on host and non-logmon containers. |
@@ -351,7 +364,7 @@ check` validates it when `enabled` (absolute paths, the pull user's name, HH:MM,
 | `outbox_dir` | path | `"/var/backups/vanityhost"` | The one current export (`current/`), `root:<pull_user> 0750`. |
 | `recipients_file` | path | `"/etc/vanityhost/backup_recipients"` | age **public** recipients, one per line (the YubiKey's `age1yubikey1…` and the paper key's `age1…`); a secret key in it is refused. |
 | `pull_user` | string | `"vhbackup"` | The puller's user: forced `rrsync -ro outbox_dir`, in sshd's AllowUsers. Not the admin or viewer user, not root. |
-| `pull_authorized_keys_file` | path | `"/etc/vanityhost/backup_authorized_keys"` | Bare public keys (one per line) of the puller(s). |
+| `pull_authorized_keys_file` | path | `"/etc/vanityhost/backup_authorized_keys"` | Bare public keys (one per line) of the puller(s). Key types: ed25519, ECDSA, security keys (`sk-…`), or RSA of at least 3072 bits (SR-26: a shorter RSA key fails the phase). |
 | `overdue_hours` | number | `36` | No completed pull for this long: `backup-overdue` at DEFCON 3; twice this, DEFCON 2. |
 | `yubikey_plugin_file` | path | `"/usr/local/lib/vanityhost/age-plugin-yubikey-0.5.1"` | The pinned age-plugin-yubikey binary for the host's architecture, placed by you; needed only with a YubiKey recipient (to encrypt). |
 | `yubikey_plugin_sha256` | string | `""` | Its sha256; 11 refuses any other. |

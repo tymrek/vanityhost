@@ -9,8 +9,10 @@
 # (docs/runbook.md#vh-view-refused).
 set -u
 cmd=${SSH_ORIGINAL_COMMAND:-}
+src=${SSH_CLIENT:-local}   # SR-25: set -u, run without SSH, still logs
+src=${src%% *}
 refuse() {
-  logger -p auth.warning -t vh-view "refused for $(id -un) from ${SSH_CLIENT%% *}: ${cmd:0:120} (see docs/runbook.md#vh-view-refused)"
+  logger -p auth.warning -t vh-view "refused for $(id -un) from $src: ${cmd:0:120} (see docs/runbook.md#vh-view-refused)"
   echo "vh-view: not allowed: $1" >&2
   exit 1
 }

@@ -11,6 +11,18 @@
 	}
 }
 
+# The access log, shared by the site and the apex redirect (SR-31: a probe sent to the apex
+# name was never logged). Caddy pools writers by file name: one file, one writer.
+(access_log) {
+	log {
+		output file @@{access_log} {
+			roll_size @@{roll_size}
+			roll_keep @@{roll_keep}
+		}
+		format json
+	}
+}
+
 @@{apex_block}
 @@{site_name} {
 	root * @@{web_root}
@@ -21,11 +33,5 @@
 	handle_errors {
 		import security_headers
 	}
-	log {
-		output file @@{access_log} {
-			roll_size @@{roll_size}
-			roll_keep @@{roll_keep}
-		}
-		format json
-	}
+	import access_log
 }

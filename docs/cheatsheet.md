@@ -11,7 +11,7 @@ only these, through vh-view).
 | `weblog` | web requests, last 10 then live (time, IP, status, method, path, user agent; trimmed to 80 columns) |
 | `weblog -n 50` · `weblog -n 0` | last 50 then live · live only |
 | `weblog -w` | wide: full path and user agent, no trimming (what clusterwatch uses) |
-| `scopelog [-n N]` | the telescope: probes to the public addresses, plus FWD-DROP and HONEY-OUT, live |
+| `scopelog [-n N]` | the telescope: probes to the public addresses, plus FWD-DROP, HONEY-OUT, HONEY-IN (the honeypot to the host) and CANARY-OUT, live |
 | `honeylog [-n N]` | honeypot events (OpenCanary), live |
 | `defconlog [-n N]` | defcon's own log on logmon: level changes, pages, acks, host silence, `counted` repeats (runbook#counted), live |
 | `attackcheck` · `attackcheck 60` | "am I under attack?" summary for the last 10 · 60 minutes |
@@ -33,6 +33,9 @@ only these, through vh-view).
 |---|---|
 | `sudo -l -U viewer` | what the viewer user may run (exactly the six viewers) |
 | `sudo journalctl -t vh-view` | refused viewer requests ([runbook](runbook.md#vh-view-refused)) |
+| `sudo journalctl -t sudo -t su -t passwd -t chpasswd -t gpasswd -t groupmod` | who escalated or changed an account or group (defcon ≥ 0.6.0 scores each: [runbook](runbook.md#sudo-unexpected)) |
+| `incus exec logmon -- grep -A3 expected_sudo /etc/defcon/defcon.toml` | the sudo defcon expects (anything else is sudo-unexpected) |
+| `incus exec logmon -- runuser -u defcon -- /usr/local/bin/defcon --config /etc/defcon/defcon.toml --programs` | the programs defcon handles and ignores (anything else logging is [unknown-log-program](runbook.md#unknown-log-program)) |
 | edit `/etc/vanityhost/viewer_authorized_keys`, then `sudo phases/09-viewers.sh -c config.toml apply` | add or remove a viewer key |
 
 ## Phases

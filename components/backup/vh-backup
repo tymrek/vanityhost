@@ -196,9 +196,12 @@ def restic(cfg, args, which="primary", check=True, capture=True, cwd=None, extra
 # pull
 # ---------------------------------------------------------------------------
 def ssh_cmd(cfg):
-    ssh = f"ssh -i {shlex.quote(cfg['ssh_key'])} -o BatchMode=yes -o ConnectTimeout=15 -o IdentitiesOnly=yes"
+    # SR-24: StrictHostKeyChecking=yes always (on the command line it beats an accept-new in
+    # ~/.ssh/config)
+    ssh = (f"ssh -i {shlex.quote(cfg['ssh_key'])} -o BatchMode=yes -o ConnectTimeout=15 -o IdentitiesOnly=yes"
+           " -o StrictHostKeyChecking=yes")
     if cfg["known_hosts"]:
-        ssh += f" -o UserKnownHostsFile={shlex.quote(cfg['known_hosts'])} -o StrictHostKeyChecking=yes"
+        ssh += f" -o UserKnownHostsFile={shlex.quote(cfg['known_hosts'])}"
     return ssh
 
 

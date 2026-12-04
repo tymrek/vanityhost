@@ -21,7 +21,7 @@ Real names, addresses and paths for the production cluster: git-ignored `private
   2026-12-03; 0.4 added the dnscheck
   rules, 0.4.1 the DEFCON doctrine and no built-in trusted list, 0.4.2 runbook anchors in
   every alert, 0.4.3 rate-limited `counted` lines for repeats that page nobody, 0.4.4 the backup rules, 0.4.5 Debian 13's `sshd-session` (before it, real logins on Debian 13 raised nothing), 0.5.0 persistent tail positions, expected accounts and disk alerting with self-clearing disk incidents (13-disk), 0.5.1 the container-update rules (12-updates); production still runs 0.4.0 until the canary-defcon fix set (installing 0.4.5) is applied),
-  clusterwatch 0.1.9
+  clusterwatch 0.1.10 (0.1.10: StrictHostKeyChecking=yes and a quoted key path, SR-24)
   (`components/clusterwatch` in this repo: six tabs incl. DNS, line/text selection to
   CLIPBOARD and X PRIMARY, no-wrap wide lines, red tabs cleared once viewed, URLs
   underlined with right-click open/copy, sticky follow and keyboard scrolling; all site

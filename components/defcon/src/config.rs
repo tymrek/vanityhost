@@ -50,6 +50,13 @@ pub struct Config {
     pub expected_groups: Vec<ExpectedGroup>,
     /// Groups whose new members page DEFCON 2 user-modified (unless in expected_groups).
     pub privileged_groups: Vec<String>,
+    /// The sudo use vanityhost itself expects (0.6.0; rendered from the host config): any
+    /// other sudo that ran is DEFCON 2 sudo-unexpected. root is never unexpected. Empty by
+    /// default: then every non-root sudo is unexpected.
+    pub expected_sudo: Vec<ExpectedSudo>,
+    /// 0.6.0 (SR-15): programs that log but carry no security signal. Any program neither
+    /// handled by a rule (rules::HANDLED_PROGRAMS) nor listed here is unknown-log-program.
+    pub ignore_programs: Vec<String>,
     /// The host's own log-source name (srchost.json, [host].hostname): the only source a disk
     /// CLEAR is accepted from (0.5.0). "" = no CLEAR is ever accepted.
     pub host_name: String,
@@ -76,6 +83,15 @@ pub struct ExpectedGroup {
     pub host: String,
     pub name: String,
     pub group: String,
+}
+
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+pub struct ExpectedSudo {
+    pub host: String,
+    pub user: String,
+    /// The command paths (COMMAND's first word) this user may run; empty = any.
+    #[serde(default)]
+    pub commands: Vec<String>,
 }
 
 #[derive(Deserialize, Clone)]
@@ -132,6 +148,8 @@ impl Default for Config {
             backup_overdue_hours: 36.0,
             expected_accounts: Vec::new(),
             expected_groups: Vec::new(),
+            expected_sudo: Vec::new(),
+            ignore_programs: Vec::new(),
             host_name: String::new(),
             disk_overdue_minutes: 0,
             updates_overdue_hours: 0,
