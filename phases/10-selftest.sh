@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 10-selftest: does the installed host do what the earlier phases promised?
 #
-# usage: phases/10-selftest.sh [-c CONFIG] [apply [--report-only]|redteam|status]     (as root)
+# usage: phases/10-selftest.sh [-c CONFIG] [apply [--report-only]|redteam|coverage|status]     (as root)
 #
 # apply (default): the passive checks in tests/passive, safe on any host, production
 #   included: they read state and trigger only harmless activity (a heartbeat, a refused
@@ -29,6 +29,9 @@
 #   health check for a running host, production included. The checks themselves still log a
 #   heartbeat from every host and one refused vh-view request (auth log), and refresh
 #   defcon's heartbeat file, as the timers would.
+# coverage (LAB ONLY, run by lab/test-coverage.sh): tests/coverage, the real-event coverage
+#   harness for docs/security-review.md §1; refuses unless defcon runs --dry-run and
+#   VH_COVERAGE_LAB=1. Results: /run/vanityhost-coverage.tsv.
 # redteam: the active tests in tests/active (the 2026-11-29 red-team round): honeypot
 #   egress, a new account, a forged log line, lateral movement, a canary hit, a stale DNS
 #   secondary. THEY RAISE REAL ALERTS (a canary hit is DEFCON 1): refused unless defcon runs
@@ -103,6 +106,18 @@ do_redteam() {
   say "red-team round passed"
 }
 
+do_coverage() {
+  # LAB ONLY: tests/coverage creates and deletes users, adds keys, stops defcon for a minute
+  local dry
+  dry=$(incus exec "$VH_CT_LOGMON" -- systemctl show -p ExecStart --value defcon 2>/dev/null || true)
+  [[ $dry == *--dry-run* && ${VH_COVERAGE_LAB:-0} == 1 ]] ||
+    fail "coverage is lab-only: it changes accounts, keys and services (defcon must run with --dry-run and VH_COVERAGE_LAB=1 must be set; lab/test-coverage.sh does both)"
+  export VH_COVERAGE_OUT=/run/vanityhost-coverage.tsv
+  OUT=/run/vanityhost-coverage.txt   # not the self-test's results
+  run_set "$TESTS/coverage" || fail "coverage: see the FAIL lines above (results: $VH_COVERAGE_OUT)"
+  say "coverage: results in $VH_COVERAGE_OUT"
+}
+
 do_status() {
   if [[ -f $OUT ]]; then
     say "last results ($(stat -c %y "$OUT" | cut -d. -f1)):"
@@ -116,6 +131,7 @@ do_status() {
 case $ACTION in
   apply) do_apply ;;
   redteam) do_redteam ;;
+  coverage) do_coverage ;;
   status) do_status ;;
-  *) echo "$PHASE: unknown action '$ACTION' (apply, redteam, status)" >&2; exit 2 ;;
+  *) echo "$PHASE: unknown action '$ACTION' (apply, redteam, coverage, status)" >&2; exit 2 ;;
 esac

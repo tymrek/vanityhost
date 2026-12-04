@@ -11,3 +11,4 @@ lab/vbox/build/
 # components: build output; clusterwatch's real settings
 components/*/target/
 components/clusterwatch/clusterwatch.toml
+lab/coverage-results.md
