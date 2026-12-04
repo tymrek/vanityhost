@@ -1,0 +1,9 @@
+// 12-updates: Debian-security only, never a reboot (docs/design/container-updates.md §3).
+// Debian's 50unattended-upgrades also allows point releases: its lists are cleared first.
+#clear Unattended-Upgrade::Origins-Pattern;
+#clear Unattended-Upgrade::Allowed-Origins;
+Unattended-Upgrade::Origins-Pattern { "origin=Debian,codename=${distro_codename}-security,label=Debian-Security"; };
+Unattended-Upgrade::Automatic-Reboot "false";
+Unattended-Upgrade::Remove-Unused-Dependencies "true";
+APT::Clean-Installed "true";
+@@{updates_proxy_line}

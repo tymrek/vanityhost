@@ -1,0 +1,10 @@
+[Unit]
+Description=vanityhost container security updates, daily
+
+[Timer]
+OnCalendar=*-*-* @@{updates_schedule}:00
+RandomizedDelaySec=15min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

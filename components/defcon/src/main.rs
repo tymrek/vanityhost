@@ -96,6 +96,7 @@ fn main() {
     let (mut last_pull, mut pull_alerted) = (start, 0u8);
     // disk-check-overdue: the last vh-disk line from the host; defcon's start counts as one
     let mut disk_alerted = 0u8;
+    let mut updates_alerted = 0u8;
     catch_stop_signals();
     loop {
         if STOP.load(Ordering::SeqCst) {
@@ -139,6 +140,9 @@ fn main() {
                 evs.push(ev);
             }
             if let Some(ev) = disk_overdue(&cfg, now, rules.last_disk.unwrap_or(start).max(start), &mut disk_alerted) {
+                evs.push(ev);
+            }
+            if let Some(ev) = updates_overdue(&cfg, now, rules.last_updates.unwrap_or(start).max(start), &mut updates_alerted) {
                 evs.push(ev);
             }
             for (host, mins) in &cfg.expect_hosts {
@@ -251,6 +255,34 @@ fn disk_overdue(cfg: &Config, now: u64, last: u64, alerted: &mut u8) -> Option<E
     })
 }
 
+/// updates-check-overdue (0.5.1): DEFCON 3 once no vh-updates line came from the host for
+/// updates_overdue_hours, DEFCON 2 at twice that; each once until lines come again.
+fn updates_overdue(cfg: &Config, now: u64, last: u64, alerted: &mut u8) -> Option<Ev> {
+    if cfg.updates_overdue_hours == 0 {
+        return None;
+    }
+    let limit = cfg.updates_overdue_hours * 3600;
+    let age = now.saturating_sub(last);
+    let level = if age > 2 * limit { 2 } else if age > limit { 3 } else {
+        if *alerted != 0 {
+            eprintln!("defcon: container updates reporting again");
+        }
+        *alerted = 0;
+        return None;
+    };
+    if *alerted != 0 && *alerted <= level {
+        return None;
+    }
+    *alerted = level;
+    Some(Ev {
+        level,
+        rule: "updates-check-overdue",
+        key: String::new(),
+        host: cfg.host_name.clone(),
+        text: format!("no vh-updates line from {} for {} h: vh-ct-update.timer stopped, or the host's forwarding broke", cfg.host_name, age / 3600),
+    })
+}
+
 fn run_replay(cfg: &Config, file: &str) {
     let f = std::fs::File::open(file).unwrap_or_else(|e| die(&format!("{file}: {e}")));
     let mut rules = Rules::new(cfg);
@@ -298,6 +330,20 @@ mod tests {
         let off = Config::default();
         assert!(backup_overdue(&off, 1_000_000, 0, &mut 0).is_none(), "no pull user: no rule");
     }
+    #[test]
+    fn updates_overdue_levels() {
+        let cfg = Config { host_name: "irc".into(), updates_overdue_hours: 36, ..Config::default() };
+        let h = 3600u64;
+        let mut a = 0u8;
+        assert!(updates_overdue(&cfg, 36 * h, 0, &mut a).is_none());
+        assert_eq!(updates_overdue(&cfg, 36 * h + 1, 0, &mut a).unwrap().level, 3);
+        assert!(updates_overdue(&cfg, 50 * h, 0, &mut a).is_none(), "DEFCON 3 once");
+        assert_eq!(updates_overdue(&cfg, 72 * h + 1, 0, &mut a).unwrap().level, 2);
+        assert!(updates_overdue(&cfg, 80 * h, 80 * h - 10, &mut a).is_none(), "reporting again: reset");
+        assert_eq!(a, 0);
+        assert!(updates_overdue(&Config::default(), 1_000_000_000, 0, &mut 0).is_none(), "not installed: no rule");
+    }
+
     #[test]
     fn disk_overdue_levels() {
         let cfg = Config { host_name: "irc".into(), disk_overdue_minutes: 60, ..Config::default() };

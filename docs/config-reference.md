@@ -161,7 +161,8 @@ when `[backup].enabled`, else `""`: no pull rule) and `backup_overdue_hours`
 
 defcon.toml also gets (defcon ≥ 0.5.0) `host_name` (`[host].hostname`: the host's log-source
 name, the only source a disk `CLEAR` is accepted from) and `disk_overdue_minutes`
-(`[disk].overdue_minutes` when `[disk].enabled`, else `0`: no overdue rule).
+(`[disk].overdue_minutes` when `[disk].enabled`, else `0`: no overdue rule); (defcon ≥ 0.5.1)
+`updates_overdue_hours` (`[updates].overdue_hours` when `[updates].enabled`, else `0`).
 
 defcon.toml also gets (defcon ≥ 0.5.0) `[[expected_accounts]]` and `[[expected_groups]]`,
 derived from the config, never hand-kept (there is no setting for extra entries):
@@ -354,6 +355,26 @@ check` validates it when `enabled` (absolute paths, the pull user's name, HH:MM,
 | `overdue_hours` | number | `36` | No completed pull for this long: `backup-overdue` at DEFCON 3; twice this, DEFCON 2. |
 | `yubikey_plugin_file` | path | `"/usr/local/lib/vanityhost/age-plugin-yubikey-0.5.1"` | The pinned age-plugin-yubikey binary for the host's architecture, placed by you; needed only with a YubiKey recipient (to encrypt). |
 | `yubikey_plugin_sha256` | string | `""` | Its sha256; 11 refuses any other. |
+
+## Host config: `[updates]` (12-updates)
+
+Container security updates ([design/container-updates.md](design/container-updates.md),
+[install.md#12-updates](install.md#12-updates)). Every key has a default. `config.py check`
+validates it when `enabled`: integers ≥ 1, escalate ≥ stale (both pairs), HH:MM, an
+http(s) proxy URL; **FAIL** when `[backnet].nat = false` and `apt_proxy` is empty (the
+containers couldn't reach security.debian.org); **WARN** when `schedule` is within 30 min
+of the 00:00 snapshots or `[backup].schedule`.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `enabled` | bool | `true` | 12-updates: the drop-ins in www/ns/znc/logmon, apt timers masked everywhere, `vh-ct-update.timer`. `false`: 12 stops and disables the timer; defcon.toml gets `updates_overdue_hours = 0`. |
+| `schedule` | `"HH:MM"` | `"03:30"` | `OnCalendar` of `vh-ct-update.timer` (`RandomizedDelaySec=15min`, `Persistent=true`): after the 00:00 snapshots (a clean rollback point) and the 02:30 backup export. |
+| `needrestart` | bool | `true` | needrestart in the updated containers, restarting services that map an upgraded library (`$nrconf{restart} = 'a'`). |
+| `stale_days` · `escalate_days` | int | `7` · `14` | www/ns/znc/logmon: security updates pending this long: `container-updates-behind` DEFCON 3 · 2. |
+| `decoy_stale_days` · `decoy_escalate_days` | int | `35` · `60` | The same for the canary and honey (never updated automatically: `refresh-canary`, rebuild honey). |
+| `host_reboot_days` | int | `14` | `/run/reboot-required` on the host this long: `host-reboot-pending` DEFCON 3. |
+| `overdue_hours` | int | `36` | defcon's `updates_overdue_hours`: no `vh-updates` line this long, `updates-check-overdue` DEFCON 3; 2×, DEFCON 2. |
+| `apt_proxy` | URL | `""` | `Acquire::http::Proxy` in the containers' drop-in; required with `[backnet].nat = false`. |
 
 ## Host config: `[disk]` (13-disk)
 

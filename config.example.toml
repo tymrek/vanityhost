@@ -538,6 +538,27 @@ yubikey_plugin_file   = "/usr/local/lib/vanityhost/age-plugin-yubikey-0.5.1"
 yubikey_plugin_sha256 = ""
 
 # ---------------------------------------------------------------------------
+# Container updates (12-updates; docs/design/container-updates.md): one host timer runs
+# Debian-security unattended-upgrades in www, ns, znc and logmon (logmon last), one after
+# the other, with needrestart restarting what links an upgraded library; the containers' own
+# apt timers are masked. canary and honey get no egress: their pending security updates are
+# counted from the host (dpkg-query against the host's Debian-Security index) and alerted.
+# Never reboots anything. defcon: container-updates-behind, container-update-failed,
+# host-reboot-pending, updates-check-overdue (runbook.md#container-updates-behind).
+# ---------------------------------------------------------------------------
+[updates]
+enabled = true
+schedule = "03:30"                  # vh-ct-update.timer, daily (after the 00:00 snapshots and the backup export)
+needrestart = true                  # restart services that map an upgraded library
+stale_days = 7                      # www/ns/znc/logmon: security updates pending this long: DEFCON 3
+escalate_days = 14                  # ... DEFCON 2
+decoy_stale_days = 35               # canary/honey (updated by hand: refresh-canary, rebuild honey)
+decoy_escalate_days = 60
+host_reboot_days = 14               # /run/reboot-required on the host this long: DEFCON 3
+overdue_hours = 36                  # no vh-updates line this long: updates-check-overdue DEFCON 3; 2x: 2
+apt_proxy = ""                      # Acquire::http::Proxy for the containers; required with [backnet].nat = false
+
+# ---------------------------------------------------------------------------
 # Disk alerting (13-disk; docs/design/disk-alerting.md): vh-diskcheck on the host every
 # `interval` measures / and the filesystem of the Incus storage pool (df), each container's
 # live rootfs and snapshots (du, hourly, ionice idle), and projects the fill date from

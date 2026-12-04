@@ -18,6 +18,12 @@
 #     50-defcon      the pinned binary, its config accepted, a level, a fresh heartbeat
 #     60-services    www (https, headers, Caddy 2.6), ns (the installed zone's serial), OpenCanary
 #                    on the canary and honey, znc
+#     70-fingerprint a generated config gives nothing away inside the containers
+#     80-backup      (after 11-backup) the export: timer, fresh, matching its manifest
+#     82-updates     (after 12-updates) the update timer, a check in 36 h, apt timers masked
+#                    in every container, the security-only drop-ins; pending updates reported
+#     85-disk        (after 13-disk) the disk check: timer, fresh, / and the pool covered,
+#                    nothing at its critical threshold; a steady-state WARNING
 #   Records the phase only when nothing FAILed. Results: /run/vanityhost-selftest.txt.
 #   --report-only: the same checks, nothing written (no state line, no results file): a
 #   health check for a running host, production included. The checks themselves still log a

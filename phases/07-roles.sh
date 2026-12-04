@@ -44,7 +44,8 @@
 # refresh-canary (monthly)
 #   Security updates for the canary, which nothing else updates (no egress, apt timers
 #   masked): a dynamic address, OpenCanary stopped, apt full-upgrade, back to its address,
-#   then the canary role as in apply. Run it monthly: docs/STATUS.md decision 32.
+#   then the canary role as in apply. Run it monthly: docs/STATUS.md decision 32. With
+#   12-updates installed, the update status is refreshed afterwards (vh-ct-update --scan-only).
 # status
 #   containers, forwards, OpenCanary's version, named's serial.
 #
@@ -479,6 +480,12 @@ do_refresh_canary() {
   else changed "canary: packages upgraded (apt full-upgrade)"; fi
   canary_net live
   role_canary
+  # 12-updates installed: refresh the canary's (and every role's) pending count for the
+  # digest and defcon now, not at the next nightly run (scan only: upgrades nothing)
+  if [[ -x /usr/local/sbin/vh-ct-update ]]; then
+    if /usr/local/sbin/vh-ct-update --scan-only >/dev/null; then say "update status refreshed (vh-ct-update --scan-only)"
+    else say "WARNING: vh-ct-update --scan-only failed (journalctl -t vh-updates)"; fi
+  fi
   phase_done
 }
 

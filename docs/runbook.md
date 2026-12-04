@@ -184,6 +184,55 @@ vh-backup-<name>`. Off or rebooted without lingering: `loginctl enable-linger`. 
 reach the host: the WireGuard tunnel (`wg show`), then `rsync --list-only` with the pull
 key. Run it by hand: `vh-backup --config … run`.
 
+## container-updates-behind
+
+**Fires:** a container's Debian security updates have been pending for `[updates].stale_days`
+(DEFCON 3) or `escalate_days` (DEFCON 2); for the canary and honey, which get no automatic
+updates, `decoy_stale_days` / `decoy_escalate_days`. The age is counted on the host (from
+when `vh-ct-update` first saw them pending), so a container can't fake it. Key: the role.
+**Do:** `sudo phases/12-updates.sh -c config.toml status` (pending per role, the last run);
+`journalctl -u vh-ct-update -n 50`; `/var/lib/vanityhost/updates/<role>.json`.
+www/ns/znc/logmon: a failing run is also [container-update-failed](#container-update-failed);
+can the container reach security.debian.org (`[backnet].nat`, `[updates].apt_proxy`)? Then
+`sudo phases/12-updates.sh -c config.toml run`. **canary:** `sudo phases/07-roles.sh -c
+config.toml refresh-canary`. **honey:** it is attacked by design and never updated in place:
+rebuild it clean (`incus delete --force <honey>`, then `sudo phases/07-roles.sh -c
+config.toml apply`); its logs are on logmon already.
+
+## container-update-failed
+
+**Fires:** a nightly `vh-ct-update` run failed for a container: `stage=update` (apt-get update),
+`stage=upgrade` (unattended-upgrade), `stage=scan` (dpkg-query) or `stage=push` at DEFCON 3;
+**`stage=verify` at DEFCON 2**: a service the container exists for is not active after its
+upgrade (or www's Caddy left 2.6). The other containers are still updated. Key: the role.
+**Do:** `journalctl -u vh-ct-update -n 50`; verify: `incus exec <ct> -- systemctl status
+<unit>` and `journalctl -u <unit> -n 50` inside it. If the update broke it, roll back to the
+night's snapshot (taken at 00:00, before the 03:30 run): `incus snapshot list <ct>`,
+`incus snapshot restore <ct> <snapshot>`, then hold the package until Debian fixes it.
+update/upgrade: apt's own message in the journal (a mirror down, a dpkg lock left by a crash:
+`incus exec <ct> -- dpkg --configure -a`). Fix, then `sudo phases/12-updates.sh -c
+config.toml run`.
+
+## host-reboot-pending
+
+**Fires:** `/run/reboot-required` has been on the host for `[updates].host_reboot_days`
+(DEFCON 3): a kernel or libc update waits for a reboot. Nothing ever reboots the host by
+itself.
+**Do:** `cat /run/reboot-required.pkgs`; pick a quiet moment, `sudo reboot`, then `sudo
+phases/10-selftest.sh -c config.toml apply --report-only`. The next `vh-ct-update` run clears
+the state (`sudo phases/12-updates.sh -c config.toml status`: reboot not required).
+
+## updates-check-overdue
+
+**Fires:** no `vh-updates` line from the host for `updates_overdue_hours` (default 36,
+DEFCON 3) and twice that (DEFCON 2): the container update runs aren't happening, or their
+lines don't reach logmon. Containers fall behind unseen meanwhile.
+**Do:** on the host: `systemctl status vh-ct-update.timer vh-ct-update.service`,
+`journalctl -u vh-ct-update -n 30`. Failed or stuck: fix and `sudo phases/12-updates.sh -c
+config.toml run`. Running but nothing arrives: the host's forwarding, as in
+[log-silence](#log-silence). A timer someone disabled, with nothing changed on your side:
+treat as tampering.
+
 ## disk-space
 
 **Fires:** the host's disk check (`vh-diskcheck`, 13-disk, every `[disk].interval`) found a
@@ -404,6 +453,12 @@ An ordinary successful request (DEFCON 5).
 
 ## backup-export-ok
 The nightly export finished (DEFCON 5): bytes, files, parts and the manifest's sha256.
+
+## container-updates-ok
+
+DEFCON 5: a container's nightly update run went through (`APPLIED`, `OK`; the decoys'
+`SKIPPED`: counted, not updated; the host's `OK` without a long-pending reboot). Hourly
+summary only.
 
 ## user-added-expected
 

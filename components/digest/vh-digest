@@ -265,6 +265,59 @@ def disk_numbers(disk):
             "alert_count": len(disk.get("active", []))}
 
 
+def read_updates(cfg):
+    """updates.json from logmon's out_dir (12-updates' vh-ct-update pushes it every run), or None."""
+    try:
+        with open(os.path.join(cfg["local_dir"], "updates.json"), encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def updates_lines(u, now=None):
+    """The updates section (docs/design/container-updates.md §7): the host, then one line per role."""
+    now = now or time.time()
+    if not u:
+        return ["**updates: STALE (no updates.json from logmon: is 12-updates installed, vh-ct-update.timer running?)**"]
+    age = now - u.get("checked_at", 0)
+    fmt = lambda t: dt.datetime.fromtimestamp(t, dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")  # noqa: E731
+    if age > 36 * 3600:
+        return [f"**updates: STALE (last check {age / 3600:.0f} h ago, {fmt(u.get('checked_at', 0))}: is vh-ct-update.timer running?)** "
+                "(docs/runbook.md#updates-check-overdue)"]
+    out = [f"updates (checked {fmt(u['checked_at'])}" + (", scan only" if u.get("scan_only") else "") + "):"]
+    h = u.get("host", {})
+    out.append(f"  {'host':<8} " + (f"**reboot required ({h.get('reboot_days', 0)}d)**" if h.get("reboot_required") else "reboot not required"))
+    for r, v in u.get("roles", {}).items():
+        p = v.get("pending_security", 0)
+        line = f"{p} pending" + (f" ({v['oldest_days']}d)" if p and v.get("oldest_days") else "")
+        st = v.get("status")
+        if st == "failed":
+            line = f"**{line} · FAILED** ({str(v.get('detail', ''))[:60]})"
+        elif st == "behind":
+            line = f"**{line} · behind**"
+        if v.get("detail") == "manual-refresh":
+            line += " · manual refresh (07-roles refresh-canary)"
+        elif v.get("detail") == "rebuild-only":
+            line += " · alert-only (rebuild to update)"
+        elif v.get("last_applied"):
+            n = v.get("last_applied_count", 0)
+            line += f" · last applied {v['last_applied'][:10]} ({n} pkg{'s' if n != 1 else ''})"
+        out.append(f"  {r:<8} {line}")
+    return out
+
+
+def updates_numbers(u):
+    """For the model: integer counts only (no package, container or error text)."""
+    if not u:
+        return None
+    roles = list(u.get("roles", {}).values())
+    h = u.get("host", {})
+    return {"containers_behind": sum(1 for v in roles if v.get("status") == "behind"),
+            "total_pending_security": sum(int(v.get("pending_security", 0)) for v in roles),
+            "failed_count": sum(1 for v in roles if v.get("status") == "failed"),
+            "host_reboot_days": int(h.get("reboot_days", 0)) if h.get("reboot_required") else 0}
+
+
 def numbers_block(cfg, day, s, prev, hb):
     def delta(lvl):
         if not prev:
@@ -280,6 +333,7 @@ def numbers_block(cfg, day, s, prev, hb):
     if bl:
         out.append(bl)
     out += disk_lines(read_disk(cfg))
+    out += updates_lines(read_updates(cfg))
     if s["silent_hosts"]:
         out.append("silent hosts (host-silence): " + ", ".join(s["silent_hosts"]))
     if s["rules"]:
@@ -356,6 +410,7 @@ def llm_payload(s, prev):
             "defcon3_or_worse": [{**n, "key": n["key"] if is_ip(n["key"]) else "(not shown)"} for n in s["defcon3_or_worse"]],
             "silent_host_count": len(s["silent_hosts"]),
             "disk": s.get("disk_numbers"),
+            "updates": s.get("updates_numbers"),
         },
         "previous_day_events_by_level": (
             {f"{k} ({LEVEL_NAME.get(k, '?')})": v for k, v in prev["events_by_level"].items()} if prev else None),
@@ -493,6 +548,7 @@ def main():
         return 1
     s = summarize(rows)
     s["disk_numbers"] = disk_numbers(read_disk(cfg))
+    s["updates_numbers"] = updates_numbers(read_updates(cfg))
     prev_rows = read_day(cfg, prev_day)
     prev = summarize(prev_rows) if prev_rows else None
     hb = read_heartbeat(cfg)

@@ -62,6 +62,8 @@ pub struct Rules {
     pub clears: Vec<(&'static str, String, String)>,
     /// the last vh-disk line from the host (disk-check-overdue)
     pub last_disk: Option<u64>,
+    /// last vh-updates line from host_name (updates-check-overdue, 0.5.1)
+    pub last_updates: Option<u64>,
 }
 
 /// The only rules a CLEAR may close: condition alerts, never a security rule.
@@ -83,6 +85,7 @@ impl Rules {
             disk_meas: HashMap::new(),
             clears: Vec::new(),
             last_disk: None,
+            last_updates: None,
         }
     }
 
@@ -109,6 +112,40 @@ impl Rules {
     /// metric=M ...". WARN/CRIT raise the disk rules from any source (a forged one is only a
     /// false alarm); a CLEAR is accepted only from host_name, for a disk rule, with a MEAS of
     /// the same run and target seen within 60 s; anything else is ignored and journaled.
+    /// vh-updates (vanityhost 12-updates, 0.5.1), only from host_name (the host runs it;
+    /// a container's forged line is ignored): BEHIND -> container-updates-behind (DEFCON 3
+    /// at threshold_days, 2 at escalate_days); FAILED -> container-update-failed (2 when a
+    /// service is down after the upgrade, stage=verify; else 3); REBOOT-PENDING ->
+    /// host-reboot-pending (3); APPLIED / OK / SKIPPED -> container-updates-ok (5).
+    fn vh_updates(&mut self, host: &str, msg: &str, now: u64, push: &mut impl FnMut(u8, &'static str, &str, String)) {
+        if self.cfg.host_name.is_empty() || host != self.cfg.host_name {
+            return;
+        }
+        self.last_updates = Some(now);
+        let word = msg.split_whitespace().next().unwrap_or("");
+        let f = |k: &str| msg.split_whitespace().find_map(|w| w.strip_prefix(&format!("{k}=") as &str)).filter(|v| !v.is_empty());
+        let n = |k: &str| f(k).and_then(|v| v.parse::<u64>().ok());
+        let role = f("role").unwrap_or("?");
+        let text = sanitize(msg);
+        match word {
+            "BEHIND" => {
+                let (Some(d), Some(t)) = (n("oldest_days"), n("threshold_days")) else { return };
+                let e = n("escalate_days").unwrap_or(u64::MAX);
+                if d >= t {
+                    let level = if d >= e { 2 } else { 3 };
+                    push(level, "container-updates-behind", role, format!("{role} on {host}: security updates pending {d} days: {text}"));
+                }
+            }
+            "FAILED" => {
+                let level = if f("stage") == Some("verify") { 2 } else { 3 };
+                push(level, "container-update-failed", role, format!("security update of {role} on {host} failed: {text}"));
+            }
+            "REBOOT-PENDING" => push(3, "host-reboot-pending", "host", format!("{host} needs a reboot: {text}")),
+            "APPLIED" | "OK" | "SKIPPED" => push(5, "container-updates-ok", role, text),
+            _ => {}
+        }
+    }
+
     fn vh_disk(&mut self, host: &str, msg: &str, now: u64, push: &mut impl FnMut(u8, &'static str, &str, String)) {
         let from_host = !self.cfg.host_name.is_empty() && host == self.cfg.host_name;
         if from_host {
@@ -295,6 +332,7 @@ impl Rules {
                 "useradd" | "adduser" => self.useradd(l.host, l.msg, now, &mut push),
                 "usermod" => self.usermod(l.host, l.msg, &mut push),
                 "vh-disk" => self.vh_disk(l.host, l.msg, now, &mut push),
+                "vh-updates" => self.vh_updates(l.host, l.msg, now, &mut push),
                 "userdel" | "deluser" => self.userdel(l.host, l.msg, &mut push),
                 "named" => self.named(l.msg, now, &mut push),
                 "znc" => {
@@ -788,6 +826,44 @@ mod tests {
         }
         assert_eq!(one("2026-12-04T01:50:00+00:00 irc userdel:  delete user 'viewer'"), vec![("user-deleted", 2, "irc:viewer".into())]);
         assert_eq!(one("2026-12-04T01:50:00+00:00 www userdel:  delete user 'vh-rt-123'"), vec![("user-deleted", 3, "www:vh-rt-123".into())]);
+    }
+
+    #[test]
+    fn vh_updates_levels_and_source() {
+        let cfg = Config { host_name: "irc".into(), ..cfg_lab() };
+        let mut r = Rules::new(&cfg);
+        let mut out = Vec::new();
+        let l = |s: &str| format!("2026-12-04T03:40:00+00:00 {s}");
+        // the lines vh-ct-update writes (templates/host/usr/local/sbin/vh-ct-update)
+        for s in [
+            "irc vh-updates:  APPLIED role=www pending=0 oldest_days=0 upgraded=2 restarted=1",
+            "irc vh-updates:  OK role=ns pending=0 oldest_days=0",
+            "irc vh-updates:  FAILED role=znc stage=upgrade reason=unattended-upgrade-exit-1 upgraded=0 pending=1",
+            "irc vh-updates:  FAILED role=www stage=verify reason=caddy.service upgraded=1 pending=0",
+            "irc vh-updates:  BEHIND role=ns pending=2 oldest_days=8 threshold_days=7 escalate_days=14",
+            "irc vh-updates:  BEHIND role=znc pending=1 oldest_days=15 threshold_days=7 escalate_days=14",
+            "irc vh-updates:  BEHIND role=honey pending=3 oldest_days=36 threshold_days=35 escalate_days=60",
+            "irc vh-updates:  SKIPPED role=canary pending=1 oldest_days=12 reason=manual-refresh",
+            "irc vh-updates:  OK role=host reboot_required=yes days=3",
+            "irc vh-updates:  REBOOT-PENDING role=host days=15 threshold_days=14",
+        ] {
+            r.process(&l(s), 1000, &mut out);
+        }
+        let got: Vec<(&str, u8, &str)> = out.iter().map(|e| (e.rule, e.level, e.key.as_str())).collect();
+        assert_eq!(got, vec![
+            ("container-updates-ok", 5, "www"), ("container-updates-ok", 5, "ns"),
+            ("container-update-failed", 3, "znc"), ("container-update-failed", 2, "www"),
+            ("container-updates-behind", 3, "ns"), ("container-updates-behind", 2, "znc"),
+            ("container-updates-behind", 3, "honey"), ("container-updates-ok", 5, "canary"),
+            ("container-updates-ok", 5, "host"), ("host-reboot-pending", 3, "host"),
+        ]);
+        assert_eq!(r.last_updates, Some(1000));
+        // from a container: ignored, and not the host reporting
+        out.clear();
+        r.process(&l("www vh-updates:  FAILED role=www stage=verify reason=x"), 1100, &mut out);
+        r.process(&l("www vh-updates:  OK role=www pending=0 oldest_days=0"), 1100, &mut out);
+        assert!(out.is_empty(), "a container's vh-updates lines are ignored: {:?}", out.len());
+        assert_eq!(r.last_updates, Some(1000));
     }
 
     #[test]

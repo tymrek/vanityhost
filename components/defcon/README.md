@@ -109,3 +109,14 @@ for 6 h unless they get worse.
 - `--replay` prints accepted clears as `CLEAR <rule> <key>`.
 - New keys: `expected_accounts`, `expected_groups`, `privileged_groups`, `host_name`,
   `disk_overdue_minutes`; all default to off/empty, so a 0.4 config loads unchanged.
+
+## 0.5.1
+
+- **Container updates** (vanityhost 12-updates, program `vh-updates`, accepted only from
+  `host_name`; a container's forged line is ignored): `BEHIND` is
+  **`container-updates-behind`** (DEFCON 3 at its `threshold_days`, 2 at `escalate_days`;
+  keyed by role); `FAILED` is **`container-update-failed`** (DEFCON 2 for `stage=verify`, a
+  service down after its upgrade; else 3); `REBOOT-PENDING` is **`host-reboot-pending`** (3);
+  `APPLIED`/`OK`/`SKIPPED` are `container-updates-ok` (5). `updates-check-overdue`: no
+  `vh-updates` line from `host_name` for `updates_overdue_hours` (DEFCON 3), twice that (2);
+  0 (the default) turns it off.

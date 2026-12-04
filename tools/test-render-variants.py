@@ -14,6 +14,8 @@ Variants:
 Every rendered variant: the canary's files, its srchost.json entry, its CANARY-OUT
 rules and its isolate rule are present (the canary can't be removed); defcon.toml's
 [[expected_accounts]] (defcon >= 0.5.0) are exactly the accounts that variant's phases create.
+  updates     full: the 52security-only drop-in in www/ns/znc/logmon only, updates_overdue_hours
+              36; [updates].enabled = false: none, 0
   accounts    full, plus [backup].enabled, a [defcon].pull_authorized_keys_file and
               [viewers].user = "": vhbackup and spool listed (with 11-backup's and 08-defcon's
               home and shell), viewer not
@@ -153,13 +155,31 @@ def main():
                     ("znc", "znc"): (100, 999, "/var/lib/znc", "/usr/sbin/nologin")}
             (ok if got == want else bad)(f"accounts: vhbackup and spool as 11-backup and 08-defcon create them, no viewer" +
                                          ("" if got == want else f": got {got}"))
+        # [updates]: full has the drop-ins in exactly the auto-updated roles and the overdue
+        # rule; enabled = false renders none and turns the rule off
+        def updates(out):
+            have = sorted(r for r in os.listdir(out) if os.path.exists(os.path.join(out, r, "etc/apt/apt.conf.d/52security-only")))
+            d = tomllib.load(open(os.path.join(out, "logmon/etc/defcon/defcon.toml"), "rb"))
+            return have, d.get("updates_overdue_hours")
+        got = updates(os.path.join(tmp, "full.out"))
+        want = (["logmon", "ns", "www", "znc"], 36)
+        (ok if got == want else bad)(f"updates: drop-ins in {got[0]}, updates_overdue_hours {got[1]}" + ("" if got == want else f", want {want}"))
+        text = open(EXAMPLE).read()
+        a = '[updates]\nenabled = true'
+        if text.count(a) != 1:
+            sys.exit(f"test-render-variants: {a!r} not found exactly once in config.example.toml")
+        cfg, out = os.path.join(tmp, "no-updates.toml"), os.path.join(tmp, "no-updates.out")
+        open(cfg, "w").write(text.replace(a, '[updates]\nenabled = false'))
+        rc, o = run(["lib/render.py", cfg, out])
+        got = updates(out) if rc == 0 else None
+        (ok if got == ([], 0) else bad)(f"no-updates: no drop-ins, updates_overdue_hours 0" + ("" if got == ([], 0) else f": got {got} {o.strip()[-200:]}"))
         for name, off, role in (("no-canary", ("canary",), "canary"), ("no-logmon", ("logmon",), "logmon")):
             cfg, out, rc_c, out_c, rc_r, out_r = render(name, off, tmp)
             msg = f"roles.{role} must be enabled"
             (ok if re.search(rf"FAIL\s+config\.roles\s+{re.escape(msg)}", out_c) else bad)(
                 f"{name}: config.py check FAILs ({msg})")
             (ok if rc_r != 0 and msg in out_r else bad)(f"{name}: render refuses ({msg})")
-    count_ok(29)
+    count_ok(31)
     if FAILED:
         print(f"FAILED: {len(FAILED)}")
         return 1

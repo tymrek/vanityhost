@@ -1,0 +1,306 @@
+#!/usr/bin/python3 -I
+"""vh-ct-update: Debian-security updates in the containers (12-updates; docs/design/container-updates.md).
+
+Runs as root on the host from vh-ct-update.timer. Settings: /etc/vanityhost/ct-update.json
+(rendered from [updates]). Every run:
+  1. the host's apt lists refreshed; the Debian-Security index (every list whose Release says
+     Label: Debian-Security) gives the current security version of each package;
+  2. /run/reboot-required on the host (never rebooted; host-reboot-pending after N days);
+  3. www, ns, znc, then logmon LAST (its rsyslog/defcon restarts can't drop the lines about
+     the others): apt-get update, unattended-upgrade (Debian-security origins only, needrestart
+     restarts what maps an upgraded library), apt-get clean, then the role's units must be
+     active (www: caddy still 2.6.*);
+  4. canary and honey get no egress: their pending security updates are counted from the host
+     (dpkg-query in the container against the host's index) and reported;
+  5. per role: /var/lib/vanityhost/updates/<role>.json (pending_since kept on the host, so a
+     container can't fake its age), one syslog line (local6, tag vh-updates, forwarded to
+     logmon, read by defcon): APPLIED / OK / BEHIND / FAILED / SKIPPED, REBOOT-PENDING for the
+     host; then updates.json pushed into logmon's defcon out_dir for vh-digest.
+usage: vh-ct-update [--settings FILE] [--scan-only] [--no-push] [--print]
+  --scan-only  count and report, upgrade nothing (07-roles refresh-canary runs this)
+Exit: 0 ran (failures are reported, not fatal) · 2 usage or settings error.
+"""
+import calendar
+import glob
+import gzip
+import json
+import os
+import subprocess
+import sys
+import time
+
+SETTINGS = "/etc/vanityhost/ct-update.json"
+STATE = "/var/lib/vanityhost/updates"
+LISTS = "/var/lib/apt/lists"
+PRINT = False
+ENV = dict(os.environ, DEBIAN_FRONTEND="noninteractive")
+
+
+def log(word, **kv):
+    msg = f"{word} " + " ".join(f"{k}={v}" for k, v in kv.items())
+    if PRINT:
+        print(msg)
+    subprocess.run(["logger", "-p", "local6.info", "-t", "vh-updates", "--", msg], check=False)
+
+
+def sh(*cmd, timeout=1800):
+    try:
+        r = subprocess.run(list(cmd), capture_output=True, text=True, timeout=timeout, env=ENV)
+        return r.returncode, r.stdout, r.stderr
+    except subprocess.TimeoutExpired:
+        return 124, "", "timeout"
+
+
+def ct(c, *cmd, timeout=1800):
+    return sh("incus", "exec", c, "--env", "DEBIAN_FRONTEND=noninteractive", "--", *cmd, timeout=timeout)
+
+
+def iso(t):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t)) if t else None
+
+
+def days_since(stamp, now):
+    return int((now - calendar.timegm(time.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ"))) // 86400) if stamp else 0
+
+
+def newer(a, b):
+    """dpkg's ordering: is version a newer than b?"""
+    return subprocess.run(["dpkg", "--compare-versions", a, "gt", b]).returncode == 0
+
+
+def security_index():
+    """{package: newest version} from every apt list whose Release has Label: Debian-Security."""
+    idx = {}
+    for rel in glob.glob(os.path.join(LISTS, "*_InRelease")) + glob.glob(os.path.join(LISTS, "*_Release")):
+        try:
+            head = open(rel, errors="replace").read(8192)
+        except OSError:
+            continue
+        if not any(line.strip() == "Label: Debian-Security" for line in head.splitlines()):
+            continue
+        prefix = rel.rsplit("_", 1)[0]
+        for pk in glob.glob(prefix + "_*Packages") + glob.glob(prefix + "_*Packages.gz"):
+            opener = gzip.open if pk.endswith(".gz") else open
+            try:
+                with opener(pk, "rt", errors="replace") as f:
+                    name = None
+                    for line in f:
+                        if line.startswith("Package: "):
+                            name = line[9:].strip()
+                        elif line.startswith("Version: ") and name:
+                            v = line[9:].strip()
+                            if name not in idx or newer(v, idx[name]):
+                                idx[name] = v
+            except OSError:
+                continue
+    return idx
+
+
+def installed(c):
+    rc, out, _ = ct(c, "dpkg-query", "-W", "-f", "${db:Status-Abbrev}\t${Package}\t${Version}\n", timeout=120)
+    if rc != 0:
+        return None
+    pk = {}
+    for line in out.splitlines():
+        parts = line.split("\t")
+        # status "i" (installed), whatever the selection: a held package ("hi") is exactly the
+        # one that stays pending, so it must be counted
+        if len(parts) == 3 and parts[0][1:2] == "i":
+            pk[parts[1].split(":")[0]] = parts[2]
+    return pk
+
+
+def pending(pk, idx):
+    return sorted(p for p, v in pk.items() if p in idx and idx[p] != v and newer(idx[p], v))
+
+
+def invocations(c):
+    """{unit: InvocationID} of the running services (who needrestart restarted)."""
+    rc, out, _ = ct(c, "sh", "-c", "for u in $(systemctl list-units --type=service --state=running --no-legend --plain "
+                    "| cut -d' ' -f1); do echo \"$u $(systemctl show -p InvocationID --value \"$u\")\"; done", timeout=60)
+    return dict(line.split(" ", 1) for line in out.splitlines() if " " in line) if rc == 0 else {}
+
+
+def verify(c, units, series, role):
+    bad = [u for u in units if ct(c, "systemctl", "is-active", "--quiet", u, timeout=60)[0] != 0]
+    if role == "www":
+        rc, out, _ = ct(c, "caddy", "version", timeout=60)
+        v = (out.split() or [""])[0].lstrip("v")
+        if not v.startswith(series):
+            bad.append(f"caddy-{v or 'unknown'}")
+    return bad
+
+
+def load(path, default):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def save(path, obj):
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(obj, f, sort_keys=True, indent=1)
+    os.chmod(tmp, 0o640)
+    os.replace(tmp, path)
+
+
+def account(role, st, pend, now, status, detail="", applied=0, restarted=()):
+    """Update a role's state; pending_since is set on 0 -> >0 and cleared at 0 (host clock)."""
+    st.update(role=role, checked_at=iso(now), pending_security=len(pend), pending_packages=list(pend)[:50],
+              status=status, detail=detail)
+    if pend:
+        st["pending_since"] = st.get("pending_since") or iso(now)
+    else:
+        st["pending_since"] = None
+    if applied:
+        st.update(last_applied=iso(now), last_applied_count=applied, restarted_services=sorted(restarted))
+    st["oldest_days"] = days_since(st["pending_since"], now)
+    return st
+
+
+def scan_failed(role, st, now):
+    """dpkg-query failed: the pending count and its age stay as they were."""
+    st.update(role=role, checked_at=iso(now), status="failed", detail="scan: dpkg-query")
+    st["oldest_days"] = days_since(st.get("pending_since"), now)
+    log("FAILED", role=role, stage="scan", reason="dpkg-query")
+    return st
+
+
+def report(role, st, stale, escalate, word_ok, **extra):
+    d, p = st["oldest_days"], st["pending_security"]
+    if p and d >= stale:
+        log("BEHIND", role=role, pending=p, oldest_days=d, threshold_days=stale, escalate_days=escalate)
+        st["status"] = "behind"
+    else:
+        log(word_ok, role=role, pending=p, oldest_days=d, **extra)
+
+
+def main():
+    global PRINT
+    args = sys.argv[1:]
+    PRINT = "--print" in args
+    scan_only = "--scan-only" in args
+    try:
+        s = json.load(open(args[args.index("--settings") + 1] if "--settings" in args else SETTINGS))
+    except (OSError, ValueError, IndexError) as e:
+        print(f"vh-ct-update: settings: {e}", file=sys.stderr)
+        return 2
+    os.makedirs(STATE, mode=0o750, exist_ok=True)
+    now = int(time.time())
+    states = {}
+
+    # 1. the host's index
+    rc, _, err = sh("apt-get", "update", "-qq", timeout=600)
+    if rc != 0:
+        log("FAILED", role="host", stage="index", reason=f"apt-get-update-exit-{rc}")
+    idx = security_index()
+    if not idx:
+        log("FAILED", role="host", stage="index", reason="no-Debian-Security-index")
+
+    # 3. the auto-updated containers, logmon last (the order is the settings')
+    auto = s["auto"]
+    order = [a for a in auto if a[0] != "logmon"] + [a for a in auto if a[0] == "logmon"]
+
+    def update(role, c):
+        st = load(os.path.join(STATE, f"{role}.json"), {})
+        before = installed(c)
+        if before is None:
+            states[role] = scan_failed(role, st, now)
+            return
+        if scan_only or not idx:
+            pend = pending(before, idx)
+            states[role] = account(role, st, pend, now, "ok" if not pend else "pending")
+            report(role, st, s["stale_days"], s["escalate_days"], "OK")
+            return
+        inv0 = invocations(c)
+        stage, reason = None, ""
+        rc, _, err = ct(c, "apt-get", "update", "-qq", timeout=600)
+        if rc != 0:
+            stage, reason = "update", f"apt-exit-{rc}"
+        else:
+            rc, _, err = ct(c, "unattended-upgrade", timeout=3600)
+            if rc != 0:
+                stage, reason = "upgrade", f"unattended-upgrade-exit-{rc}"
+        ct(c, "apt-get", "clean", timeout=120)
+        after = installed(c) or before
+        upgraded = sum(1 for p, v in after.items() if before.get(p) not in (None, v))
+        inv1 = invocations(c)
+        restarted = [u for u, i in inv1.items() if u in inv0 and inv0[u] != i]
+        pend = pending(after, idx)
+        if stage is None:
+            bad = verify(c, s["verify"].get(role, []), s["caddy_series"], role)
+            if bad:
+                stage, reason = "verify", ",".join(bad)
+        if stage:
+            states[role] = account(role, st, pend, now, "failed", f"{stage}: {reason}", upgraded, restarted)
+            log("FAILED", role=role, stage=stage, reason=reason, upgraded=upgraded, pending=len(pend))
+            if pend and st["oldest_days"] >= s["stale_days"]:   # failing every night: behind too
+                log("BEHIND", role=role, pending=len(pend), oldest_days=st["oldest_days"],
+                    threshold_days=s["stale_days"], escalate_days=s["escalate_days"])
+            return
+        states[role] = account(role, st, pend, now, "applied" if upgraded else "ok", "", upgraded, restarted)
+        if upgraded:
+            report(role, st, s["stale_days"], s["escalate_days"], "APPLIED", upgraded=upgraded, restarted=len(restarted))
+        else:
+            report(role, st, s["stale_days"], s["escalate_days"], "OK")
+
+    for role, c in order[:-1] if order and order[-1][0] == "logmon" else order:
+        update(role, c)
+
+    # 4. the decoys: counted from the host, never given egress
+    for role, c, remedy in s["decoys"]:
+        st = load(os.path.join(STATE, f"{role}.json"), {})
+        pk = installed(c)
+        if pk is None:
+            states[role] = scan_failed(role, st, now)
+            continue
+        pend = pending(pk, idx)
+        states[role] = account(role, st, pend, now, "skipped", remedy)
+        report(role, st, s["decoy_stale_days"], s["decoy_escalate_days"], "SKIPPED", reason=remedy)
+
+    # 2. the host's reboot-required (logged before logmon restarts anything)
+    hst = load(os.path.join(STATE, "host.json"), {})
+    req = os.path.exists("/run/reboot-required")
+    since = hst.get("reboot_required_since") if req else None
+    since = since or (iso(now) if req else None)
+    days = days_since(since, now)
+    pkgs = []
+    if req:
+        try:
+            pkgs = open("/run/reboot-required.pkgs").read().split()
+        except OSError:
+            pass
+    hst.update(role="host", checked_at=iso(now), reboot_required=req, reboot_required_since=since,
+               reboot_days=days, reboot_pkgs=sorted(set(pkgs)))
+    states["host"] = hst
+    if req and days >= s["host_reboot_days"]:
+        log("REBOOT-PENDING", role="host", days=days, threshold_days=s["host_reboot_days"])
+    else:
+        log("OK", role="host", reboot_required="yes" if req else "no", days=days)
+
+    # logmon last
+    if order and order[-1][0] == "logmon":
+        update(*order[-1])
+
+    for role, st in states.items():
+        save(os.path.join(STATE, f"{role}.json"), st)
+
+    # 5. updates.json into logmon's out_dir, for the digest
+    summary = {"checked_at": now, "scan_only": scan_only, "host": states["host"],
+               "roles": {r: states[r] for r in [a[0] for a in auto] + [d[0] for d in s["decoys"]] if r in states}}
+    out = os.path.join(STATE, "updates.json")
+    save(out, summary)
+    if "--no-push" not in args and s.get("logmon"):
+        dest = s["out_dir"].rstrip("/") + "/updates.json"
+        ok = sh("incus", "file", "push", "-q", "--mode", "0640", out, f"{s['logmon']}{dest}.new", timeout=60)[0] == 0
+        ok = ok and ct(s["logmon"], "sh", "-c", 'chown defcon:defcon "$1.new" && mv -f "$1.new" "$1"', "sh", dest, timeout=60)[0] == 0
+        if not ok:
+            log("FAILED", role="logmon", stage="push", reason="updates.json-not-pushed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

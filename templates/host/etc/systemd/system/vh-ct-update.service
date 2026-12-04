@@ -1,0 +1,15 @@
+# 12-updates: Debian-security updates in the containers (docs/design/container-updates.md):
+# www, ns, znc, then logmon last; canary and honey counted from the host only. Logs to
+# local6, tag vh-updates (forwarded to logmon; defcon container-update* rules); pushes
+# updates.json to logmon for the digest. Never reboots anything.
+[Unit]
+Description=vanityhost container security updates
+After=incus.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/vh-ct-update
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=2h

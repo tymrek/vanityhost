@@ -83,6 +83,7 @@ Every phase is idempotent and records itself in `/var/lib/vanityhost/state`.
 | 09-viewers | viewer scripts, sudoers, the restricted viewer user | 07 (08 for defconlog) |
 | 10-selftest | checks that everything above does what it promised | all |
 | 11-backup | the nightly sealed export and its read-only pull user (`[backup].enabled`) | 10, age recipients, the puller's key |
+| 12-updates | Debian-security updates in www/ns/znc/logmon every night (logmon last), canary/honey counted from the host; never reboots (`[updates].enabled`, on by default) | 08; container egress (`[backnet].nat` or `[updates].apt_proxy`) |
 | 13-disk | disk alerting: vh-diskcheck every 15 min (bytes, inodes, fill date from live growth, per-container sizes; `[disk].enabled`, on by default) | 08 |
 
 ---
@@ -235,7 +236,8 @@ check passes; results in `/run/vanityhost-selftest.txt`).
   ciphertext, the pull user's forced command); once 13-disk has run, the disk check (timer,
   fresh, `/` and the pool's filesystem covered, nothing at its critical threshold, the
   digest's copy in logmon) and a WARNING when the projected snapshot steady state is over
-  `[disk].warn_pct`.
+  `[disk].warn_pct`; once 12-updates has run, the update timer, a check in the last 36 h,
+  every container's apt timers masked and the security-only drop-ins.
 - `redteam` — the active red-team round (`tests/active`): honeypot egress, a new account, a
   forged log line from the honeypot, lateral movement www → znc, a canary hit, a **real SSH
   login from an untrusted address** (the host's public address, as the viewer user with a
@@ -335,6 +337,35 @@ puller, if it matches): `tools/install-backup.sh --yubikey` builds it into
 from the puller: `rsync -e 'ssh -i ~/.ssh/vhbackup_ed25519' --list-only vhbackup@<host tunnel address>:./`
 lists the export, and `ssh -i ~/.ssh/vhbackup_ed25519 vhbackup@<host tunnel address> id` is
 refused by rrsync. A second run reports `0 changed`.
+
+## 12-updates
+
+Security updates inside the containers ([design/container-updates.md](design/container-updates.md)).
+One host timer (`vh-ct-update.timer`, daily at `[updates].schedule`, default 03:30: after the
+00:00 snapshots, so the night's snapshot is a clean rollback point) runs Debian's
+`unattended-upgrades` in www, ns, znc and **logmon last** (its own rsyslog/defcon restarts
+can't drop the lines about the others), Debian-security origins only; needrestart restarts
+the services that map an upgraded library. The canary and honey never get egress: their
+pending security updates are counted from the host against the host's Debian-Security
+index and alerted after 35/60 days (remedy: `refresh-canary`, a clean rebuild of honey).
+Nothing is ever rebooted; a pending host reboot is reported and alerted after 14 days.
+defcon: container-updates-behind, container-update-failed, host-reboot-pending,
+updates-check-overdue ([runbook.md#container-updates-behind](runbook.md#container-updates-behind)).
+
+**Does:**
+
+1. www, ns, znc, logmon: installs `unattended-upgrades` and `needrestart`;
+   `/etc/apt/apt.conf.d/52security-only` (clears Debian's default origins, then
+   Debian-Security only, `Automatic-Reboot "false"`, `.deb`s cleaned; the proxy with
+   `[updates].apt_proxy`) and `/etc/needrestart/conf.d/50-auto.conf`. Neutral files.
+2. Every container: `apt-daily.timer` and `apt-daily-upgrade.timer` masked (honey too).
+3. The host: `/usr/local/sbin/vh-ct-update`, `/etc/vanityhost/ct-update.json`,
+   `vh-ct-update.service` and `.timer` (enabled). State: `/var/lib/vanityhost/updates/`.
+4. On the first run, `vh-ct-update --scan-only` (counts, upgrades nothing), so
+   `updates.json` is in logmon's out_dir (the digest's updates section) from day one.
+
+**Check:** `sudo phases/12-updates.sh -c config.toml status`; `journalctl -t vh-updates -n 10`;
+the self-test's `82-updates`. A second run reports `0 changed`.
 
 ## 13-disk
 

@@ -190,6 +190,12 @@ the `dir` storage pool (`[incus].storage_pool`). Every container inherits this p
 Because `dir` storage copies whole container root filesystems per snapshot, snapshots live
 on the host's root filesystem — they are local rollback points, not backups, and log caps
 below are required to keep snapshots from filling the disk.
+Security updates inside the containers are 12-updates' job: every night at 03:30 (after the
+snapshots) www, ns, znc and logmon get Debian's security updates; the canary and honey are
+only counted (`refresh-canary` monthly; honey is rebuilt clean). Nothing reboots the host:
+`host-reboot-pending` tells you when it needs one. See
+[runbook.md#container-updates-behind](runbook.md#container-updates-behind).
+
 13-disk watches it: every 15 minutes `vh-diskcheck` measures the filesystems and every
 container's live rootfs and snapshots, and defcon alerts before the disk fills (the fill
 date comes from live growth, so the snapshot ramp of the first week never alarms; a disk too

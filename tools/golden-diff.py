@@ -165,6 +165,15 @@ RENDER_ONLY = {
     **{f"{c}/etc/systemd/resolved.conf.d/50-local.conf":
        "new in every container's baseline: LLMNR=no, MulticastDNS=no (FWD-DROP DPT=5355 noise)"
        for c in ("www", "ns", "logmon", "canary", "znc", "honey")},
+    **{f"host{p}": "new in 13-disk: the disk check (defcon 0.5.0; production fix-set plan step 4)" for p in (
+        "/usr/local/sbin/vh-diskcheck", "/etc/vanityhost/disk.json",
+        "/etc/systemd/system/vh-diskcheck.service", "/etc/systemd/system/vh-diskcheck.timer")},
+    **{f"host{p}": "new in 12-updates: the host-driven container updates (defcon 0.5.1)" for p in (
+        "/usr/local/sbin/vh-ct-update", "/etc/vanityhost/ct-update.json",
+        "/etc/systemd/system/vh-ct-update.service", "/etc/systemd/system/vh-ct-update.timer")},
+    **{f"{c}{p}": "new in 12-updates: Debian-security only, never a reboot; needrestart"
+       for c in ("www", "ns", "logmon", "znc")
+       for p in ("/etc/apt/apt.conf.d/52security-only", "/etc/needrestart/conf.d/50-auto.conf")},
 }
 
 

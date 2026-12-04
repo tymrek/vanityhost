@@ -146,6 +146,11 @@ def rname(email):
 # ---------------------------------------------------------------------------
 # context
 # ---------------------------------------------------------------------------
+# 12-updates: the containers vh-ct-update upgrades, in this order (logmon last: its own
+# rsyslog/defcon restarts can't drop the lines about the others)
+UPDATE_ROLES = ("www", "ns", "znc", "logmon")
+
+
 def build(cfg, serial):
     g = lambda k, d=None: C.opt(cfg, k, d)  # noqa: E731
     r = lambda k: C.req(cfg, k)             # noqa: E731
@@ -339,6 +344,27 @@ def build(cfg, serial):
         remote_compress=["compress", "delaycompress"] if rr("compress") else [],
     )
 
+    # ---- 12-updates: vh-ct-update's settings (docs/design/container-updates.md)
+    if g("updates.enabled", True):
+        uk = {k: g(f"updates.{k}", v) for k, v in C.UPDATES_DEFAULTS.items()}
+        verify = {"www": ["caddy.service", "rsyslog.service", "heartbeat.timer"],
+                  "ns": ["named.service", "rsyslog.service", "heartbeat.timer"],
+                  "znc": ["znc.service", "rsyslog.service", "heartbeat.timer"],
+                  "logmon": ["rsyslog.service", "defcon.service", "defcon-heartbeat.timer"]}
+        usettings = {
+            # updated in this order, logmon last (decision 9); the decoys are only counted
+            "auto": [[x, C.ct_name(cfg, x)] for x in UPDATE_ROLES if x in roles],
+            "decoys": [[x, C.ct_name(cfg, x), rem] for x, rem in (("canary", "manual-refresh"), ("honey", "rebuild-only"))
+                       if x in roles],
+            "verify": {x: verify[x] for x in UPDATE_ROLES if x in roles},
+            "caddy_series": "2.6.",   # as 07-roles: www stays on Debian trixie's 2.6
+            "logmon": C.ct_name(cfg, "logmon"), "out_dir": r("defcon.out_dir").rstrip("/"),
+            **{k: uk[k] for k in ("stale_days", "escalate_days", "decoy_stale_days", "decoy_escalate_days",
+                                  "host_reboot_days")},
+        }
+        ctx.update(updates_schedule=uk["schedule"], ct_update_settings_json=json.dumps(usettings, sort_keys=True),
+                   updates_proxy_line=f'Acquire::http::Proxy "{uk["apt_proxy"]}";' if uk["apt_proxy"] else "")
+
     # ---- 13-disk: vh-diskcheck's settings (docs/design/disk-alerting.md)
     if g("disk.enabled", True):
         dk = {k: g(f"disk.{k}", v) for k, v in C.DISK_DEFAULTS.items()}
@@ -424,6 +450,7 @@ def build(cfg, serial):
         # and disk-check-overdue (13-disk installed: [disk].enabled)
         defcon_host_name=hostname,
         defcon_disk_overdue=g("disk.overdue_minutes", 60) if g("disk.enabled", True) else 0,
+        defcon_updates_overdue=g("updates.overdue_hours", 36) if g("updates.enabled", True) else 0,
         defcon_memory_max=r("defcon.service.memory_max"), defcon_cpu_quota=r("defcon.service.cpu_quota"),
         defcon_restart_sec=r("defcon.service.restart_sec"),
         dhb_interval=r("defcon.heartbeat.interval"), dhb_on_boot=r("defcon.heartbeat.on_boot"),
@@ -672,6 +699,18 @@ def manifest(cfg, ctx, roles):
     add(lm, "/etc/systemd/system/defcon-heartbeat.service", "logmon/etc/systemd/system/defcon-heartbeat.service")
     add(lm, "/etc/systemd/system/defcon-heartbeat.timer", "logmon/etc/systemd/system/defcon-heartbeat.timer")
     common(lm, forward=False, heartbeat=False)  # logmon receives; crash's dead-man watches it
+    if g("updates.enabled", True):
+        # 12-updates (docs/design/container-updates.md): Debian-security unattended-upgrades in
+        # the backnet service containers; the host timer drives them (settings in build())
+        for t in UPDATE_ROLES:
+            if on(t):
+                add(t, "/etc/apt/apt.conf.d/52security-only", "updates/etc/apt/apt.conf.d/52security-only")
+                if g("updates.needrestart", True):
+                    add(t, "/etc/needrestart/conf.d/50-auto.conf", "updates/etc/needrestart/conf.d/50-auto.conf")
+        add(h, "/usr/local/sbin/vh-ct-update", "host/usr/local/sbin/vh-ct-update", "0755")
+        add(h, "/etc/vanityhost/ct-update.json", "host/etc/vanityhost/ct-update.json")
+        add(h, "/etc/systemd/system/vh-ct-update.service", "host/etc/systemd/system/vh-ct-update.service")
+        add(h, "/etc/systemd/system/vh-ct-update.timer", "host/etc/systemd/system/vh-ct-update.timer")
     return m
 
 
@@ -724,7 +763,7 @@ def opencanary_services(text, cfg, section="honey"):
 # ---------------------------------------------------------------------------
 GIVEAWAY = re.compile(r"honey|canary|logmon|vanityhost", re.I)
 DECOY_SOFTWARE = re.compile(r"opencanaryd?|honeycreds", re.I)   # the decoys' own software and its keys, inside them only
-COMMENT = re.compile(r"^\s*(#(?!!)|;|//)")
+COMMENT = re.compile(r"^\s*(#(?!!|clear |include )|;|//)")  # apt.conf's #clear/#include are directives
 
 
 def neutral(cfg):

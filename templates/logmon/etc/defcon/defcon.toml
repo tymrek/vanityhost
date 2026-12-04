@@ -29,6 +29,9 @@ keep_days           = @@{defcon_keep_days}
 host_name            = "@@{defcon_host_name}"
 # disk-check-overdue: no vh-disk line from the host this long -> DEFCON 3, 3x -> DEFCON 2 (0: 13-disk off)
 disk_overdue_minutes = @@{defcon_disk_overdue}
+# defcon >= 0.5.1: updates-check-overdue: no vh-updates line from the host this long -> DEFCON 3,
+# 2x -> DEFCON 2 (0: 12-updates off)
+updates_overdue_hours = @@{defcon_updates_overdue}
 
 honey_out_ignore_ports = @@{defcon_honey_out_ignore_ports}
 

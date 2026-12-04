@@ -18,6 +18,15 @@ or not growing); then the roles by live size, and any active disk alert in bold.
 disk.json, or one older than 2 hours: `**disk: STALE …**`. The model sees only the numbers
 (highest % used and inodes, the nearest fill date, the alert count), no paths or names.
 
+## The updates section
+
+From `updates.json`, which the host's update run (12-updates) pushes into logmon's out_dir:
+the host (reboot required, and for how long, in bold), then one line per container:
+pending security updates and their age, the last applied run, FAILED or behind in bold, the
+canary's manual refresh and honey's rebuild-only noted. No updates.json, or one older than
+36 hours: `**updates: STALE …**`. The model sees four integers only (containers behind,
+pending in total, failed, the host's reboot days): no package, container or error text.
+
 ## Who writes the text: `[llm].provider`
 
 | provider | What happens | What leaves your workstation |

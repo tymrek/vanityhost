@@ -18,6 +18,10 @@ import sys
 import tomllib
 
 ROLES = ("www", "ns", "logmon", "canary", "znc", "honey")
+# [updates] (12-updates): the defaults when a key (or the whole table) is absent
+UPDATES_DEFAULTS = {"enabled": True, "schedule": "03:30", "needrestart": True, "stale_days": 7, "escalate_days": 14,
+                    "decoy_stale_days": 35, "decoy_escalate_days": 60, "host_reboot_days": 14, "overdue_hours": 36,
+                    "apt_proxy": ""}
 # [disk] (13-disk): the defaults when a key (or the whole table) is absent
 DISK_DEFAULTS = {"enabled": True, "interval": "15min", "du_interval_minutes": 60, "warn_pct": 80, "crit_pct": 90,
                  "inode_warn_pct": 80, "inode_crit_pct": 90, "clear_hysteresis_pct": 5,
@@ -381,6 +385,42 @@ def check(cfg):
             row("WARN", "config.expect_hosts", "listed but not enabled (would page as silent): " + ", ".join(extra))
     except ValueError as e:
         row("FAIL", "config.heartbeat", f"bad duration {e}")
+
+    # ---- updates (12-updates)
+    if opt(cfg, "updates.enabled", True):
+        bad = []
+        uv = lambda k: opt(cfg, f"updates.{k}", UPDATES_DEFAULTS[k])  # noqa: E731
+        ints = {k: uv(k) for k in ("stale_days", "escalate_days", "decoy_stale_days", "decoy_escalate_days",
+                                   "host_reboot_days", "overdue_hours")}
+        for k, v in ints.items():
+            if not isinstance(v, int) or isinstance(v, bool) or v < 1:
+                bad.append(f"updates.{k} must be an integer >= 1 (is {v!r})")
+        if not bad:
+            if ints["escalate_days"] < ints["stale_days"]:
+                bad.append("updates: need escalate_days >= stale_days")
+            if ints["decoy_escalate_days"] < ints["decoy_stale_days"]:
+                bad.append("updates: need decoy_escalate_days >= decoy_stale_days")
+        sched = str(uv("schedule"))
+        if not re.fullmatch(r"([01][0-9]|2[0-3]):[0-5][0-9]", sched):
+            bad.append(f"updates.schedule {sched!r}: HH:MM")
+        proxy = str(uv("apt_proxy"))
+        if proxy and not re.fullmatch(r"https?://[^\s\"]+", proxy):
+            bad.append(f"updates.apt_proxy {proxy!r}: an http(s):// URL")
+        if not opt(cfg, "backnet.nat", True) and not proxy:
+            bad.append("updates: [backnet].nat = false and no apt_proxy: the containers can't reach "
+                       "security.debian.org (set apt_proxy, or [updates].enabled = false)")
+        if bad:
+            row("FAIL", "config.updates", "; ".join(bad))
+        else:
+            mins = lambda t: int(t[:2]) * 60 + int(t[3:])  # noqa: E731
+            near = [what for what, t in (("the 00:00 snapshots", "00:00"),
+                                         ("the backup export", str(opt(cfg, "backup.schedule", "02:30"))))
+                    if re.fullmatch(r"\d\d:\d\d", t) and min(abs(mins(sched) - mins(t)), 1440 - abs(mins(sched) - mins(t))) < 30]
+            if near:
+                row("WARN", "config.updates", f"schedule {sched} is within 30 min of {' and '.join(near)}")
+            else:
+                row("PASS", "config.updates", f"daily at {sched}: behind after {ints['stale_days']}/{ints['escalate_days']} d "
+                    f"(decoys {ints['decoy_stale_days']}/{ints['decoy_escalate_days']} d)")
 
     # ---- disk (13-disk)
     if opt(cfg, "disk.enabled", True):

@@ -56,6 +56,9 @@ pub struct Config {
     /// disk-check-overdue: no vh-disk line from host_name for this long is DEFCON 3, three
     /// times as long DEFCON 2. 0 = disk checks not installed, no rule.
     pub disk_overdue_minutes: u64,
+    /// updates-check-overdue: no vh-updates line from host_name for this long is DEFCON 3,
+    /// twice as long DEFCON 2 (0.5.1). 0 = container updates not installed, no rule.
+    pub updates_overdue_hours: u64,
 }
 
 #[derive(Deserialize, Clone, Debug, PartialEq)]
@@ -131,6 +134,7 @@ impl Default for Config {
             expected_groups: Vec::new(),
             host_name: String::new(),
             disk_overdue_minutes: 0,
+            updates_overdue_hours: 0,
             privileged_groups: s(&["sudo", "root", "shadow", "adm", "incus", "incus-admin", "lxd", "docker", "disk", "wheel"]),
             attack_paths: s(&[
                 "wp-login", "wp-admin", "xmlrpc.php", "/.env", "/.git", "phpmyadmin", "/cgi-bin",
