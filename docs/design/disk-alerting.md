@@ -320,15 +320,18 @@ swallowed error is always a `FAIL`.
    - Shrink scratch file to ~78% (below 80% but above `75%` clear threshold): assert **no**
      `CLEAR` yet (hysteresis negative control).
    - Delete scratch file (drops well below 75%), run `vh-diskcheck`: assert `CLEAR ...
-     metric=bytes`, `defcon` logs `cleared disk-space`, `/var/lib/defcon/level` returns to
-     `5`, and re-filling to 92% pages again immediately (suppression cleared).
+     metric=bytes`, `defcon` logs `cleared disk-space`, `/var/lib/defcon/level` drops from `2`
+     to `3` (not `5`: `write_level` holds DEFCON 3 for an hour after the last DEFCON 3
+     event, the WARN above; correction at merge, 2026-12-03), and re-filling to 92% pages
+     again immediately (suppression cleared).
 3. **Inode thresholds and clear (loopback mount, decision 5):**
    - Mount a small loopback ext4 image with a low fixed inode count (`mkfs.ext4 -N 4096`)
      in `extra_mounts`.
    - Create empty files past 82% inodes → assert DEFCON 3 `disk-inodes`
      (`docs/runbook.md#disk-inodes`).
    - Create more files past 92% inodes → assert DEFCON 2 `disk-inodes`.
-   - Delete files → assert `CLEAR` and level returns to `5`.
+   - Delete files → assert `CLEAR`, and the level leaves `2` (it stays `3` for an hour
+     after the DEFCON 3 WARN, as in case 2).
 4. **CLEAR forgery guard and open-security-incident preservation (required correction):**
    - **Forged `CLEAR` from a container:** while `disk-space` is open at DEFCON 2 on the
      loopback mount, send a forged `vh-disk` `MEAS` + `CLEAR` from a container (e.g.

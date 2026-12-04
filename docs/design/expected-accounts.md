@@ -59,15 +59,17 @@ rendered explicitly into `/etc/defcon/defcon.toml`):
 | Host (`srchost` name) | Account name | Created by | When included in `defcon.toml` | UID range | `home` | `shell` |
 |---|---|---|---|---|---|---|
 | `[host].hostname` | `[viewers].user` (default `viewer`) | `phases/09-viewers.sh:77` (`useradd`, non-`--system`) | `[viewers].install = true` and `[viewers].user != ""` | `1000..=60000` (decision 5) | `"/home/<user>"` | `"/bin/sh"` |
-| `[host].hostname` | `[backup].pull_user` (default `vhbackup`) | `phases/11-backup.sh` (`docs/design/backup.md`) | `[backup].enabled = true` and `[backup].pull_user != ""` | `100..=999` *(reconcile at merge; see below)* | `[backup].outbox_dir` *(reconcile at merge)* | `"/bin/sh"` *(reconcile at merge)* |
+| `[host].hostname` | `[backup].pull_user` (default `vhbackup`) | `phases/11-backup.sh:81` (`useradd --system --home-dir /var/lib/<pull_user> --shell /bin/sh --user-group`) | `[backup].enabled = true` and `[backup].pull_user != ""` | `100..=999` | `"/var/lib/<pull_user>"` | `"/bin/sh"` |
 | `logmon` | `defcon` | `phases/08-defcon.sh:126` (`useradd --system`) | Always (`logmon` is required) | `100..=999` | `"/nonexistent"` | `"/usr/sbin/nologin"` |
 | `logmon` | `[defcon].pull_user` (default `spool`) | `phases/08-defcon.sh:84` (`useradd --system`) | `[defcon].pull_authorized_keys_file != ""` | `100..=999` | `[defcon].out_dir` | `"/bin/sh"` |
 | `znc` | `znc` | `phases/07-roles.sh:617` (`useradd --system`) | `[roles.znc].enabled = true` | `100..=999` | `[roles.znc].datadir` | `"/usr/sbin/nologin"` |
 
-**Merge-time check (decision 6):** `phases/11-backup.sh` is being built on another branch
-not yet merged here. Reconcile the `vhbackup` entry's UID range, `home`, and `shell` in
-`lib/render.py` directly against `phases/11-backup.sh` when merged so `render.py` derives
-every field from the same config values `11-backup.sh` passes to `useradd`.
+**Merge-time check (decision 6), done 2026-12-03:** `phases/11-backup.sh:81` creates the
+pull user with `useradd --system --home-dir "/var/lib/$PU" --no-create-home --shell /bin/sh
+--user-group "$PU"` (`PU = [backup].pull_user`). So the entry is UID `100..=999`, home
+`/var/lib/<pull_user>` (not `[backup].outbox_dir`, as this draft had it: the outbox is the
+forced command's `rrsync` root, not the home), shell `/bin/sh`. `render.py` derives it from
+`[backup].pull_user`, the value 11-backup uses.
 
 Notes on scope and naming:
 
