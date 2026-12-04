@@ -83,6 +83,7 @@ Every phase is idempotent and records itself in `/var/lib/vanityhost/state`.
 | 09-viewers | viewer scripts, sudoers, the restricted viewer user | 07 (08 for defconlog) |
 | 10-selftest | checks that everything above does what it promised | all |
 | 11-backup | the nightly sealed export and its read-only pull user (`[backup].enabled`) | 10, age recipients, the puller's key |
+| 13-disk | disk alerting: vh-diskcheck every 15 min (bytes, inodes, fill date from live growth, per-container sizes; `[disk].enabled`, on by default) | 08 |
 
 ---
 
@@ -231,7 +232,10 @@ check passes; results in `/run/vanityhost-selftest.txt`).
   binary, its config, its heartbeat); each service answering (www with its headers, ns with
   the installed serial, OpenCanary on the canary and honey, znc); with `[backup].enabled`, once
   11-backup has run, the export (timer, fresh, matching its manifest, secrets only as
-  ciphertext, the pull user's forced command).
+  ciphertext, the pull user's forced command); once 13-disk has run, the disk check (timer,
+  fresh, `/` and the pool's filesystem covered, nothing at its critical threshold, the
+  digest's copy in logmon) and a WARNING when the projected snapshot steady state is over
+  `[disk].warn_pct`.
 - `redteam` — the active red-team round (`tests/active`): honeypot egress, a new account, a
   forged log line from the honeypot, lateral movement www → znc, a canary hit, a **real SSH
   login from an untrusted address** (the host's public address, as the viewer user with a
@@ -331,6 +335,35 @@ puller, if it matches): `tools/install-backup.sh --yubikey` builds it into
 from the puller: `rsync -e 'ssh -i ~/.ssh/vhbackup_ed25519' --list-only vhbackup@<host tunnel address>:./`
 lists the export, and `ssh -i ~/.ssh/vhbackup_ed25519 vhbackup@<host tunnel address> id` is
 refused by rrsync. A second run reports `0 changed`.
+
+## 13-disk
+
+Disk alerting ([design/disk-alerting.md](design/disk-alerting.md)). `vh-diskcheck` runs on
+the host every `[disk].interval` (default 15 min): df of `/`, the Incus storage pool's
+filesystem and `[disk].extra_mounts`; du of every container's live rootfs and snapshots
+(hourly, nice 19, ionice idle); the fill date from LIVE growth, so the snapshot ramp of the
+first `snapshot_expiry` days never alarms. It logs to local6 (tag `vh-disk`, forwarded to
+logmon) and defcon raises disk-space, disk-inodes, disk-projected, disk-steady-state,
+disk-container and disk-check-overdue ([runbook.md#disk-space](runbook.md#disk-space)); a disk
+alert clears itself when the host reports recovery. Runs after 08-defcon (it pushes its
+summary into logmon). `[disk].enabled = false`: the phase stops and disables the timer.
+
+**Does:**
+
+1. Installs `/usr/local/sbin/vh-diskcheck`, `/etc/vanityhost/disk.json` (its settings, rendered
+   from `[disk]` and `[incus]`: thresholds, the pool directory, the role → container map,
+   K = snapshot_expiry / snapshot period), `vh-diskcheck.service` and `.timer` (enabled).
+2. On the first run, one check now: it must write `/var/lib/vanityhost/disk.json` and push it
+   into logmon's `[defcon].out_dir` (vh-digest's disk section). State:
+   `/var/lib/vanityhost/disk-{history.jsonl,state.json,du-cache.json}`.
+3. Nothing in the containers; the defcon side (`host_name`, `disk_overdue_minutes`) is in
+   defcon.toml (08-defcon).
+
+**Check:** `sudo phases/13-disk.sh -c config.toml status` (timer, last run, per filesystem: %
+used, inodes, fill date, active alerts); `sudo phases/13-disk.sh -c config.toml check` runs one
+check and prints its lines; `journalctl -t vh-disk -n 10`; the self-test's `85-disk` (and its
+steady-state warning: the disk too small for the snapshot retention). A second run reports
+`0 changed`.
 
 ## The backup puller (vh-backup)
 

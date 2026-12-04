@@ -189,8 +189,41 @@ def main():
         r = run(d, f'backup_state_file = "{stf}"\n' + base)
         (ok if r.returncode == 0 and "**backup: NONE for 3.0 days**; last error: restic backup exited 1" in r.stdout else bad)(
             "backup line: none for 3 days -> NONE, in bold, with the last error")
+        # 6. the disk section (13-disk's disk.json in the spool)
+        r = run(d, base)
+        (ok if r.returncode == 0 and "**disk: STALE (no disk.json from logmon" in r.stdout else bad)(
+            "disk: no disk.json -> STALE, in bold")
+        dj = os.path.join(sp, "disk.json")
+        now = int(time.time())
+        disk = {"checked_at": now - 600, "pool": "/var", "steady_snapshots": 7, "active": [],
+                "mounts": {"/": {"bytes_pct": 41, "inodes_pct": 12, "free_mb": 9000, "total_mb": 16000, "snap_mb": 0,
+                                 "snap_steady_mb": 0, "steady_pct": 41, "days_to_full": None, "live_rate_mb_day": 3.0},
+                           "/var": {"bytes_pct": 63, "inodes_pct": 9, "free_mb": 40000, "total_mb": 110000, "snap_mb": 6656,
+                                    "snap_steady_mb": 7270, "steady_pct": 64, "days_to_full": 300, "live_rate_mb_day": 41.0}},
+                "roles": {"www": {"live_mb": 1945, "snap_mb": 900, "snaps": 7}, "ns": {"live_mb": 410, "snap_mb": 0, "snaps": 7}}}
+        with open(dj, "w") as f:
+            json.dump(disk, f)
+        r = run(d, base)
+        want = ["/var    63% used (+41 MB/d live · inodes 9% · snaps 6.5/7.1 GB steady · fill: 300 d)",
+                "/       41% used (+3 MB/d live · inodes 12% · fill: >1y)", "roles   www 1.9 GB · ns 410 MB"]
+        miss = [w for w in want if w not in r.stdout]
+        (ok if r.returncode == 0 and not miss and "STALE" not in r.stdout else bad)(
+            f"disk: per filesystem and per role from disk.json{' (missing: ' + repr(miss) + ')' if miss else ''}")
+        disk["checked_at"], disk["active"] = now - 5 * 3600, ["/var|projected"]
+        with open(dj, "w") as f:
+            json.dump(disk, f)
+        r = run(d, base)
+        (ok if r.returncode == 0 and "**disk: STALE (last check 5.0 h ago" in r.stdout else bad)(
+            "disk: a 5-hour-old disk.json -> STALE, in bold")
+        disk["checked_at"] = now
+        with open(dj, "w") as f:
+            json.dump(disk, f)
+        r = run(d, base)
+        (ok if r.returncode == 0 and "**active disk alerts: /var|projected**" in r.stdout else bad)(
+            "disk: active alerts listed, in bold")
+        os.remove(dj)
     srv.shutdown()
-    count_ok(10)
+    count_ok(14)
     if FAILED:
         print(f"FAILED: {len(FAILED)}")
         return 1

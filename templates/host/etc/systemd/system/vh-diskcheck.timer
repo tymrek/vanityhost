@@ -1,0 +1,10 @@
+[Unit]
+Description=vanityhost disk check, every @@{disk_interval}
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=@@{disk_interval}
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

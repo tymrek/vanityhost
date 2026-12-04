@@ -1,0 +1,11 @@
+# 13-disk: host and per-container disk alerting (docs/design/disk-alerting.md). Logs to
+# local6, tag vh-disk (forwarded to logmon; defcon disk-* rules); pushes disk.json to logmon.
+[Unit]
+Description=vanityhost disk check
+After=incus.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/vh-diskcheck
+Nice=10
+IOSchedulingClass=idle

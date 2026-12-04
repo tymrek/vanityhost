@@ -129,10 +129,35 @@ may be you; if not, fix the firewall (03) now.
 
 ## user-added
 
-**Fires:** `useradd`/`adduser` created an account on the host or in a container.
-**Do:** was it a phase (09 creates `viewer`, 11-backup `vhbackup`; package installs create system users)? The
-page names the host and the account. If not yours: who has root there? Treat as
-compromise of that host or container.
+**Fires:** `useradd`/`adduser` created an account on the host or in a container that isn't
+one vanityhost creates itself, or one of those with the wrong host, UID range, home or shell
+(defcon ≥ 0.5.0; the page names the mismatch, or "expected only on <host>"). The accounts
+the phases create (`viewer`, `vhbackup` on the host; `defcon`, `spool` in logmon; `znc`) are
+listed in defcon.toml's `[[expected_accounts]]`, rendered from the config, and log as
+[user-added-expected](#user-added-expected) instead.
+**Do:** a package install creates system users (`journalctl -t useradd` around an `apt`
+run)? Otherwise: who has root there? An expected name with a login shell, UID 0 or a home
+like `/root` is an attacker's disguise, not a phase. Treat as compromise of that host or
+container.
+
+## user-modified
+
+**Fires (DEFCON 2):** `usermod` changed an expected account's shell, home or UID to a value
+its `[[expected_accounts]]` entry doesn't have, renamed one, or added any account to a
+privileged group (`sudo`, `root`, `shadow`, `adm`, `incus`, `incus-admin`, …) other than the
+phases' own (`[[expected_groups]]`: the admin user in `sudo`, `defcon` in `adm`). A change to
+the expected value (08-defcon setting spool's home) is DEFCON 4.
+**Do:** `journalctl -t usermod` and `getent passwd <name>` / `id <name>` where it happened.
+Not your change: treat as compromise of that host or container.
+
+## user-deleted
+
+**Fires:** `userdel` removed an account. **DEFCON 2** for an expected account (vanityhost
+never deletes its own); **DEFCON 3** for any other (the red team's own test account, or an
+operator's cleanup).
+**Do:** `journalctl -t userdel` on that host: your cleanup, or someone covering tracks after
+an intrusion? An expected account gone also breaks its job (the viewers, the backup pull,
+the digest pull, ZNC): re-run its phase.
 
 ## backup-export-failed
 
@@ -158,6 +183,76 @@ then. The host can't see whether a pull *stored* anything; that's the puller's o
 vh-backup-<name>`. Off or rebooted without lingering: `loginctl enable-linger`. Can't
 reach the host: the WireGuard tunnel (`wg show`), then `rsync --list-only` with the pull
 key. Run it by hand: `vh-backup --config … run`.
+
+## disk-space
+
+**Fires:** the host's disk check (`vh-diskcheck`, 13-disk, every `[disk].interval`) found a
+filesystem (`/`, the Incus storage pool's, `[disk].extra_mounts`) at `[disk].warn_pct` used
+(DEFCON 3) or `crit_pct` (DEFCON 2). Key: the mountpoint. It **clears itself**: when the
+filesystem is `clear_hysteresis_pct` below `warn_pct` again, the host logs `CLEAR`, defcon
+closes the incident, posts "recovered" (no ping) and recomputes the level. A CLEAR is
+accepted only from the host (`host_name`) right after that run's measurement; anything else
+logs `ignored forged CLEAR` and changes nothing.
+**Do:** `phases/13-disk.sh -c CONFIG status` on the host (per filesystem, snapshots, the
+fill date); `du -xh --max-depth=2 <mount> | sort -h | tail` for what grew. Usual causes: a
+container's logs (`incus exec <ct> -- journalctl --disk-usage`), snapshots
+(`incus snapshot list <ct>`; dir storage copies whole containers), the backup outbox
+(`/var/backups/vanityhost`). Free space, then `phases/13-disk.sh -c CONFIG check`: the
+alert clears within one run. Growth you can't explain (a container writing gigabytes it
+never did): look at what it writes before deleting anything; data planted by an intruder is
+evidence.
+
+## disk-inodes
+
+**Fires:** as [disk-space](#disk-space), for inodes: `[disk].inode_warn_pct` (DEFCON 3),
+`inode_crit_pct` (DEFCON 2). Clears itself the same way.
+**Do:** many small files: `find <mount> -xdev -type f | cut -d/ -f2-5 | sort | uniq -c |
+sort -n | tail` (session files, mail queues, a runaway cache). Delete the cause, then
+`phases/13-disk.sh -c CONFIG check`.
+
+## disk-projected
+
+**Fires:** at the current growth of LIVE data (not snapshots), the filesystem fills in fewer
+than `[disk].projected_crit_days` days (DEFCON 2). Growth is the `trend_window_days` trend
+(at least 24 h of history), or a fast fill: more than `fast_fill_min_mb` in the last hour.
+On the storage pool a growing container counts `1 + K` times (each of its K snapshots copies
+it). The daily snapshot ramp of the first `snapshot_expiry` days never fires this. Clears
+itself when the projection is `projected_clear_days` or more (or growth stops).
+**Do:** `phases/13-disk.sh -c CONFIG status` (fill date, live MB/day), then find the writer as
+in [disk-space](#disk-space). A fast fill with nothing changed on your side (a log flood, a
+upload loop): stop the source first (`incus stop <ct>` if need be), then clean up.
+
+## disk-steady-state
+
+**Fires:** on the storage pool's filesystem, live use plus the steady-state snapshot reserve
+(K snapshots per container, K from `[incus].snapshot_expiry` / `snapshot_schedule`) would
+reach `[disk].warn_pct` while actual use is still below it (DEFCON 3): the disk is too
+small for the retention, and will hit [disk-space](#disk-space) once the snapshots are all
+there. The self-test (85-disk) and preflight report the same as a warning. Clears itself
+when the projection falls `clear_hysteresis_pct` below `warn_pct`.
+**Do:** lower `[incus].snapshot_expiry` (fewer snapshots), shrink the largest containers
+(`phases/13-disk.sh -c CONFIG status`: per-role sizes), or a larger disk. Then
+`phases/05-incus.sh -c CONFIG apply` (snapshot settings) and `phases/13-disk.sh -c CONFIG apply`.
+
+## disk-container
+
+**Fires:** a role's live rootfs passed its `[disk].container_warn_mb` cap (DEFCON 3), or the
+cap × `crit_pct` / `warn_pct` (DEFCON 2). Key: the role. Only roles with a cap; without
+caps the sizes are measured and reported (digest) only. Clears itself below the cap ×
+(`warn_pct` − `clear_hysteresis_pct`) / `warn_pct`.
+**Do:** `incus exec <ct> -- du -xh --max-depth=2 / | sort -h | tail`. Logs: the journald cap
+(`/etc/systemd/journald.conf.d/size.conf`). Legitimate growth: raise the cap and re-run
+`phases/13-disk.sh -c CONFIG apply`.
+
+## disk-check-overdue
+
+**Fires:** no `vh-disk` line from the host for `disk_overdue_minutes` (DEFCON 3), and three
+times that (DEFCON 2). Disk alerting is blind until it reports again; defcon resets when lines
+come back. Not configured (`disk_overdue_minutes = 0`) when 13-disk is off.
+**Do:** on the host: `systemctl status vh-diskcheck.timer vh-diskcheck.service`,
+`journalctl -u vh-diskcheck -n 30`. Failed: fix and `phases/13-disk.sh -c CONFIG check`.
+Running but nothing arrives: the host's log forwarding, as in [log-silence](#log-silence).
+A timer someone disabled, with nothing changed on your side: treat as tampering.
 
 ## host-silence
 
@@ -309,6 +404,14 @@ An ordinary successful request (DEFCON 5).
 
 ## backup-export-ok
 The nightly export finished (DEFCON 5): bytes, files, parts and the manifest's sha256.
+
+## user-added-expected
+
+DEFCON 4: a phase created one of vanityhost's own accounts with exactly the host, name, UID
+range, home and shell in `[[expected_accounts]]` (an install, a rebuild, 09/11 re-run).
+**DEFCON 3** (in the summary) when the same account is created again within
+`suppress_hours`: was it deleted in between ([user-deleted](#user-deleted))? If neither you
+nor a phase did that, treat it as [user-added](#user-added).
 
 ## backup-pull
 A pull by `[backup].pull_user` completed (DEFCON 5); it resets [backup-overdue](#backup-overdue).

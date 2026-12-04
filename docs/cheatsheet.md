@@ -58,6 +58,11 @@ only these, through vh-view).
 | `sudo phases/10-selftest.sh -c config.toml status` | the last self-test results (`/run/vanityhost-selftest.txt`) |
 | `sudo phases/10-selftest.sh -c config.toml redteam` | the red-team round: **raises real alerts**; refused unless defcon is in `--dry-run` or `VH_SELFTEST_PAGES_OK=1` |
 | `incus exec <logmon> -- runuser -u defcon -- /usr/local/bin/defcon --config /etc/defcon/defcon.toml --replay /dev/null` | verify `defcon.toml` loads (or `--replay LOGFILE` to score a log without sending alerts) |
+| `incus exec <logmon> -- cat /var/lib/defcon/offsets.json` | (defcon ≥ 0.5.0) where defcon is in every log; a restart resumes there. Deleting it: the next start skips to the end of every log |
+| `incus exec <logmon> -- grep -A6 expected_accounts /etc/defcon/defcon.toml` | (defcon ≥ 0.5.0) the accounts the phases create, which log as `user-added-expected` instead of paging |
+| `sudo phases/13-disk.sh -c config.toml status` | disk: per filesystem % used, inodes, fill date (live growth), active disk alerts |
+| `sudo phases/13-disk.sh -c config.toml check` | run the disk check now and print its MEAS/WARN/CRIT/CLEAR lines; a fixed disk alert clears on this run |
+| `journalctl -t vh-disk -n 20` | the disk check's syslog lines (what defcon reads) |
 | `cat /var/lib/vanityhost/state` | which phases have completed |
 
 ## The digest (workstation; [digest.md](digest.md))

@@ -1,0 +1,276 @@
+#!/usr/bin/python3 -I
+"""vh-diskcheck: host and per-container disk alerting (13-disk; docs/design/disk-alerting.md).
+
+Runs as root on the host from vh-diskcheck.timer. Settings: /etc/vanityhost/disk.json
+(rendered from the [disk] table). Every run:
+  * df (statvfs) of /, the filesystem of the Incus storage pool and [disk].extra_mounts,
+    deduplicated by filesystem: bytes and inodes;
+  * du of each container's live rootfs and its snapshots, at most every du_interval_minutes
+    (or when a snapshot count changes), under nice 19 / ionice idle, cached;
+  * on the pool's filesystem: live usage L = used - snapshots, the steady-state snapshot
+    reserve (K snapshots per container, K from snapshot_schedule/expiry), and days_to_full
+    from LIVE growth only (14-day trend and a 1-hour fast-fill window), so the snapshot ramp
+    of the first days never alarms;
+  * one syslog line per target (local6, tag vh-disk; forwarded to logmon, read by defcon):
+    MEAS first, then WARN/CRIT on a new or worse condition, then CLEAR once a condition is
+    gone (hysteresis; defcon accepts a CLEAR only from the host, with this run's MEAS);
+  * /var/lib/vanityhost/disk-history.jsonl, disk-state.json, disk-du-cache.json, and
+    disk.json pushed into logmon's defcon out_dir for vh-digest.
+usage: vh-diskcheck [--settings FILE] [--no-push] [--print]
+"""
+import json
+import os
+import subprocess
+import sys
+import time
+
+SETTINGS = "/etc/vanityhost/disk.json"
+STATE_DIR = "/var/lib/vanityhost"
+MB = 1 << 20
+
+
+def log(word, run, target, **kv):
+    msg = f"{word} run={run} target={target}" + "".join(f" {k}={v}" for k, v in kv.items())
+    if PRINT:
+        print(msg)
+    subprocess.run(["logger", "-p", "local6.info", "-t", "vh-disk", "--", msg], check=False)
+
+
+def load(path, default):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def save(path, obj):
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(obj, f, sort_keys=True)
+    os.chmod(tmp, 0o640)
+    os.replace(tmp, path)
+
+
+def mountpoint(path):
+    path = os.path.realpath(path)
+    while path != "/" and os.stat(path).st_dev == os.stat(os.path.dirname(path)).st_dev:
+        path = os.path.dirname(path)
+    return path
+
+
+def df(path):
+    v = os.statvfs(path)
+    total, avail = v.f_blocks * v.f_frsize, v.f_bavail * v.f_frsize
+    used = total - v.f_bfree * v.f_frsize
+    return {"total": total, "used": used, "avail": avail, "itotal": v.f_files, "iused": v.f_files - v.f_ffree}
+
+
+def du(path):
+    """(bytes, inodes) under path, on its filesystem; (0, 0) if absent."""
+    if not os.path.isdir(path):
+        return 0, 0
+    nice = ["nice", "-n", "19", "ionice", "-c", "3"]
+    b = subprocess.run(nice + ["du", "-sxB1", path], capture_output=True, text=True)
+    i = subprocess.run(nice + ["du", "-sx", "--inodes", path], capture_output=True, text=True)
+    try:
+        return int(b.stdout.split()[0]), int(i.stdout.split()[0])
+    except (IndexError, ValueError):
+        return 0, 0
+
+
+def snapcount(path):
+    try:
+        return len([e for e in os.listdir(path) if os.path.isdir(os.path.join(path, e))])
+    except OSError:
+        return 0
+
+
+def slope(points):
+    """bytes/day from a least-squares line through (ts, value); None below 2 points."""
+    if len(points) < 2:
+        return None
+    n = len(points)
+    mx = sum(t for t, _ in points) / n
+    my = sum(v for _, v in points) / n
+    den = sum((t - mx) ** 2 for t, _ in points)
+    if den == 0:
+        return None
+    return sum((t - mx) * (v - my) for t, v in points) / den * 86400
+
+
+def main():
+    global PRINT
+    args = sys.argv[1:]
+    PRINT = "--print" in args
+    settings = args[args.index("--settings") + 1] if "--settings" in args else SETTINGS
+    s = json.load(open(settings))
+    os.makedirs(STATE_DIR, exist_ok=True)
+    hist_f, state_f, cache_f = (os.path.join(STATE_DIR, n) for n in ("disk-history.jsonl", "disk-state.json", "disk-du-cache.json"))
+    now = int(time.time())
+    run = now
+    pool_dir = s["pool_dir"]
+    K = s["steady_snapshots"]
+
+    # ---- filesystems (df): /, the pool's, extra_mounts; one entry per filesystem
+    targets = {}
+    for p in ["/", pool_dir] + list(s["extra_mounts"]):
+        if not os.path.exists(p):
+            log("WARN", run, p, metric="missing", note="not-found")
+            continue
+        mp = mountpoint(p)
+        targets.setdefault(mp, df(mp))
+    pool_mp = mountpoint(pool_dir) if os.path.exists(pool_dir) else None
+
+    # ---- containers (du), cached
+    cache = load(cache_f, {})
+    counts = {r: snapcount(os.path.join(pool_dir, "containers-snapshots", ct)) for r, ct in s["containers"].items()}
+    stale = (now - cache.get("ts", 0) >= s["du_interval_minutes"] * 60 or cache.get("counts") != counts
+             or set(cache.get("roles", {})) != set(s["containers"]))
+    if stale:
+        roles = {}
+        for r, ct in s["containers"].items():
+            lb, li = du(os.path.join(pool_dir, "containers", ct))
+            sb, si = du(os.path.join(pool_dir, "containers-snapshots", ct))
+            roles[r] = {"live": lb, "live_inodes": li, "snap": sb, "snap_inodes": si, "snaps": counts[r]}
+        cache = {"ts": now, "counts": counts, "roles": roles}
+        save(cache_f, cache)
+    roles = cache.get("roles", {})
+
+    # ---- history
+    hist = []
+    try:
+        with open(hist_f) as f:
+            hist = [json.loads(line) for line in f if line.strip()]
+    except (OSError, ValueError):
+        hist = []
+    snap_b = sum(v["snap"] for v in roles.values())
+    rec = {"ts": now, "mounts": {m: {"used": d["used"], "total": d["total"], "iused": d["iused"], "itotal": d["itotal"]} for m, d in targets.items()},
+           "pool": pool_mp, "snap": snap_b, "roles": {r: v["live"] for r, v in roles.items()}}
+    hist.append(rec)
+    keep = max(30, 2 * s["trend_window_days"]) * 86400
+    hist = [h for h in hist if h["ts"] >= now - keep]
+    with open(hist_f + ".tmp", "w") as f:
+        f.writelines(json.dumps(h, sort_keys=True) + "\n" for h in hist)
+    os.chmod(hist_f + ".tmp", 0o640)
+    os.replace(hist_f + ".tmp", hist_f)
+
+    # ---- per filesystem: measurements, projection, conditions
+    state = load(state_f, {})
+    alerts, clears, summary = [], [], {}
+    hyst = s["clear_hysteresis_pct"]
+    window = max(s["trend_window_days"], 2 * s["snapshot_expiry_days"]) * 86400
+    for mp, d in targets.items():
+        pct = round(100 * d["used"] / d["total"]) if d["total"] else 0
+        ipct = round(100 * d["iused"] / d["itotal"]) if d["itotal"] else 0
+        S = snap_b if mp == pool_mp else 0
+        live = d["used"] - S
+        if mp == pool_mp:
+            steady = sum(((v["snap"] / v["snaps"]) if v["snaps"] else v["live"]) * K for v in roles.values())
+        else:
+            steady = 0
+        reserved = max(S, steady)
+        steady_pct = round(100 * (live + reserved) / d["total"]) if d["total"] else 0
+        free_eff = d["total"] - (live + reserved)
+        # live growth: sustained (trend window, >= 24 h of history) and fast (last hour)
+        def lv(h):
+            m = h["mounts"].get(mp)
+            if not m:
+                return None
+            return m["used"] - (h.get("snap", 0) if h.get("pool") == mp else 0)
+        pts = [(h["ts"], lv(h)) for h in hist if h["ts"] >= now - window and lv(h) is not None]
+        rate = 0.0
+        if pts and now - pts[0][0] >= 86400:
+            if mp == pool_mp:
+                # a growing container costs (1 + K) x its growth: each snapshot copies it
+                rest = [(h["ts"], lv(h) - sum(h.get("roles", {}).values())) for h in hist if h["ts"] >= now - window and lv(h) is not None]
+                r_rest = slope(rest) or 0.0
+                r_ct = 0.0
+                for r in roles:
+                    rp = [(h["ts"], h["roles"][r]) for h in hist if h["ts"] >= now - window and r in h.get("roles", {})]
+                    r_ct += max(slope(rp) or 0.0, 0.0)
+                rate = r_rest + r_ct * (1 + K)
+            else:
+                rate = slope(pts) or 0.0
+        fast = [(t, v) for t, v in pts if t >= now - 3600]
+        if len(fast) >= 2 and fast[-1][1] - fast[0][1] >= s["fast_fill_min_mb"] * MB:
+            rate = max(rate, (fast[-1][1] - fast[0][1]) / max(fast[-1][0] - fast[0][0], 60) * 86400)
+        days = int(free_eff / rate) if rate > 0 else None
+        if days is not None and days < 0:
+            days = 0
+        dtf = "inf" if days is None else str(days)
+        log("MEAS", run, mp, bytes_pct=pct, inodes_pct=ipct, free_mb=d["avail"] // MB, snap_mb=S // MB,
+            snap_steady_mb=int(steady) // MB, steady_pct=steady_pct, days_to_full=dtf)
+        summary[mp] = {"bytes_pct": pct, "inodes_pct": ipct, "free_mb": d["avail"] // MB, "total_mb": d["total"] // MB,
+                       "snap_mb": S // MB, "snap_steady_mb": int(steady) // MB, "steady_pct": steady_pct,
+                       "days_to_full": days, "live_rate_mb_day": round(rate / MB, 1)}
+
+        def cond(metric, level, extra, clear_ok):
+            key = f"{mp}|{metric}"
+            prev = state.get(key)
+            if level:
+                if prev != level:
+                    alerts.append((level, mp, metric, extra))
+                state[key] = level
+            elif prev and clear_ok:
+                clears.append((mp, metric, extra))
+                del state[key]
+        lvl = "CRIT" if pct >= s["crit_pct"] else "WARN" if pct >= s["warn_pct"] else None
+        cond("bytes", lvl, {"pct": pct, "threshold": s["crit_pct"] if lvl == "CRIT" else s["warn_pct"], "free_mb": d["avail"] // MB},
+             pct <= s["warn_pct"] - hyst)
+        lvl = "CRIT" if ipct >= s["inode_crit_pct"] else "WARN" if ipct >= s["inode_warn_pct"] else None
+        cond("inodes", lvl, {"pct": ipct, "threshold": s["inode_crit_pct"] if lvl == "CRIT" else s["inode_warn_pct"]},
+             ipct <= s["inode_warn_pct"] - hyst)
+        lvl = "CRIT" if days is not None and days < s["projected_crit_days"] else None
+        cond("projected", lvl, {"days_to_full": dtf, "threshold_days": s["projected_crit_days"],
+                                "rate_mb_day": round(rate / MB), "free_eff_mb": int(free_eff) // MB},
+             days is None or days >= s["projected_clear_days"])
+        if mp == pool_mp:
+            lvl = "WARN" if steady_pct >= s["warn_pct"] and pct < s["warn_pct"] else None
+            cond("steady_state", lvl, {"pct": steady_pct, "threshold": s["warn_pct"], "snap_steady_mb": int(steady) // MB},
+                 steady_pct <= s["warn_pct"] - hyst or pct >= s["warn_pct"])
+
+    # ---- per-role caps (optional)
+    for r, v in roles.items():
+        mb = v["live"] // MB
+        cap = s["container_warn_mb"].get(r)
+        log("MEAS", run, r, live_mb=mb, snap_mb=v["snap"] // MB, snaps=v["snaps"])
+        if not cap:
+            continue
+        key = f"{r}|container_bytes"
+        crit_mb = cap * s["crit_pct"] // s["warn_pct"]
+        lvl = "CRIT" if mb >= crit_mb else "WARN" if mb >= cap else None
+        prev = state.get(key)
+        if lvl:
+            if prev != lvl:
+                alerts.append((lvl, r, "container_bytes", {"mb": mb, "limit_mb": crit_mb if lvl == "CRIT" else cap}))
+            state[key] = lvl
+        elif prev and mb <= cap * (s["warn_pct"] - hyst) // s["warn_pct"]:
+            clears.append((r, "container_bytes", {"mb": mb}))
+            del state[key]
+
+    for lvl, t, metric, extra in alerts:
+        log(lvl, run, t, metric=metric, **extra)
+    for t, metric, extra in clears:   # after this run's MEAS lines (defcon's forgery guard)
+        log("CLEAR", run, t, metric=metric, **extra)
+    save(state_f, state)
+
+    # ---- disk.json for the digest, into logmon's out_dir
+    out = {"checked_at": now, "mounts": summary, "pool": pool_mp, "steady_snapshots": K,
+           "roles": {r: {"live_mb": v["live"] // MB, "snap_mb": v["snap"] // MB, "snaps": v["snaps"]} for r, v in roles.items()},
+           "active": sorted(state)}
+    save(os.path.join(STATE_DIR, "disk.json"), out)
+    if "--no-push" not in args and s.get("logmon"):
+        ct, dest = s["logmon"], s["out_dir"].rstrip("/") + "/disk.json"
+        ok = subprocess.run(["incus", "file", "push", "-q", "--mode", "0640", os.path.join(STATE_DIR, "disk.json"),
+                             f"{ct}{dest}.new"], capture_output=True).returncode == 0
+        ok = ok and subprocess.run(["incus", "exec", ct, "--", "sh", "-c", 'chown defcon:defcon "$1.new" && mv -f "$1.new" "$1"',
+                                    "sh", dest], capture_output=True).returncode == 0
+        if not ok:
+            log("WARN", run, "logmon", metric="push", note="disk.json-not-pushed")
+    return 0
+
+
+PRINT = False
+if __name__ == "__main__":
+    sys.exit(main())

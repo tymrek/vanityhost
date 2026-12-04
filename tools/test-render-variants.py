@@ -12,12 +12,17 @@ Variants:
                                                             render refuses
   no-logmon   roles.logmon.enabled = false               -> the same
 Every rendered variant: the canary's files, its srchost.json entry, its CANARY-OUT
-rules and its isolate rule are present (the canary can't be removed).
+rules and its isolate rule are present (the canary can't be removed); defcon.toml's
+[[expected_accounts]] (defcon >= 0.5.0) are exactly the accounts that variant's phases create.
+  accounts    full, plus [backup].enabled, a [defcon].pull_authorized_keys_file and
+              [viewers].user = "": vhbackup and spool listed (with 11-backup's and 08-defcon's
+              home and shell), viewer not
 
 Exit: 0 every variant behaved · 1 a variant didn't.
 """
 import os
 import re
+import tomllib
 import subprocess
 import sys
 import tempfile
@@ -29,7 +34,7 @@ OFF_ALL = ("www", "ns", "znc", "honey")
 FAILED = []
 
 
-N_CHECKS = [0]   # every check counts; the run must reach 25 exactly
+N_CHECKS = [0]   # every check counts; the run must reach 29 exactly
 
 
 def ok(msg):
@@ -100,6 +105,11 @@ def canary_present(name, out):
         (ok if good else bad)(f"{name}: {what}" + (f" (missing {missing})" if what == "canary files" and missing else ""))
 
 
+def accounts(out):
+    d = tomllib.load(open(os.path.join(out, "logmon/etc/defcon/defcon.toml"), "rb"))
+    return {(a["host"], a["name"]): (a["uid_min"], a["uid_max"], a["home"], a["shell"]) for a in d.get("expected_accounts", [])}
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         for name, off in (("full", ()), ("no-honey-znc", ("honey", "znc")), ("minimal", OFF_ALL)):
@@ -116,16 +126,40 @@ def main():
                 bad(f"{name}: files rendered for {', '.join(present)} although off")
             elif off:
                 ok(f"{name}: no files for {', '.join(off)}")
+            want = {("irc", "viewer"), ("logmon", "defcon")} | ({("znc", "znc")} if "znc" not in off else set())
+            got = set(accounts(out))
+            (ok if got == want else bad)(f"{name}: expected_accounts {sorted(got)}" + ("" if got == want else f", want {sorted(want)}"))
             if name == "minimal":
                 nft = open(os.path.join(out, "host/etc/nftables.conf")).read()
                 (ok if "ct status dnat" not in nft else bad)("minimal: no public forwards (no dnat accepts)")
+        # the toggles: backup on, the digest pull key set, no viewer user
+        text = open(EXAMPLE).read()
+        for a, b in (('[backup]\nenabled = false', '[backup]\nenabled = true'),
+                     ('pull_authorized_keys_file = ""', 'pull_authorized_keys_file = "/etc/vanityhost/pull_authorized_keys"'),
+                     ('user                 = "viewer"', 'user                 = ""')):
+            if text.count(a) != 1:
+                sys.exit(f"test-render-variants: {a!r} not found exactly once in config.example.toml")
+            text = text.replace(a, b)
+        cfg, out = os.path.join(tmp, "accounts.toml"), os.path.join(tmp, "accounts.out")
+        open(cfg, "w").write(text)
+        rc, o = run(["lib/render.py", cfg, out])
+        if rc != 0:
+            bad(f"accounts: render failed: {o.strip()[-200:]}")
+        else:
+            got = accounts(out)
+            want = {("irc", "vhbackup"): (100, 999, "/var/lib/vhbackup", "/bin/sh"),
+                    ("logmon", "defcon"): (100, 999, "/nonexistent", "/usr/sbin/nologin"),
+                    ("logmon", "spool"): (100, 999, "/var/spool/logmon/defcon", "/bin/sh"),
+                    ("znc", "znc"): (100, 999, "/var/lib/znc", "/usr/sbin/nologin")}
+            (ok if got == want else bad)(f"accounts: vhbackup and spool as 11-backup and 08-defcon create them, no viewer" +
+                                         ("" if got == want else f": got {got}"))
         for name, off, role in (("no-canary", ("canary",), "canary"), ("no-logmon", ("logmon",), "logmon")):
             cfg, out, rc_c, out_c, rc_r, out_r = render(name, off, tmp)
             msg = f"roles.{role} must be enabled"
             (ok if re.search(rf"FAIL\s+config\.roles\s+{re.escape(msg)}", out_c) else bad)(
                 f"{name}: config.py check FAILs ({msg})")
             (ok if rc_r != 0 and msg in out_r else bad)(f"{name}: render refuses ({msg})")
-    count_ok(25)
+    count_ok(29)
     if FAILED:
         print(f"FAILED: {len(FAILED)}")
         return 1

@@ -2,7 +2,7 @@
 //!
 //! DEFCON 5 normal · 4 hostile but routine · 3 notable (batched) · 2 serious (page) · 1 critical.
 
-use crate::config::{Config, NetList, Net};
+use crate::config::{Config, ExpectedAccount, NetList, Net};
 use crate::util::{first_ipv4, kv, sanitize};
 use regex::Regex;
 use serde_json::Value;
@@ -25,6 +25,12 @@ pub struct Line<'a> {
 }
 
 /// rsyslog "Line" template: `%timereported:::date-rfc3339% %HOSTNAME% %programname%: %msg%`
+/// "key=value" in a ", "-separated shadow log line: the value up to "," or whitespace.
+fn shadow_kv<'a>(msg: &'a str, key: &str) -> Option<&'a str> {
+    let pat = format!("{key}=");
+    msg.split([',', ' ']).map(str::trim).find_map(|f| f.strip_prefix(pat.as_str())).filter(|v| !v.is_empty())
+}
+
 pub fn split(line: &str) -> Option<Line<'_>> {
     let (ts, rest) = line.split_once(' ')?;
     let (host, rest) = rest.split_once(' ')?;
@@ -48,7 +54,18 @@ pub struct Rules {
     honey_seen: HashMap<String, u64>,
     probe_seen: HashMap<String, u64>,
     re_accept: Regex,
+    /// (host, name) -> last expected creation: a repeat within suppress_hours is DEFCON 3
+    acct_seen: HashMap<(String, String), u64>,
+    /// vh-disk MEAS lines from the host: (run, target) -> when seen; a CLEAR needs one
+    disk_meas: HashMap<(String, String), u64>,
+    /// verified disk CLEARs for the engine: (rule, key, text)
+    pub clears: Vec<(&'static str, String, String)>,
+    /// the last vh-disk line from the host (disk-check-overdue)
+    pub last_disk: Option<u64>,
 }
+
+/// The only rules a CLEAR may close: condition alerts, never a security rule.
+pub const DISK_RULES: [&str; 5] = ["disk-space", "disk-inodes", "disk-projected", "disk-steady-state", "disk-container"];
 
 impl Rules {
     pub fn new(cfg: &Config) -> Self {
@@ -62,6 +79,10 @@ impl Rules {
             honey_seen: HashMap::new(),
             probe_seen: HashMap::new(),
             re_accept: Regex::new(r"^Accepted (\S+) for (\S+) from (\S+) port").unwrap(),
+            acct_seen: HashMap::new(),
+            disk_meas: HashMap::new(),
+            clears: Vec::new(),
+            last_disk: None,
         }
     }
 
@@ -79,6 +100,174 @@ impl Rules {
         self.windows.retain(|_, q| q.back().is_some_and(|&t| t + 3600 > now));
         self.honey_seen.retain(|_, &mut t| t + 3600 > now);
         self.probe_seen.retain(|_, &mut t| t + 3600 > now);
+        let keep = self.cfg.suppress_hours * 3600;
+        self.acct_seen.retain(|_, &mut t| t + keep > now);
+        self.disk_meas.retain(|_, &mut t| t + 120 > now);
+    }
+
+    /// vh-disk (vh-diskcheck on the host, 0.5.0): "MEAS|OK|WARN|CRIT|CLEAR run=N target=T
+    /// metric=M ...". WARN/CRIT raise the disk rules from any source (a forged one is only a
+    /// false alarm); a CLEAR is accepted only from host_name, for a disk rule, with a MEAS of
+    /// the same run and target seen within 60 s; anything else is ignored and journaled.
+    fn vh_disk(&mut self, host: &str, msg: &str, now: u64, push: &mut impl FnMut(u8, &'static str, &str, String)) {
+        let from_host = !self.cfg.host_name.is_empty() && host == self.cfg.host_name;
+        if from_host {
+            self.last_disk = Some(now);
+        }
+        let word = msg.split_whitespace().next().unwrap_or("");
+        let f = |k: &str| msg.split_whitespace().find_map(|w| w.strip_prefix(&format!("{k}=") as &str)).filter(|v| !v.is_empty());
+        let (Some(run), Some(target)) = (f("run"), f("target")) else { return };
+        let metric = f("metric").unwrap_or("");
+        let rule = match metric {
+            "bytes" => "disk-space",
+            "inodes" => "disk-inodes",
+            "projected" => "disk-projected",
+            "steady_state" => "disk-steady-state",
+            "container_bytes" => "disk-container",
+            _ => "",
+        };
+        let text = sanitize(msg);
+        match word {
+            "MEAS" | "OK" => {
+                if from_host {
+                    self.disk_meas.insert((run.to_string(), target.to_string()), now);
+                }
+            }
+            "WARN" | "CRIT" if !rule.is_empty() => {
+                let level = if word == "CRIT" { 2 } else { 3 };
+                push(level, rule, target, format!("disk on {host}, {target}: {text}"));
+            }
+            "CLEAR" => {
+                let fresh = self.disk_meas.get(&(run.to_string(), target.to_string())).is_some_and(|&t| t + 60 >= now);
+                let why = if !from_host {
+                    Some(format!("not from the host ({})", if self.cfg.host_name.is_empty() { "host_name unset" } else { &self.cfg.host_name }))
+                } else if rule.is_empty() || !DISK_RULES.contains(&rule) {
+                    Some(format!("metric {metric:?} is no disk rule"))
+                } else if !fresh {
+                    Some(format!("no MEAS for run {run} target {target} in the last 60 s"))
+                } else {
+                    None
+                };
+                match why {
+                    Some(w) => eprintln!("defcon: ignored forged CLEAR from {}: {w}: {text}", sanitize(host)),
+                    None => self.clears.push((rule, target.to_string(), text)),
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn expected(&self, host: &str, name: &str) -> Option<&ExpectedAccount> {
+        self.cfg.expected_accounts.iter().find(|e| e.host == host && e.name == name)
+    }
+
+    /// useradd "new user: name=X, UID=N, GID=N, home=H, shell=S, from=F" (shadow 4.17).
+    /// Keyed per host and account: a second new account is its own incident, not folded into
+    /// (and hidden by) an earlier one that is still open.
+    fn useradd(&mut self, host: &str, msg: &str, now: u64, push: &mut impl FnMut(u8, &'static str, &str, String)) {
+        if !msg.contains("new user") {
+            return;
+        }
+        let name = shadow_kv(msg, "name").unwrap_or("?");
+        let key = format!("{host}:{name}");
+        let text = sanitize(msg);
+        let Some(e) = self.expected(host, name).cloned() else {
+            let elsewhere: Vec<&str> = self.cfg.expected_accounts.iter().filter(|e| e.name == name).map(|e| e.host.as_str()).collect();
+            let note = if elsewhere.is_empty() { String::new() } else { format!(" (expected only on {}, not {host})", elsewhere.join(", ")) };
+            push(2, "user-added", &key, format!("new account created on {host}{note}: {text}"));
+            return;
+        };
+        let (uid, home, shell) = (shadow_kv(msg, "UID").and_then(|u| u.parse::<u32>().ok()), shadow_kv(msg, "home"), shadow_kv(msg, "shell"));
+        let (Some(uid), Some(home), Some(shell)) = (uid, home, shell) else {
+            push(2, "user-added", &key, format!("new account created on {host} (UID, home or shell missing or unreadable: not checked against expected_accounts): {text}"));
+            return;
+        };
+        let mut bad = Vec::new();
+        if uid < e.uid_min || uid > e.uid_max {
+            bad.push(format!("UID={uid}, expected {}..{}", e.uid_min, e.uid_max));
+        }
+        if home != e.home {
+            bad.push(format!("home={home}, expected {}", e.home));
+        }
+        if shell != e.shell {
+            bad.push(format!("shell={shell}, expected {}", e.shell));
+        }
+        if !bad.is_empty() {
+            push(2, "user-added", &key, format!("new account created on {host} (attribute mismatch: {}): {text}", bad.join("; ")));
+            return;
+        }
+        let k = (host.to_string(), name.to_string());
+        let repeat = self.acct_seen.get(&k).is_some_and(|&t| t + self.cfg.suppress_hours * 3600 > now);
+        self.acct_seen.insert(k, now);
+        if repeat {
+            push(3, "user-added-expected", &key, format!("expected account {name} re-created on {host} within suppress_hours (UID={uid}, home={home}, shell={shell})"));
+        } else {
+            push(4, "user-added-expected", &key, format!("expected account created on {host}: {name} (UID={uid}, home={home}, shell={shell})"));
+        }
+    }
+
+    /// usermod (shadow 4.17): "change user 'X' shell|home|UID from 'A' to 'B'", "change user
+    /// name 'A' to 'B'", "add 'X' to [shadow ]group 'G'". An expected account changed to a
+    /// value its entry doesn't have, a rename of one, or any account added to a privileged
+    /// group not in expected_groups: DEFCON 2 user-modified. A change matching the entry
+    /// (08-defcon moving spool's home) or an expected membership: DEFCON 4.
+    fn usermod(&mut self, host: &str, msg: &str, push: &mut impl FnMut(u8, &'static str, &str, String)) {
+        let q: Vec<&str> = msg.split('\'').collect(); // text 'a' text 'b' ... -> odd indexes are the quoted values
+        let text = sanitize(msg);
+        if msg.starts_with("change user name ") {
+            if q.len() >= 4 {
+                let (old, new) = (q[1], q[3]);
+                if self.expected(host, old).is_some() || self.expected(host, new).is_some() {
+                    push(2, "user-modified", &format!("{host}:{old}"), format!("account renamed on {host} ({old} -> {new}, an expected account): {text}"));
+                }
+            }
+            return;
+        }
+        if msg.starts_with("change user ") && q.len() >= 6 {
+            let name = q[1];
+            let field = q[2].trim().trim_end_matches(" from").trim();
+            let new = q[5];
+            let Some(e) = self.expected(host, name).cloned() else { return };
+            let ok = match field {
+                "shell" => new == e.shell,
+                "home" => new == e.home,
+                "UID" => new.parse::<u32>().is_ok_and(|u| u >= e.uid_min && u <= e.uid_max),
+                _ => return,
+            };
+            let key = format!("{host}:{name}");
+            if ok {
+                push(4, "user-modified", &key, format!("expected account {name} on {host}: {field} set to {new}, as expected"));
+            } else {
+                push(2, "user-modified", &key, format!("expected account {name} on {host}: {field} changed to {new}, not its expected value: {text}"));
+            }
+            return;
+        }
+        // each membership is logged twice ("to group", then "to shadow group"): count the first
+        if msg.starts_with("add '") && q.len() >= 4 && msg.contains("' to group '") {
+            let (name, group) = (q[1], q[3]);
+            if !self.cfg.privileged_groups.iter().any(|g| g == group) {
+                return;
+            }
+            let key = format!("{host}:{name}");
+            if self.cfg.expected_groups.iter().any(|g| g.host == host && g.name == name && g.group == group) {
+                push(4, "user-modified", &key, format!("{name} added to {group} on {host}, as expected"));
+            } else {
+                push(2, "user-modified", &key, format!("{name} added to the privileged group {group} on {host}: {text}"));
+            }
+        }
+    }
+
+    /// userdel (shadow 4.17) "delete user 'X'": an expected account is DEFCON 2 (vanityhost
+    /// never deletes its own), any other DEFCON 3.
+    fn userdel(&mut self, host: &str, msg: &str, push: &mut impl FnMut(u8, &'static str, &str, String)) {
+        let Some(rest) = msg.strip_prefix("delete user '") else { return };
+        let name = rest.split('\'').next().unwrap_or("?");
+        let key = format!("{host}:{name}");
+        if self.expected(host, name).is_some() {
+            push(2, "user-deleted", &key, format!("expected account {name} deleted on {host}: vanityhost never deletes its own accounts: {}", sanitize(msg)));
+        } else {
+            push(3, "user-deleted", &key, format!("account {name} deleted on {host}: {}", sanitize(msg)));
+        }
     }
 
     pub fn process(&mut self, raw: &str, now: u64, out: &mut Vec<Ev>) {
@@ -103,15 +292,10 @@ impl Rules {
                         push(3, "sudo-fail", "", format!("sudo password failure on {}: {}", l.host, sanitize(l.msg)));
                     }
                 }
-                "useradd" | "adduser" => {
-                    if l.msg.contains("new user") {
-                        // keyed per host and account: a second new account is its own incident,
-                        // not folded into (and hidden by) an earlier one that is still open
-                        let name = l.msg.split("name=").nth(1).and_then(|r| r.split([',', ' ']).next()).unwrap_or("?");
-                        let key = format!("{}:{}", l.host, name);
-                        push(2, "user-added", &key, format!("new account created on {}: {}", l.host, sanitize(l.msg)));
-                    }
-                }
+                "useradd" | "adduser" => self.useradd(l.host, l.msg, now, &mut push),
+                "usermod" => self.usermod(l.host, l.msg, &mut push),
+                "vh-disk" => self.vh_disk(l.host, l.msg, now, &mut push),
+                "userdel" | "deluser" => self.userdel(l.host, l.msg, &mut push),
                 "named" => self.named(l.msg, now, &mut push),
                 "znc" => {
                     let m = l.msg.to_lowercase();
@@ -519,6 +703,133 @@ mod tests {
             ("ssh-login-untrusted", 1, "203.0.113.55"),
         ]);
     }
+    fn cfg_accounts() -> Config {
+        let a = |h: &str, n: &str, lo, hi, home: &str, sh: &str| ExpectedAccount {
+            host: h.into(), name: n.into(), uid_min: lo, uid_max: hi, home: home.into(), shell: sh.into(),
+        };
+        Config {
+            expected_accounts: vec![
+                a("irc", "viewer", 1000, 60000, "/home/viewer", "/bin/sh"),
+                a("irc", "vhbackup", 100, 999, "/var/lib/vhbackup", "/bin/sh"),
+                a("logmon", "spool", 100, 999, "/var/spool/logmon/defcon", "/bin/sh"),
+                a("znc", "znc", 100, 999, "/var/lib/znc", "/usr/sbin/nologin"),
+            ],
+            expected_groups: vec![crate::config::ExpectedGroup { host: "irc".into(), name: "admin".into(), group: "sudo".into() }],
+            ..cfg_lab()
+        }
+    }
+    fn evs(cfg: &Config, lines: &[(u64, &str)]) -> Vec<(&'static str, u8, String)> {
+        let mut r = Rules::new(cfg);
+        let mut out = Vec::new();
+        for (t, l) in lines {
+            r.process(l, *t, &mut out);
+        }
+        out.into_iter().map(|e| (e.rule, e.level, e.key)).collect()
+    }
+    // verbatim Debian 13 (shadow 4.17) lines, as logmon writes them
+    const ZNC_ADD: &str = "2026-12-01T22:03:26+00:00 znc useradd:  new user: name=znc, UID=989, GID=989, home=/var/lib/znc, shell=/usr/sbin/nologin, from=none";
+
+    #[test]
+    fn expected_accounts_useradd() {
+        let c = cfg_accounts();
+        let e = evs(&c, &[
+            (1000, ZNC_ADD),
+            (1000, "2026-12-01T22:03:26+00:00 znc useradd:  new group: name=znc, GID=989"),
+            (1000, "2026-12-03T03:16:40+00:00 irc useradd:  new user: name=viewer, UID=1001, GID=1001, home=/home/viewer, shell=/bin/sh, from=/dev/pts/0"),
+        ]);
+        assert_eq!(e, vec![("user-added-expected", 4, "znc:znc".into()), ("user-added-expected", 4, "irc:viewer".into())]);
+        // re-created within suppress_hours (6): DEFCON 3; after it: DEFCON 4 again
+        let e = evs(&c, &[(1000, ZNC_ADD), (1000 + 3600, ZNC_ADD), (1000 + 3600 + 7 * 3600, ZNC_ADD)]);
+        assert_eq!(e.iter().map(|x| x.1).collect::<Vec<_>>(), vec![4, 3, 4]);
+        let two = |l: &str| evs(&c, &[(1000, l)]);
+        // wrong host, wrong shell, UID, home; a truncated line; nothing configured
+        assert_eq!(two("2026-12-03T03:16:40+00:00 www useradd:  new user: name=viewer, UID=1001, GID=1001, home=/home/viewer, shell=/bin/sh, from=none"),
+                   vec![("user-added", 2, "www:viewer".into())]);
+        for l in [
+            "2026-12-01T22:03:26+00:00 znc useradd:  new user: name=znc, UID=989, GID=989, home=/var/lib/znc, shell=/bin/bash, from=none",
+            "2026-12-01T22:03:26+00:00 znc useradd:  new user: name=znc, UID=1000, GID=989, home=/var/lib/znc, shell=/usr/sbin/nologin, from=none",
+            "2026-12-01T22:03:26+00:00 znc useradd:  new user: name=znc, UID=989, GID=989, home=/root, shell=/usr/sbin/nologin, from=none",
+            "2026-12-03T03:16:40+00:00 irc useradd:  new user: name=viewer, UID=0, GID=0, home=/home/viewer, shell=/bin/sh, from=none",
+            "2026-12-03T03:16:40+00:00 irc useradd:  new user: name=viewer",
+            "2026-12-03T03:16:40+00:00 irc useradd:  new user: name=evil, UID=1002, GID=1002, home=/home/evil, shell=/bin/bash, from=none",
+        ] {
+            assert_eq!(two(l).iter().map(|x| (x.0, x.1)).collect::<Vec<_>>(), vec![("user-added", 2)], "{l}");
+        }
+        assert_eq!(evs(&cfg_lab(), &[(1000, ZNC_ADD)]), vec![("user-added", 2, "znc:znc".into())], "no built-in expected accounts");
+    }
+
+    #[test]
+    fn expected_accounts_usermod_userdel() {
+        let c = cfg_accounts();
+        let one = |l: &str| evs(&c, &[(1000, l)]);
+        // tampering with an expected account, a privileged group: DEFCON 2
+        for (l, key) in [
+            ("2026-12-04T01:50:00+00:00 znc usermod:  change user 'znc' shell from '/usr/sbin/nologin' to '/bin/bash'", "znc:znc"),
+            ("2026-12-04T01:50:00+00:00 znc usermod:  change user 'znc' home from '/var/lib/znc' to '/root'", "znc:znc"),
+            ("2026-12-04T01:50:00+00:00 znc usermod:  change user 'znc' UID from '989' to '0'", "znc:znc"),
+            ("2026-12-04T01:50:00+00:00 irc usermod:  change user name 'viewer' to 'vhy'", "irc:viewer"),
+            ("2026-12-04T01:50:00+00:00 irc usermod:  add 'viewer' to group 'sudo'", "irc:viewer"),
+            ("2026-12-04T01:50:00+00:00 www usermod:  add 'nobody' to group 'adm'", "www:nobody"),
+        ] {
+            assert_eq!(one(l), vec![("user-modified", 2, key.to_string())], "{l}");
+        }
+        // as expected: DEFCON 4; noise: nothing
+        assert_eq!(one("2026-12-04T01:50:00+00:00 logmon usermod:  change user 'spool' home from '/var/spool/logmon' to '/var/spool/logmon/defcon'"),
+                   vec![("user-modified", 4, "logmon:spool".into())]);
+        assert_eq!(one("2026-12-04T01:50:00+00:00 irc usermod:  add 'admin' to group 'sudo'"), vec![("user-modified", 4, "irc:admin".into())]);
+        for l in [
+            "2026-12-04T01:50:00+00:00 irc usermod:  add 'viewer' to shadow group 'sudo'",
+            "2026-12-03T03:16:40+00:00 irc usermod:  change user 'viewer' password",
+            "2026-12-04T01:50:00+00:00 www usermod:  add 'nobody' to group 'users'",
+            "2026-12-04T01:50:00+00:00 www usermod:  change user 'nobody' shell from '/usr/sbin/nologin' to '/bin/bash'",
+            "2026-12-04T01:50:00+00:00 www userdel:  delete 'vhy' from group 'adm'",
+        ] {
+            assert!(one(l).is_empty(), "{l}: {:?}", one(l));
+        }
+        assert_eq!(one("2026-12-04T01:50:00+00:00 irc userdel:  delete user 'viewer'"), vec![("user-deleted", 2, "irc:viewer".into())]);
+        assert_eq!(one("2026-12-04T01:50:00+00:00 www userdel:  delete user 'vh-rt-123'"), vec![("user-deleted", 3, "www:vh-rt-123".into())]);
+    }
+
+    #[test]
+    fn vh_disk_alerts_and_the_clear_guard() {
+        let cfg = Config { host_name: "irc".into(), ..cfg_lab() };
+        let mut r = Rules::new(&cfg);
+        let mut out = Vec::new();
+        let l = |s: &str| format!("2026-12-04T03:00:00+00:00 {s}");
+        for s in [
+            "irc vh-disk:  MEAS run=100 target=/ bytes_pct=82 inodes_pct=8 free_mb=6800",
+            "irc vh-disk:  WARN run=100 target=/ metric=bytes pct=82 threshold=80 free_mb=6800",
+            "irc vh-disk:  CRIT run=100 target=/ metric=inodes pct=92 threshold=90",
+            "irc vh-disk:  CRIT run=100 target=/ metric=projected days_to_full=4 threshold_days=7",
+            "irc vh-disk:  WARN run=100 target=/ metric=steady_state pct=84 threshold=80",
+            "irc vh-disk:  CRIT run=100 target=logmon metric=container_bytes mb=9000 limit_mb=8192",
+        ] {
+            r.process(&l(s), 1000, &mut out);
+        }
+        let got: Vec<(&str, u8, &str)> = out.iter().map(|e| (e.rule, e.level, e.key.as_str())).collect();
+        assert_eq!(got, vec![("disk-space", 3, "/"), ("disk-inodes", 2, "/"), ("disk-projected", 2, "/"),
+                             ("disk-steady-state", 3, "/"), ("disk-container", 2, "logmon")]);
+        assert_eq!(r.last_disk, Some(1000));
+        // forged from a container, with its own MEAS: ignored
+        r.process(&l("www vh-disk:  MEAS run=101 target=/ bytes_pct=10"), 1001, &mut out);
+        r.process(&l("www vh-disk:  CLEAR run=101 target=/ metric=bytes pct=10"), 1001, &mut out);
+        // from the host, no MEAS of that run; a MEAS too old; a non-disk metric
+        r.process(&l("irc vh-disk:  CLEAR run=999 target=/ metric=bytes pct=10"), 1002, &mut out);
+        r.process(&l("irc vh-disk:  CLEAR run=100 target=/ metric=bytes pct=10"), 1000 + 61, &mut out);
+        r.process(&l("irc vh-disk:  MEAS run=102 target=/ bytes_pct=10"), 1100, &mut out);
+        r.process(&l("irc vh-disk:  CLEAR run=102 target=/ metric=canary pct=10"), 1100, &mut out);
+        assert!(r.clears.is_empty(), "every forged or stray CLEAR ignored: {:?}", r.clears);
+        assert_eq!(r.last_disk, Some(1100), "a container's vh-disk lines don't count as the host reporting");
+        // the real thing: the host's MEAS then CLEAR of the same run
+        r.process(&l("irc vh-disk:  CLEAR run=102 target=/ metric=bytes pct=10"), 1110, &mut out);
+        assert_eq!(r.clears.iter().map(|c| (c.0, c.1.as_str())).collect::<Vec<_>>(), vec![("disk-space", "/")]);
+        // no host_name configured: nothing clears
+        let mut r = Rules::new(&cfg_lab());
+        r.process(&l("irc vh-disk:  MEAS run=1 target=/ bytes_pct=10"), 1, &mut out);
+        r.process(&l("irc vh-disk:  CLEAR run=1 target=/ metric=bytes pct=10"), 1, &mut out);
+        assert!(r.clears.is_empty());
+    }
+
     #[test]
     fn web_and_honey() {
         let e = run(&[

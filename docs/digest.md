@@ -9,6 +9,15 @@ WireGuard, and the host never sends anything out for it.
 Source: `components/digest/vh-digest` (one Python file, standard library only, Python ≥ 3.11).
 Its config: `components/digest/config.example.toml`.
 
+## The disk section
+
+From `disk.json`, which the host's disk check (13-disk) pushes into logmon's out_dir every
+run, so the pull brings it along. Per filesystem: % used, live growth in MB/day, inodes, on
+the storage pool the snapshots now and at steady state, and the fill date (`>1y` when far off
+or not growing); then the roles by live size, and any active disk alert in bold. No
+disk.json, or one older than 2 hours: `**disk: STALE …**`. The model sees only the numbers
+(highest % used and inodes, the nearest fill date, the alert count), no paths or names.
+
 ## Who writes the text: `[llm].provider`
 
 | provider | What happens | What leaves your workstation |

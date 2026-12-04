@@ -25,6 +25,11 @@ ack_poll_seconds    = @@{defcon_ack_poll_seconds}
 keep_days           = @@{defcon_keep_days}
 @@{defcon_backup}
 
+# defcon >= 0.5.0: the host's log-source name: the only source a disk CLEAR is accepted from
+host_name            = "@@{defcon_host_name}"
+# disk-check-overdue: no vh-disk line from the host this long -> DEFCON 3, 3x -> DEFCON 2 (0: 13-disk off)
+disk_overdue_minutes = @@{defcon_disk_overdue}
+
 honey_out_ignore_ports = @@{defcon_honey_out_ignore_ports}
 
 # Request URI substrings (lowercase) that mark a probe.
@@ -40,3 +45,9 @@ honey_out_ignore_ports = @@{defcon_honey_out_ignore_ports}
 # Listing this table replaces defcon's built-in list.
 [expect_hosts]
 @@{defcon_expect_hosts}
+
+# defcon >= 0.5.0: accounts vanityhost itself creates (derived from the host config, never
+# hand-kept). A matching useradd logs at DEFCON 4 (user-added-expected); anything else, or
+# a wrong host, UID range, home or shell, pages DEFCON 2 (user-added). expected_groups: the
+# privileged-group memberships the phases add (usermod -aG); any other is user-modified.
+@@{defcon_expected_accounts}

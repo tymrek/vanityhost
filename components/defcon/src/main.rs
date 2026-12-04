@@ -9,7 +9,27 @@ use config::{Config, Secrets};
 use rules::{Ev, Rules};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::BufRead;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+
+/// Set by SIGTERM/SIGINT (systemd's stop): the loop saves the tail positions and exits, so a
+/// line handled in the last second isn't scored again after the restart (0.5.0).
+static STOP: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn on_stop(_sig: i32) {
+    STOP.store(true, Ordering::SeqCst);
+}
+
+fn catch_stop_signals() {
+    extern "C" {
+        fn signal(sig: i32, handler: extern "C" fn(i32)) -> usize;
+    }
+    // SIGINT 2, SIGTERM 15 (Linux); the handler only sets an atomic flag
+    unsafe {
+        signal(2, on_stop);
+        signal(15, on_stop);
+    }
+}
 
 const USAGE: &str = "\
 defcon — log monitor with DEFCON-level alerting
@@ -53,7 +73,8 @@ fn main() {
     let secrets: Secrets = config::load(&cfg.secrets).unwrap_or_else(|e| die(&e));
     let n = notify::Notifier::new(secrets, dry);
     let mut rules = Rules::new(&cfg);
-    let mut tailer = tail::Tailer::new(&cfg.log_dir);
+    // positions persist in state_dir: a restart resumes where it stopped (0.5.0)
+    let mut tailer = tail::Tailer::new(&cfg.log_dir).with_offsets(&format!("{}/offsets.json", cfg.state_dir));
     let start = util::now();
     let mut engine = engine::Engine::new(&cfg, n, start);
     eprintln!("defcon: watching {}/*/*.log{}", cfg.log_dir, if dry { " (dry run)" } else { "" });
@@ -73,7 +94,15 @@ fn main() {
     let mut last_host_check = start;
     // backup-overdue: the last completed pull (a "backup-pull" event); defcon's start counts as one
     let (mut last_pull, mut pull_alerted) = (start, 0u8);
+    // disk-check-overdue: the last vh-disk line from the host; defcon's start counts as one
+    let mut disk_alerted = 0u8;
+    catch_stop_signals();
     loop {
+        if STOP.load(Ordering::SeqCst) {
+            tailer.save(true);
+            eprintln!("defcon: stopping: positions saved");
+            return;
+        }
         let now = util::now();
         lines.clear();
         tailer.poll(&mut lines);
@@ -109,6 +138,9 @@ fn main() {
             if let Some(ev) = backup_overdue(&cfg, now, last_pull, &mut pull_alerted) {
                 evs.push(ev);
             }
+            if let Some(ev) = disk_overdue(&cfg, now, rules.last_disk.unwrap_or(start).max(start), &mut disk_alerted) {
+                evs.push(ev);
+            }
             for (host, mins) in &cfg.expect_hosts {
                 let last = seen.get(host).copied().unwrap_or(start);
                 if now > last + mins * 60 {
@@ -139,9 +171,17 @@ fn main() {
                 text: format!("no log lines received for {} min — rsyslog, the network or an attacker has stopped logging", cfg.silence_minutes),
             });
         }
+        // a DEFCON 1-3 event or a clear: save at once (not after the 1 s throttle), so not even a
+        // crash repeats it; only DEFCON 4-5 lines of the last second may be counted twice
+        let notable = evs.iter().any(|e| e.level <= 3) || !rules.clears.is_empty();
         for ev in evs.drain(..) {
             engine.handle(ev, now);
         }
+        for (rule, key, text) in rules.clears.drain(..) {
+            engine.clear(rule, &key, &text, now);
+        }
+        // only after the lines read are handled: a restart re-reads, never skips
+        tailer.save(notable);
         if now != last_tick {
             engine.tick(now);
             last_tick = now;
@@ -183,6 +223,34 @@ fn backup_overdue(cfg: &Config, now: u64, last_pull: u64, alerted: &mut u8) -> O
     })
 }
 
+/// disk-check-overdue: DEFCON 3 once no vh-disk line came from the host for
+/// disk_overdue_minutes, DEFCON 2 at three times that; each once until lines come again.
+fn disk_overdue(cfg: &Config, now: u64, last: u64, alerted: &mut u8) -> Option<Ev> {
+    if cfg.disk_overdue_minutes == 0 {
+        return None;
+    }
+    let limit = cfg.disk_overdue_minutes * 60;
+    let age = now.saturating_sub(last);
+    let level = if age > 3 * limit { 2 } else if age > limit { 3 } else {
+        if *alerted != 0 {
+            eprintln!("defcon: disk checks reporting again");
+        }
+        *alerted = 0;
+        return None;
+    };
+    if *alerted != 0 && *alerted <= level {
+        return None;
+    }
+    *alerted = level;
+    Some(Ev {
+        level,
+        rule: "disk-check-overdue",
+        key: String::new(),
+        host: cfg.host_name.clone(),
+        text: format!("no vh-disk line from {} for {} min: vh-diskcheck.timer stopped, or the host's forwarding broke", cfg.host_name, age / 60),
+    })
+}
+
 fn run_replay(cfg: &Config, file: &str) {
     let f = std::fs::File::open(file).unwrap_or_else(|e| die(&format!("{file}: {e}")));
     let mut rules = Rules::new(cfg);
@@ -192,6 +260,9 @@ fn run_replay(cfg: &Config, file: &str) {
     for line in std::io::BufReader::new(f).lines().map_while(Result::ok) {
         let ts = rules::split(&line).and_then(|l| util::parse_rfc3339(l.ts)).unwrap_or(0);
         rules.process(&line, ts, &mut evs);
+        for (rule, key, _) in rules.clears.drain(..) {
+            println!("CLEAR    {rule:<20} {key}");
+        }
         for ev in evs.drain(..) {
             *counts.entry((ev.level, ev.rule)).or_default() += 1;
             if ev.level <= 3 && shown < 200 {
@@ -226,5 +297,17 @@ mod tests {
         assert!(backup_overdue(&cfg, 9000, 0, &mut a).is_none(), "DEFCON 2 once");
         let off = Config::default();
         assert!(backup_overdue(&off, 1_000_000, 0, &mut 0).is_none(), "no pull user: no rule");
+    }
+    #[test]
+    fn disk_overdue_levels() {
+        let cfg = Config { host_name: "irc".into(), disk_overdue_minutes: 60, ..Config::default() };
+        let mut a = 0u8;
+        assert!(disk_overdue(&cfg, 3600, 0, &mut a).is_none());
+        assert_eq!(disk_overdue(&cfg, 3601, 0, &mut a).unwrap().level, 3);
+        assert!(disk_overdue(&cfg, 5000, 0, &mut a).is_none(), "DEFCON 3 once");
+        assert_eq!(disk_overdue(&cfg, 3 * 3600 + 1, 0, &mut a).unwrap().level, 2);
+        assert!(disk_overdue(&cfg, 4 * 3600, 4 * 3600 - 10, &mut a).is_none(), "reporting again: reset");
+        assert_eq!(a, 0);
+        assert!(disk_overdue(&Config::default(), 1_000_000, 0, &mut 0).is_none(), "not installed: no rule");
     }
 }

@@ -42,6 +42,37 @@ pub struct Config {
     /// that DEFCON 2). "" = no backup, no rule.
     pub backup_pull_user: String,
     pub backup_overdue_hours: f64,
+    /// Accounts vanityhost itself creates (0.5.0; rendered from the host config, never
+    /// hand-kept). A useradd matching host, name, UID range, home and shell is DEFCON 4
+    /// user-added-expected; anything else stays DEFCON 2 user-added. Empty by default.
+    pub expected_accounts: Vec<ExpectedAccount>,
+    /// Privileged-group memberships the phases add (usermod -aG): not user-modified.
+    pub expected_groups: Vec<ExpectedGroup>,
+    /// Groups whose new members page DEFCON 2 user-modified (unless in expected_groups).
+    pub privileged_groups: Vec<String>,
+    /// The host's own log-source name (srchost.json, [host].hostname): the only source a disk
+    /// CLEAR is accepted from (0.5.0). "" = no CLEAR is ever accepted.
+    pub host_name: String,
+    /// disk-check-overdue: no vh-disk line from host_name for this long is DEFCON 3, three
+    /// times as long DEFCON 2. 0 = disk checks not installed, no rule.
+    pub disk_overdue_minutes: u64,
+}
+
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+pub struct ExpectedAccount {
+    pub host: String,
+    pub name: String,
+    pub uid_min: u32,
+    pub uid_max: u32,
+    pub home: String,
+    pub shell: String,
+}
+
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+pub struct ExpectedGroup {
+    pub host: String,
+    pub name: String,
+    pub group: String,
 }
 
 #[derive(Deserialize, Clone)]
@@ -96,6 +127,11 @@ impl Default for Config {
             keep_days: 30,
             backup_pull_user: String::new(),
             backup_overdue_hours: 36.0,
+            expected_accounts: Vec::new(),
+            expected_groups: Vec::new(),
+            host_name: String::new(),
+            disk_overdue_minutes: 0,
+            privileged_groups: s(&["sudo", "root", "shadow", "adm", "incus", "incus-admin", "lxd", "docker", "disk", "wheel"]),
             attack_paths: s(&[
                 "wp-login", "wp-admin", "xmlrpc.php", "/.env", "/.git", "phpmyadmin", "/cgi-bin",
                 "../", "%2e%2e", "/etc/passwd", "/vendor/phpunit", "/boaform", "/actuator",

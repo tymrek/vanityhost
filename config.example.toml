@@ -299,10 +299,10 @@ message  = "alive"
 [defcon]
 out_dir   = "/var/spool/logmon/defcon"   # hourly summaries; also holds the heartbeat file
 state_dir = "/var/lib/defcon"
-# The binary (08-defcon): built from defcon's source (0.4.5: the doctrine, runbook anchors, "counted" repeats, backup rules, Debian 13 sshd-session) and
+# The binary (08-defcon): built from defcon's source (0.5.0: the doctrine, runbook anchors, "counted" repeats, backup rules, Debian 13 sshd-session, persistent tail positions, expected accounts, disk alerting) and
 # placed on the host at binary_file; 08 refuses any other sha256. dry_run (the lab): alerts
 # go to defcon's journal, never to Discord/ntfy.
-binary_file   = "/usr/local/lib/vanityhost/defcon-0.4.5"
+binary_file   = "/usr/local/lib/vanityhost/defcon-0.5.0"
 binary_sha256 = ""
 dry_run       = false
 # Pull access for the operator's digest (08-defcon; components/digest): a user in logmon
@@ -536,6 +536,33 @@ overdue_hours = 36                  # defcon backup-overdue: DEFCON 3 after this
 # any other sha256 (install.md#backup lists the pinned ones).
 yubikey_plugin_file   = "/usr/local/lib/vanityhost/age-plugin-yubikey-0.5.1"
 yubikey_plugin_sha256 = ""
+
+# ---------------------------------------------------------------------------
+# Disk alerting (13-disk; docs/design/disk-alerting.md): vh-diskcheck on the host every
+# `interval` measures / and the filesystem of the Incus storage pool (df), each container's
+# live rootfs and snapshots (du, hourly, ionice idle), and projects the fill date from
+# non-snapshot growth (the daily snapshot ramp of the first `snapshot_expiry` days never
+# alarms). defcon: disk-space, disk-inodes, disk-projected, disk-steady-state,
+# disk-container, disk-check-overdue; a disk alert clears itself when the host reports
+# recovery (runbook.md#disk-space).
+# ---------------------------------------------------------------------------
+[disk]
+enabled = true
+interval = "15min"                  # vh-diskcheck.timer (df every run)
+du_interval_minutes = 60            # per-container du at most this often (cached in between)
+warn_pct = 80                       # bytes used %: DEFCON 3 (and the steady-state warning)
+crit_pct = 90                       # DEFCON 2
+inode_warn_pct = 80
+inode_crit_pct = 90
+clear_hysteresis_pct = 5            # an alert clears only this far below its warn threshold
+projected_crit_days = 7             # projected full in fewer days: DEFCON 2
+projected_clear_days = 14
+trend_window_days = 14              # sustained live-growth window (at least 2 x snapshot_expiry)
+fast_fill_min_mb = 256              # net live growth in 1 h before the fast-fill projection counts
+extra_mounts = []                   # more host mountpoints to check
+overdue_minutes = 60                # defcon disk-check-overdue: DEFCON 3 after, DEFCON 2 after 3x
+# per-role live size caps in MB (disk-container); empty = measure and report only
+container_warn_mb = {}
 
 # ---------------------------------------------------------------------------
 # preflight.sh thresholds (new: not from the snapshot). Omitted keys use these values.

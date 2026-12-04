@@ -339,6 +339,26 @@ def build(cfg, serial):
         remote_compress=["compress", "delaycompress"] if rr("compress") else [],
     )
 
+    # ---- 13-disk: vh-diskcheck's settings (docs/design/disk-alerting.md)
+    if g("disk.enabled", True):
+        dk = {k: g(f"disk.{k}", v) for k, v in C.DISK_DEFAULTS.items()}
+        unit = {"s": 1, "min": 60, "h": 3600, "d": 86400, "w": 604800, "M": 60, "H": 3600, "m": 2592000, "y": 31536000}
+        def secs(v, what):
+            m = re.fullmatch(r"([0-9]+)\s*([a-zA-Z]+)", str(v).strip())
+            if not m or m.group(2) not in unit:
+                raise RenderError(f"{what} {v!r}: can't read it as a duration")
+            return int(m.group(1)) * unit[m.group(2)]
+        sched = str(r("incus.snapshot_schedule")).strip()
+        period = {"@hourly": 3600, "@daily": 86400, "@midnight": 86400, "@weekly": 604800}.get(sched, 86400)
+        expiry = secs(r("incus.snapshot_expiry"), "incus.snapshot_expiry")
+        settings = {k: dk[k] for k in dk if k not in ("enabled", "interval", "overdue_minutes")}
+        settings.update(
+            pool_dir=f"/var/lib/incus/storage-pools/{pool}", steady_snapshots=max(1, expiry // period),
+            snapshot_expiry_days=max(1, expiry // 86400),
+            containers={x: C.ct_name(cfg, x) for x in roles},
+            logmon=C.ct_name(cfg, "logmon"), out_dir=r("defcon.out_dir").rstrip("/"))
+        ctx.update(disk_interval=dk["interval"], disk_settings_json=json.dumps(settings, sort_keys=True))
+
     # ---- defcon
     d = lambda k: r(f"defcon.{k}")          # noqa: E731
     state_dir = d("state_dir").rstrip("/")
@@ -355,6 +375,27 @@ def build(cfg, serial):
     th = d("thresholds")
     thw = max(len(k) for k in th)
     exp_hosts = [x for x in hb_hosts]  # host first, then roles in role order
+    # defcon >= 0.5.0: the accounts vanityhost itself creates, with the exact values the
+    # creating phase passes to useradd (docs/design/expected-accounts.md). Never hand-kept.
+    acc = []   # (host, name, uid_min, uid_max, home, shell, created by)
+    if g("viewers.install", True) and g("viewers.user"):
+        vu = g("viewers.user")
+        acc.append((hostname, vu, 1000, 60000, f"/home/{vu}", "/bin/sh", "09-viewers"))
+    if g("backup.enabled", False) and g("backup.pull_user", "vhbackup"):
+        pu = g("backup.pull_user", "vhbackup")
+        acc.append((hostname, pu, 100, 999, f"/var/lib/{pu}", "/bin/sh", "11-backup"))
+    acc.append(("logmon", "defcon", 100, 999, "/nonexistent", "/usr/sbin/nologin", "08-defcon"))
+    if g("defcon.pull_authorized_keys_file"):
+        acc.append(("logmon", g("defcon.pull_user", "spool"), 100, 999, d("out_dir").rstrip("/"), "/bin/sh", "08-defcon"))
+    if on("znc"):
+        acc.append(("znc", "znc", 100, 999, r("roles.znc.datadir").rstrip("/"), "/usr/sbin/nologin", "07-roles"))
+    acc_lines = []
+    for h, n, lo, hi, home, sh, by in acc:
+        acc_lines += ["", f"[[expected_accounts]]   # {by}", f'host    = "{h}"', f'name    = "{n}"',
+                      f"uid_min = {lo}", f"uid_max = {hi}", f'home    = "{home}"', f'shell   = "{sh}"']
+    grp = [(hostname, r("host.admin_user"), "sudo", "01-base"), ("logmon", "defcon", "adm", "08-defcon")]
+    for h, n, gr, by in grp:
+        acc_lines += ["", f"[[expected_groups]]   # {by}", f'host  = "{h}"', f'name  = "{n}"', f'group = "{gr}"']
     ctx.update(
         defcon_out_dir=d("out_dir").rstrip("/"), defcon_state_dir=state_dir,
         defcon_state_name=state_dir[len("/var/lib/"):],
@@ -378,6 +419,11 @@ def build(cfg, serial):
         defcon_crawlers="crawlers = " + toml_wrapped(d("crawlers")),
         defcon_thresholds=[f"{k:<{thw}} = {v}" for k, v in th.items()],
         defcon_expect_hosts=[f"{h:<5} = {expect[h]}" for h in exp_hosts],
+        defcon_expected_accounts=acc_lines,
+        # 0.5.0: the host's log-source name (the only source a disk CLEAR is accepted from)
+        # and disk-check-overdue (13-disk installed: [disk].enabled)
+        defcon_host_name=hostname,
+        defcon_disk_overdue=g("disk.overdue_minutes", 60) if g("disk.enabled", True) else 0,
         defcon_memory_max=r("defcon.service.memory_max"), defcon_cpu_quota=r("defcon.service.cpu_quota"),
         defcon_restart_sec=r("defcon.service.restart_sec"),
         dhb_interval=r("defcon.heartbeat.interval"), dhb_on_boot=r("defcon.heartbeat.on_boot"),
@@ -576,6 +622,12 @@ def manifest(cfg, ctx, roles):
             add(h, "/etc/sudoers.d/viewers", "host/etc/sudoers.d/viewers", "0440")
         ctx["ac_web"] = fill(tpl("_parts/attackcheck-web.sh"), ctx, "attackcheck-web").rstrip("\n") if on("www") else ""
         ctx["ac_honey"] = fill(tpl("_parts/attackcheck-honey.sh"), ctx, "attackcheck-honey").rstrip("\n") if on("honey") else ""
+    if g("disk.enabled", True):
+        # 13-disk: vh-diskcheck (docs/design/disk-alerting.md); its settings in disk.json (build())
+        add(h, "/usr/local/sbin/vh-diskcheck", "host/usr/local/sbin/vh-diskcheck", "0755")
+        add(h, "/etc/vanityhost/disk.json", "host/etc/vanityhost/disk.json")
+        add(h, "/etc/systemd/system/vh-diskcheck.service", "host/etc/systemd/system/vh-diskcheck.service")
+        add(h, "/etc/systemd/system/vh-diskcheck.timer", "host/etc/systemd/system/vh-diskcheck.timer")
     if g("backup.enabled", False):
         # 11-backup: the nightly export (docs/design/backup.md); its settings in backup.env
         ctx.update(backup_schedule=g("backup.schedule", "02:30"))

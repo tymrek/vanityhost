@@ -288,6 +288,29 @@ impl Engine {
         self.write_level(now);
     }
 
+    /// A verified disk CLEAR (rules.rs checked its source and its MEAS): close only this
+    /// (rule, key), wherever it is, then recompute the level from what is still open. Never
+    /// sets 5 by itself, never touches another rule: a disk clean-up can't lower a level a
+    /// security incident holds. Non-disk rules are refused here too.
+    pub fn clear(&mut self, rule: &'static str, key: &str, text: &str, now: u64) {
+        if !crate::rules::DISK_RULES.contains(&rule) {
+            eprintln!("defcon: refused to clear {rule}: only disk rules clear by themselves");
+            return;
+        }
+        let k: Key = (rule, key.to_string());
+        let had = self.incidents.remove(&k).is_some() | self.suppressed.remove(&k).is_some();
+        let before = self.batch.len();
+        self.batch.retain(|(e, _)| !(e.rule == rule && e.key == key));
+        let had = had | (self.batch.len() != before);
+        self.counted.remove(&k);
+        if !had {
+            return; // nothing open: a CLEAR after a restart, or a second one
+        }
+        eprintln!("defcon: cleared {rule} {key}: {}", sanitize(text));
+        self.n.discord(&format!("🟢 recovered: `{rule}` {}", sanitize(text)), Mention::None, false);
+        self.write_level(now);
+    }
+
     fn write_level(&mut self, now: u64) {
         let mut lvl = self.incidents.values().map(|i| i.level).min().unwrap_or(5);
         if lvl > 3 && (!self.batch.is_empty() || now < self.last_d3 + 3600) {
@@ -384,6 +407,37 @@ mod tests {
         e.tick(1_000_070);
         assert!(e.noted[1].contains("(x2, suppressed"), "{}", e.noted[1]);
         assert!(e.incidents.is_empty(), "a suppressed repeat opens no incident (suppression unchanged)");
+    }
+
+    #[test]
+    fn disk_clear_closes_only_its_incident_and_recomputes_the_level() {
+        let mut e = engine();
+        let t = 1_000_000;
+        e.handle(ev(2, "disk-space", "/mnt/x"), t);
+        e.handle(ev(2, "user-added", "www:evil"), t);
+        e.tick(t);
+        assert_eq!(e.level, 2);
+        e.clear("disk-space", "/mnt/x", "CLEAR run=1 target=/mnt/x metric=bytes pct=10", t + 1);
+        assert!(!e.incidents.contains_key(&("disk-space", "/mnt/x".to_string())));
+        assert!(e.incidents.contains_key(&("user-added", "www:evil".to_string())), "the security incident stays open");
+        assert_eq!(e.level, 2, "a disk clean-up never lowers a level a security incident holds");
+        // a non-disk rule is refused, even if asked
+        e.clear("user-added", "www:evil", "x", t + 2);
+        assert!(e.incidents.contains_key(&("user-added", "www:evil".to_string())));
+        // alone, after a DEFCON 3 phase: the level is recomputed (3 for the hour after a DEFCON 3)
+        let mut e = engine();
+        e.handle(ev(3, "disk-space", "/"), t);
+        e.handle(ev(2, "disk-space", "/"), t + 10);
+        e.tick(t + 10);
+        assert_eq!(e.level, 2);
+        e.clear("disk-space", "/", "CLEAR", t + 20);
+        assert_eq!(e.level, 3, "recomputed, not set to 5: the DEFCON 3 hour still holds");
+        assert!(e.batch.is_empty(), "its pending DEFCON 3 entry went with it");
+        e.tick(t + 20 + 3600);
+        assert_eq!(e.level, 5);
+        // the same alert right after a clear pages again (no suppression left)
+        e.handle(ev(2, "disk-space", "/"), t + 4000);
+        assert_eq!(e.incidents[&("disk-space", "/".to_string())].last_sent, t + 4000);
     }
 
     #[test]

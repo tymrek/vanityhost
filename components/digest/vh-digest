@@ -221,6 +221,50 @@ def backup_line(cfg, now=None):
             + (f"; ANOMALY: {st['last_anomaly']}" if st.get("last_anomaly") else ""))
 
 
+def read_disk(cfg):
+    """disk.json from logmon's out_dir (13-disk's vh-diskcheck pushes it every run), or None."""
+    try:
+        with open(os.path.join(cfg["local_dir"], "disk.json"), encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def disk_lines(disk, now=None):
+    """The disk section (docs/design/disk-alerting.md §5): per filesystem, then per role."""
+    now = now or time.time()
+    if not disk:
+        return ["**disk: STALE (no disk.json from logmon: is 13-disk installed, vh-diskcheck.timer running?)**"]
+    age = now - disk.get("checked_at", 0)
+    fmt = dt.datetime.fromtimestamp(disk.get("checked_at", 0), dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    if age > 2 * 3600:
+        return [f"**disk: STALE (last check {age / 3600:.1f} h ago, {fmt}: is vh-diskcheck.timer running?)** (docs/runbook.md#disk-check-overdue)"]
+    out = [f"disk ({fmt}):"]
+    for m, v in sorted(disk.get("mounts", {}).items()):
+        d = v.get("days_to_full")
+        fill = ">1y" if d is None or d > 365 else f"{d} d"
+        snaps = f" · snaps {v['snap_mb'] / 1024:.1f}/{v['snap_steady_mb'] / 1024:.1f} GB steady" if m == disk.get("pool") else ""
+        out.append(f"  {m:<7} {v['bytes_pct']}% used ({v['live_rate_mb_day']:+.0f} MB/d live · inodes {v['inodes_pct']}%{snaps} · fill: {fill})")
+    roles = sorted(disk.get("roles", {}).items(), key=lambda kv: -kv[1].get("live_mb", 0))
+    if roles:
+        out.append("  roles   " + " · ".join(f"{r} {v['live_mb'] / 1024:.1f} GB" if v["live_mb"] >= 1024 else f"{r} {v['live_mb']} MB" for r, v in roles))
+    if disk.get("active"):
+        out.append("  **active disk alerts: " + ", ".join(disk["active"]) + "** (docs/runbook.md#disk-space)")
+    return out
+
+
+def disk_numbers(disk):
+    """For the model: numbers only (no mount paths, file or container names)."""
+    if not disk:
+        return None
+    ms = list(disk.get("mounts", {}).values())
+    days = [m["days_to_full"] for m in ms if m.get("days_to_full") is not None]
+    return {"max_bytes_pct": max((m["bytes_pct"] for m in ms), default=0),
+            "max_inodes_pct": max((m["inodes_pct"] for m in ms), default=0),
+            "min_days_to_full": min(days) if days else None,
+            "alert_count": len(disk.get("active", []))}
+
+
 def numbers_block(cfg, day, s, prev, hb):
     def delta(lvl):
         if not prev:
@@ -235,6 +279,7 @@ def numbers_block(cfg, day, s, prev, hb):
     bl = backup_line(cfg)
     if bl:
         out.append(bl)
+    out += disk_lines(read_disk(cfg))
     if s["silent_hosts"]:
         out.append("silent hosts (host-silence): " + ", ".join(s["silent_hosts"]))
     if s["rules"]:
@@ -310,6 +355,7 @@ def llm_payload(s, prev):
             "top_hostile_ips": s["top_hostile_ips"],
             "defcon3_or_worse": [{**n, "key": n["key"] if is_ip(n["key"]) else "(not shown)"} for n in s["defcon3_or_worse"]],
             "silent_host_count": len(s["silent_hosts"]),
+            "disk": s.get("disk_numbers"),
         },
         "previous_day_events_by_level": (
             {f"{k} ({LEVEL_NAME.get(k, '?')})": v for k, v in prev["events_by_level"].items()} if prev else None),
@@ -446,6 +492,7 @@ def main():
             post_discord(cfg, "⚠️ " + msg)
         return 1
     s = summarize(rows)
+    s["disk_numbers"] = disk_numbers(read_disk(cfg))
     prev_rows = read_day(cfg, prev_day)
     prev = summarize(prev_rows) if prev_rows else None
     hb = read_heartbeat(cfg)

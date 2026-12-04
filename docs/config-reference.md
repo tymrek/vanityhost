@@ -127,13 +127,13 @@ Alerts name their runbook entry ([runbook.md](runbook.md); defcon ≥ 0.4.2). A 
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `binary_file` | path | `"/usr/local/lib/vanityhost/defcon-0.4.5"` | On the host: the defcon binary 08 installs into logmon. Build it with `tools/build-defcon.sh`. |
+| `binary_file` | path | `"/usr/local/lib/vanityhost/defcon-0.5.0"` | On the host: the defcon binary 08 installs into logmon. Build it with `tools/build-defcon.sh`. |
 | `binary_sha256` | string | `""` | The binary's sha256; 08 refuses any other (and an empty pin). `tools/build-defcon.sh` writes it into private.toml. |
 | `dry_run` | bool | `false` | `--dry-run`: alerts go to defcon's journal, never to Discord/ntfy (the lab sets it). |
 | `pull_user` | string | `"spool"` | In logmon: the user the operator's digest pulls `out_dir` as (group defcon; only `rrsync -ro out_dir`, by key, over WireGuard). [digest.md](digest.md). |
 | `pull_authorized_keys_file` | path | `""` | On the host: bare public keys (one per line) for `pull_user`; 08 adds `restrict,command="/usr/bin/rrsync -ro <out_dir>"` to each. `""` = no pull access (08 warns). |
 | `out_dir` | path | `"/var/spool/logmon/defcon"` | In logmon: hourly summaries and the heartbeat file the digest and the dead-man switch pull. |
-| `state_dir` | path | `"/var/lib/defcon"` | In logmon: the `level` file. Must be `/var/lib/<name>` (systemd StateDirectory). |
+| `state_dir` | path | `"/var/lib/defcon"` | In logmon: the `level` file and (defcon ≥ 0.5.0) `offsets.json`, the position in every log, so a restart resumes where it stopped (deleting it makes the next start skip to the end of every log). Must be `/var/lib/<name>` (systemd StateDirectory). |
 | `extra_trusted` | list | `[]` | Sources trusted in addition to the generated list (`[admin].home_ip`, the WireGuard network, the backnet, 127.0.0.0/8). `internal` (backnet, honeynet, WireGuard) and `containers` (backnet, honeynet) are generated. |
 | `silence_minutes` | int | `15` | No log line at all for this long → `log-silence` (DEFCON 2). |
 | `batch_minutes` | int | `15` | DEFCON 3 summary interval. |
@@ -158,6 +158,23 @@ defcon.toml also gets, from `[backup]` (defcon ≥ 0.4.4): `backup_pull_user` (t
 when `[backup].enabled`, else `""`: no pull rule) and `backup_overdue_hours`
 (`[backup].overdue_hours`): the rules `backup-export-failed`, `backup-overdue`,
 `backup-export-ok` and `backup-pull` ([runbook.md](runbook.md#backup-export-failed)).
+
+defcon.toml also gets (defcon ≥ 0.5.0) `host_name` (`[host].hostname`: the host's log-source
+name, the only source a disk `CLEAR` is accepted from) and `disk_overdue_minutes`
+(`[disk].overdue_minutes` when `[disk].enabled`, else `0`: no overdue rule).
+
+defcon.toml also gets (defcon ≥ 0.5.0) `[[expected_accounts]]` and `[[expected_groups]]`,
+derived from the config, never hand-kept (there is no setting for extra entries):
+`viewer` on the host (`[viewers].user`, when `[viewers].install`; UID 1000–60000,
+`/home/<user>`, `/bin/sh`), the pull user on the host (`[backup].pull_user`, when
+`[backup].enabled`; UID 100–999, `/var/lib/<pull_user>`, `/bin/sh`), `defcon` in logmon
+(`/nonexistent`, `/usr/sbin/nologin`), the digest pull user in logmon (`[defcon].pull_user`,
+when `[defcon].pull_authorized_keys_file` is set; home `[defcon].out_dir`, `/bin/sh`) and
+`znc` (`[roles.znc].datadir`, `/usr/sbin/nologin`); groups: `[host].admin_user` in `sudo` on
+the host, `defcon` in `adm` in logmon. A matching `useradd` is
+[user-added-expected](runbook.md#user-added-expected) (DEFCON 4); anything else stays
+[user-added](runbook.md#user-added); `usermod` and `userdel`:
+[user-modified](runbook.md#user-modified), [user-deleted](runbook.md#user-deleted).
 
 `[defcon.expect_hosts]`: `<host> = <minutes>` overrides the allowed silence per host
 (`host-silence`); the table is generated from the host and every enabled role except logmon
@@ -337,6 +354,32 @@ check` validates it when `enabled` (absolute paths, the pull user's name, HH:MM,
 | `overdue_hours` | number | `36` | No completed pull for this long: `backup-overdue` at DEFCON 3; twice this, DEFCON 2. |
 | `yubikey_plugin_file` | path | `"/usr/local/lib/vanityhost/age-plugin-yubikey-0.5.1"` | The pinned age-plugin-yubikey binary for the host's architecture, placed by you; needed only with a YubiKey recipient (to encrypt). |
 | `yubikey_plugin_sha256` | string | `""` | Its sha256; 11 refuses any other. |
+
+## Host config: `[disk]` (13-disk)
+
+Disk alerting ([design/disk-alerting.md](design/disk-alerting.md),
+[install.md#13-disk](install.md#13-disk)). Every key has a default: a config without `[disk]`
+gets alerting with these values. `config.py check` validates it when `enabled` (positive
+integers, warn < crit ≤ 100 for bytes and inodes, hysteresis below both warn thresholds,
+projected_crit_days < projected_clear_days, a systemd interval, absolute extra mounts, caps
+only for known roles).
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `enabled` | bool | `true` | vh-diskcheck and its timer on the host. `false`: 13 stops and disables the timer; defcon.toml gets `disk_overdue_minutes = 0`. |
+| `interval` | `"15min"` | `"15min"` | `OnUnitActiveSec` of `vh-diskcheck.timer` (`s`, `min`, `h`). df runs every time. |
+| `du_interval_minutes` | int | `60` | Per-container du at most this often (cached in between; a changed snapshot count forces it). |
+| `warn_pct` | int | `80` | Bytes used %: `disk-space` at DEFCON 3; also the steady-state threshold (`disk-steady-state`). |
+| `crit_pct` | int | `90` | Bytes used %: `disk-space` at DEFCON 2. |
+| `inode_warn_pct` · `inode_crit_pct` | int | `80` · `90` | `disk-inodes` at DEFCON 3 · 2. |
+| `clear_hysteresis_pct` | int | `5` | An alert clears only this far below its warn threshold (no flapping). |
+| `projected_crit_days` | int | `7` | Live growth fills the filesystem in fewer days: `disk-projected`, DEFCON 2. |
+| `projected_clear_days` | int | `14` | ... clears at this many days or more. |
+| `trend_window_days` | int | `14` | The live-growth trend window (at least 2 × `snapshot_expiry` is used). |
+| `fast_fill_min_mb` | int | `256` | Live growth in the last hour above this: its rate counts too (a log flood). |
+| `extra_mounts` | list of paths | `[]` | More host mountpoints to check (`/` and the pool's are always checked). |
+| `overdue_minutes` | int | `60` | defcon's `disk_overdue_minutes`: no `vh-disk` line for this long, `disk-check-overdue` DEFCON 3; 3×, DEFCON 2. |
+| `container_warn_mb` | table role = MB | `{}` | Per-role live-size caps: `disk-container` DEFCON 3 at the cap, DEFCON 2 at cap × crit_pct / warn_pct. Empty: measured and reported only. |
 
 ## vh-backup (the puller)
 

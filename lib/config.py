@@ -18,6 +18,11 @@ import sys
 import tomllib
 
 ROLES = ("www", "ns", "logmon", "canary", "znc", "honey")
+# [disk] (13-disk): the defaults when a key (or the whole table) is absent
+DISK_DEFAULTS = {"enabled": True, "interval": "15min", "du_interval_minutes": 60, "warn_pct": 80, "crit_pct": 90,
+                 "inode_warn_pct": 80, "inode_crit_pct": 90, "clear_hysteresis_pct": 5,
+                 "projected_crit_days": 7, "projected_clear_days": 14, "trend_window_days": 14,
+                 "fast_fill_min_mb": 256, "extra_mounts": [], "overdue_minutes": 60, "container_warn_mb": {}}
 REQUIRED_ROLES = ("logmon", "canary")   # can't be disabled: logging/alerting, the internal canary
 PUBLIC_ROLES = ("www", "ns", "honey")
 DOC_NETS = [ipaddress.ip_network(n) for n in
@@ -376,6 +381,43 @@ def check(cfg):
             row("WARN", "config.expect_hosts", "listed but not enabled (would page as silent): " + ", ".join(extra))
     except ValueError as e:
         row("FAIL", "config.heartbeat", f"bad duration {e}")
+
+    # ---- disk (13-disk)
+    if opt(cfg, "disk.enabled", True):
+        bad = []
+        dv = lambda k, d: opt(cfg, f"disk.{k}", d)  # noqa: E731
+        ints = {k: dv(k, d) for k, d in DISK_DEFAULTS.items() if isinstance(d, int) and not isinstance(d, bool)}
+        for k, v in ints.items():
+            if not isinstance(v, int) or isinstance(v, bool) or v <= 0:
+                bad.append(f"disk.{k} must be a positive integer (is {v!r})")
+        if not bad:
+            if not (ints["warn_pct"] < ints["crit_pct"] <= 100):
+                bad.append("disk: need warn_pct < crit_pct <= 100")
+            if not (ints["inode_warn_pct"] < ints["inode_crit_pct"] <= 100):
+                bad.append("disk: need inode_warn_pct < inode_crit_pct <= 100")
+            if not (ints["clear_hysteresis_pct"] < min(ints["warn_pct"], ints["inode_warn_pct"])):
+                bad.append("disk: need clear_hysteresis_pct below warn_pct and inode_warn_pct")
+            if not (ints["projected_crit_days"] < ints["projected_clear_days"]):
+                bad.append("disk: need projected_crit_days < projected_clear_days")
+        if not re.fullmatch(r"[1-9][0-9]*(s|min|h)", str(dv("interval", "15min"))):
+            bad.append(f"disk.interval {dv('interval', '15min')!r}: a systemd time like 15min")
+        mounts = dv("extra_mounts", [])
+        if not isinstance(mounts, list) or any(not str(m).startswith("/") for m in mounts):
+            bad.append("disk.extra_mounts: a list of absolute paths")
+        caps = dv("container_warn_mb", {})
+        if not isinstance(caps, dict):
+            bad.append("disk.container_warn_mb: a table role = MB")
+        else:
+            for r, mb in caps.items():
+                if r not in ROLES:
+                    bad.append(f"disk.container_warn_mb: {r!r} is not a role")
+                elif not isinstance(mb, int) or isinstance(mb, bool) or mb <= 0:
+                    bad.append(f"disk.container_warn_mb.{r} must be a positive integer (MB)")
+        if bad:
+            row("FAIL", "config.disk", "; ".join(bad))
+        else:
+            row("PASS", "config.disk", f"every {dv('interval', '15min')}: warn {ints['warn_pct']}%, crit {ints['crit_pct']}%, "
+                f"projected < {ints['projected_crit_days']} d")
 
     # ---- backup (11-backup)
     if opt(cfg, "backup.enabled", False):

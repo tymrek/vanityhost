@@ -412,6 +412,41 @@ elif [[ $free_gb -lt $VH_PREFLIGHT_WARN_DISK_FREE_GB ]]; then
 else
   row PASS disk "${free_gb} GiB free on $fs"
 fi
+# 13-disk's day-1 steady-state warning (docs/design/disk-alerting.md, decision 2): live use
+# plus K snapshots of every container (K = snapshot_expiry in days, daily snapshots) at or
+# over [disk].warn_pct: the disk is too small for the retention. From the last disk check if
+# there is one, else estimated from the pool's containers; nothing to project before 05/07.
+if [[ ${VH_DISK_ENABLED:-1} == 1 ]]; then
+  sp=$(python3 -I - "/var/lib/incus/storage-pools/${VH_INCUS_STORAGE_POOL:-default}" "${VH_INCUS_SNAPSHOT_EXPIRY:-7d}" <<'PY' 2>/dev/null || true
+import json, os, re, subprocess, sys
+pool, exp = sys.argv[1], sys.argv[2]
+try:
+    d = json.load(open("/var/lib/vanityhost/disk.json"))
+    print(d["mounts"][d["pool"]]["steady_pct"], "last-check")
+    sys.exit(0)
+except (OSError, ValueError, KeyError, TypeError):
+    pass
+cts = os.path.join(pool, "containers")
+if not os.path.isdir(cts) or not os.listdir(cts):
+    sys.exit(0)
+m = re.fullmatch(r"(\d+)d", exp.strip())
+k = int(m.group(1)) if m else 7
+du = lambda p: int(subprocess.run(["du", "-sxB1", p], capture_output=True, text=True).stdout.split()[0] or 0) if os.path.isdir(p) else 0
+live, snaps = du(cts), du(os.path.join(pool, "containers-snapshots"))
+v = os.statvfs(pool)
+total, used = v.f_blocks * v.f_frsize, (v.f_blocks - v.f_bfree) * v.f_frsize
+print(round(100 * (used - snaps + max(snaps, k * live)) / total), "estimate")
+PY
+)
+  if [[ -n $sp ]]; then
+    read -r spct how <<<"$sp"
+    if [[ $spct -ge ${VH_DISK_WARN_PCT:-80} ]]; then
+      row WARN disk-steady "projected steady state ${spct}% (${how}) >= ${VH_DISK_WARN_PCT:-80}%: too small for the snapshot retention (docs/runbook.md#disk-steady-state)"
+    else
+      row PASS disk-steady "projected steady state ${spct}% (${how})"
+    fi
+  fi
+fi
 ram_mb=$(awk '/^MemTotal:/{print int($2/1024)}' /proc/meminfo)
 if [[ $ram_mb -lt $VH_PREFLIGHT_MIN_RAM_MB ]]; then
   row FAIL ram "${ram_mb} MiB (minimum $VH_PREFLIGHT_MIN_RAM_MB)"
