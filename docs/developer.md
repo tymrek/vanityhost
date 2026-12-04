@@ -38,6 +38,11 @@ the host: files, packages, units, nftables, WireGuard, Incus containers
   masked in its output (`tools/test-golden-diff-mask.py`).
 - **Render tests** (`tools/test-render-variants.py`): role-off variants render; the
   required roles (logmon, canary) can't be removed.
+- **Security gate** (`tools/security-gate.sh [--pip-audit-in-lab]`): cargo audit (defcon,
+  clusterwatch), gitleaks over the whole history (`.gitleaksignore` for reviewed false
+  positives), pip-audit of the OpenCanary freeze (new advisories beyond the filed ones FAIL),
+  check-private on every commit, golden-diff masking. Part of the pre-go-live gate
+  (docs/security-review.md §5); run it before a release and after a dependency change.
 - **Privacy** (`tools/check-private.py`, run by the git hooks in `.githooks/`): refuses
   real addresses and names from `private.toml` in staged files, commit messages and pushed
   commits.
