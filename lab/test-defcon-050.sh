@@ -73,18 +73,23 @@ setup() {
   "${LAB[@]}" restore 10-selftest 2>&1 | grep -v '%' | tail -n 1 | indent
   "${LAB[@]}" push >/dev/null
   "$HERE/lab-secrets.sh" >/dev/null
-  # 08 with the pinned binary the snapshot has (it renders the new defcon.toml); the binary
-  # under test replaces it below (lab-defcon.sh would put it at the pinned path: 08 refuses)
-  local out
+  local out want have pin
+  want=$(sha256sum "$BIN" | cut -d' ' -f1)
+  pin=$(python3 -I -c 'import tomllib; print(tomllib.load(open("lab/lab.toml","rb"))["defcon"]["binary_sha256"])')
+  # pinned (after tools/build-defcon.sh): lab-defcon.sh puts it at the pinned path and 08
+  # installs it as production would. Not pinned yet: 08 with the binary the snapshot has
+  # (it renders the new defcon.toml), then the binary under test replaces it in logmon.
+  [[ $want == "$pin" ]] && "$HERE/lab-defcon.sh" >/dev/null
   if ! out=$(run phases/08-defcon.sh -c "$CFG" apply 2>&1); then
     bad "08-defcon failed: $(grep FAIL <<<"$out" | head -n 2)"; return 1
   fi
   tail -n 1 <<<"$out" | indent
-  "$HERE/lab-put.sh" "$BIN" /root/defcon-under-test 0755 >/dev/null
-  run sh -c 'incus file push -q --mode 0755 /root/defcon-under-test logmon/usr/local/bin/defcon.new &&
-    incus exec logmon -- mv -f /usr/local/bin/defcon.new /usr/local/bin/defcon && incus exec logmon -- systemctl restart defcon'
-  local want have
-  want=$(sha256sum "$BIN" | cut -d' ' -f1)
+  if [[ $want == "$pin" ]]; then echo "    the binary under test is the pinned one (installed by 08)"
+  else
+    "$HERE/lab-put.sh" "$BIN" /root/defcon-under-test 0755 >/dev/null
+    run sh -c 'incus file push -q --mode 0755 /root/defcon-under-test logmon/usr/local/bin/defcon.new &&
+      incus exec logmon -- mv -f /usr/local/bin/defcon.new /usr/local/bin/defcon && incus exec logmon -- systemctl restart defcon'
+  fi
   have=$(lm sh -c 'sha256sum < /usr/local/bin/defcon' | cut -d' ' -f1)
   echo "    binary under test: sha256 $want"
   [[ $have == "$want" ]] && ok "logmon runs the binary under test" || bad "logmon's defcon is $have, not the binary under test"
