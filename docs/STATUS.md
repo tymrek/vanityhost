@@ -1,6 +1,6 @@
 # vanityhost — status
 
-Last updated: 2026-12-03. Plan and rules: `CLAUDE.md`. Reference system: `~/cluster_docs/`
+Last updated: 2026-12-04. Plan and rules: `CLAUDE.md`. Reference system: `~/cluster_docs/`
 (snapshot `configs/2026-11-29`, STATE.txt taken 2026-11-30T03:33Z).
 
 ## Done
@@ -792,7 +792,8 @@ VM on crash, which stays on 23.10 for now.
       the same: measure before 13-disk goes on irc (below).
     - **Production fix-set plan, extended (not a fix set yet; nothing touches irc):**
       1. The canary-defcon set as written (defcon 0.4.5), applied by the operator first.
-      2. Then defcon 0.5.0 on irc: the binary (pinned sha above) and defcon.toml with
+      2. Then defcon 0.5.1 on irc (0.5.0 plus the container-update rules, which stay silent
+         until step 5: `updates_overdue_hours = 0`): the binary (pinned sha below) and defcon.toml with
          `[[expected_accounts]]`/`[[expected_groups]]` rendered from private.toml (the
          production viewer, digest pull user, defcon, znc; the backup pull user only once
          `[backup]` is enabled there), `host_name` = irc's log-source name and
@@ -808,9 +809,35 @@ VM on crash, which stays on 23.10 for now.
       4. 13-disk on irc (vh-diskcheck, its units, disk.json in logmon), then
          `disk_overdue_minutes = 60` in defcon.toml. Undo: disable the timer, remove the
          files, `disk_overdue_minutes = 0`.
-20. Next: container updates (`docs/design/container-updates.md`, `phases/12-updates.sh`), then
-    P1 (the pilot customer) per docs/ROADMAP.md; the production fix sets are waiting to be applied.
-21. After P1: **P2, customer console** (added to `docs/ROADMAP.md` 2026-11-30). A restricted
+      5. 12-updates on irc, with approval: production's containers have NAT egress
+         (`config.py check private.toml`: config.updates PASS), so no proxy. First a read-only
+         look (`apt list --upgradable` in each container, `/run/reboot-required` on irc), since
+         the first timer run at 03:30 applies every pending security update at once; then
+         12-updates apply (its own first run only scans), `updates_overdue_hours = 36`.
+         Undo: disable vh-ct-update.timer, unmask the containers' apt timers, remove the
+         drop-ins, `updates_overdue_hours = 0`.
+20. **Done (2026-12-04): container updates (item 3 of the 2026-12-03 night prompt).**
+    `phases/12-updates.sh` and the host's `vh-ct-update` per docs/design/container-updates.md:
+    security-only unattended-upgrades in www/ns/znc/logmon (logmon last), every container's
+    apt timers masked, canary/honey counted from the host (never updated in place),
+    `refresh-canary` rescans, never a reboot. defcon **0.5.1** (efcf418, sha256
+    5f4f64d701b0a5abc5f70612ba1489ee84302d3b4f1b9c163002e07b9e755ea1, pinned):
+    container-updates-behind, container-update-failed (verify: DEFCON 2), host-reboot-pending,
+    updates-check-overdue, accepted from host_name only. Digest updates section, passive
+    82-updates, render variants 31, runbook/config reference/cheat sheet/install/digest/sysop.
+    Lab: `lab/test-container-updates.sh` 51 checks green (local Debian-Security/Debian repos,
+    timer-driven run, needrestart restart, the non-security package left alone, 8/15-day and
+    decoy 36/61-day thresholds, reboot-pending, a forged line ignored, znc verify failure with
+    the others still updated, decoys unmoved with no egress, digest). It found a real bug:
+    held packages (dpkg `hi`) were not counted as pending; fixed. Regressions with 0.5.1:
+    test-defcon-050 81 green; from snapshot `10-selftest` with 08 and 12 applied: 10-selftest
+    100 passed, 0 failed (skips: dry-run, hand-written config, no 11-backup, no 13-disk), red
+    team 16 passed (S2 skipped: no backup). golden-diff: the 12-updates and 13-disk files are
+    now RENDER_ONLY (the 13-disk ones were missed in 0.5.0); the 3 remaining DIFFs
+    (defcon.toml, nftables.conf, honey's opencanary.conf) were already there at 30b378c and
+    are the pending production fix sets.
+21. Next: P1 (the pilot customer) per docs/ROADMAP.md; the production fix sets are waiting to be applied.
+22. After P1: **P2, customer console** (added to `docs/ROADMAP.md` 2026-11-30). A restricted
    viewer user (`restrict,command="vh-view"`; the dispatcher allows only
    `weblog -w -n N`, `attackcheck N`, `dnscheck`, `status`, with validated arguments;
    sudoers limited to those scripts), WireGuard viewer peers firewalled to host SSH only,
