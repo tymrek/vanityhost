@@ -360,3 +360,8 @@ restore will run, on arm64 too (as built: §11.3).
 7. **Lab case 8** (the DEFCON 1 rebuild with a new WireGuard key) needs crash's `wg-lab`
    re-keyed with sudo during the run; it is a manual procedure for now
    ([sysop.md#restore](../sysop.md#restore), "After DEFCON 1").
+8. **age is Debian's package** (`age` 1.2.1, apt-verified) on the host and in the lab
+   tools: `lab/lab-age.sh` fetches the .deb with the lab VM's `apt-get download`, checks
+   its sha256 against apt's Packages entry and unpacks `age` and `age-keygen` into
+   `lab/vbox/build/tools/age-deb/` for `lab-secrets.sh`, `test-backup.sh` and
+   `test_backup.py` (decided 2026-12-03; the unpinned upstream binary is gone).

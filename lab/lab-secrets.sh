@@ -39,8 +39,8 @@ read -r BRCP BKEYS BPLUG < <(python3 -I -c '
 import tomllib; c = tomllib.load(open("lab/lab.toml", "rb")); b = c.get("backup", {})
 print(b.get("recipients_file", "-") if b.get("enabled") else "-", b.get("pull_authorized_keys_file", "-"), b.get("yubikey_plugin_file", "-"))')
 if [[ $BRCP != - ]]; then
-  AGEKEYGEN=$HERE/vbox/build/tools/age/age-keygen
-  [[ -x $AGEKEYGEN ]] || { echo "lab-secrets: $AGEKEYGEN missing (lab/vbox/build/tools: age 1.2.1)" >&2; exit 1; }
+  AGEKEYGEN=$HERE/vbox/build/tools/age-deb/usr/bin/age-keygen
+  [[ -x $AGEKEYGEN ]] || { echo "lab-secrets: $AGEKEYGEN missing (run lab/lab-age.sh: Debian's age from the VM's apt)" >&2; exit 1; }
   for n in yubikey paper; do
     f=$HERE/vbox/build/backup-$n.agekey
     [[ -f $f ]] || (umask 077; "$AGEKEYGEN" -o "$f" 2>/dev/null)

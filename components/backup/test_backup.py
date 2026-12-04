@@ -5,7 +5,7 @@ and a local webhook stub. No network, no host.
 
 usage: python3 -I components/backup/test_backup.py [RESTIC] [AGE_DIR]
   RESTIC   default lab/vbox/build/tools/restic-0.19.1 (its sha256 is the pin it checks)
-  AGE_DIR  holding age and age-keygen; default lab/vbox/build/tools/age
+  AGE_DIR  holding age and age-keygen; default lab/vbox/build/tools/age-deb/usr/bin (Debian's age: lab/lab-age.sh)
 Exit: 0 every check passed · 1 a check failed (or fewer ran than expected).
 """
 import hashlib
@@ -89,7 +89,7 @@ def make_export(outbox, site, exported, age, recipient, plaintext_secret=False, 
 
 def main():
     restic = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "lab/vbox/build/tools/restic-0.19.1")
-    agedir = sys.argv[2] if len(sys.argv) > 2 else os.path.join(ROOT, "lab/vbox/build/tools/age")
+    agedir = sys.argv[2] if len(sys.argv) > 2 else os.path.join(ROOT, "lab/vbox/build/tools/age-deb/usr/bin")
     age, keygen = os.path.join(agedir, "age"), os.path.join(agedir, "age-keygen")
     for p in (restic, age, keygen):
         if not os.access(p, os.X_OK):
