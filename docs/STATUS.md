@@ -758,6 +758,11 @@ VM on crash, which stays on 23.10 for now.
       reference checked against the tree; check-private clean): cheatsheet fixes and
       `docs/design/container-updates.md`, approved with its §11 decisions. Not implemented
       (waits for the go-ahead; it needs defcon tail persistence first, design §3).
+    - **irc checked read-only by the operator (2026-12-03):** logmon holds irc's
+      `sshd-session.log` (1556 `Accepted` lines in the current file): production's defcon 0.4.0
+      is blind to them, as found. Every login in all rotated files came from crash's tunnel
+      address with one key, and once from the phone's: nothing slipped through. The operator
+      applies the canary-defcon fix set (defcon 0.4.5) in a later session.
 20. Next: P1 (the pilot customer) per docs/ROADMAP.md; the production fix sets are waiting to be applied.
 21. After P1: **P2, customer console** (added to `docs/ROADMAP.md` 2026-11-30). A restricted
    viewer user (`restrict,command="vh-view"`; the dispatcher allows only
