@@ -233,8 +233,10 @@ check passes; results in `/run/vanityhost-selftest.txt`).
   11-backup has run, the export (timer, fresh, matching its manifest, secrets only as
   ciphertext, the pull user's forced command).
 - `redteam` — the active red-team round (`tests/active`): honeypot egress, a new account, a
-  forged log line from the honeypot, lateral movement www → znc, a canary hit, a stale DNS
-  secondary. **These raise real alerts** (the canary hit is DEFCON 1): the phase refuses
+  forged log line from the honeypot, lateral movement www → znc, a canary hit, a **real SSH
+  login from an untrusted address** (the host's public address, as the viewer user with a
+  throwaway key forced to `/bin/true`, removed again: `ssh-login-untrusted`, DEFCON 1), a
+  **real backup pull** (with `[backup].enabled`: `backup-pull`), a stale DNS secondary. **These raise real alerts** (the canary hit is DEFCON 1): the phase refuses
   unless defcon runs with `--dry-run` (`[defcon].dry_run`, the lab) or you set
   `VH_SELFTEST_PAGES_OK=1` — then expect the pages and acknowledge them. A case whose rule and
   key already have an open incident is folded into it (no new page until the repeat).

@@ -299,10 +299,10 @@ message  = "alive"
 [defcon]
 out_dir   = "/var/spool/logmon/defcon"   # hourly summaries; also holds the heartbeat file
 state_dir = "/var/lib/defcon"
-# The binary (08-defcon): built from defcon's source (0.4.4: the doctrine, runbook anchors, "counted" repeats, backup rules) and
+# The binary (08-defcon): built from defcon's source (0.4.5: the doctrine, runbook anchors, "counted" repeats, backup rules, Debian 13 sshd-session) and
 # placed on the host at binary_file; 08 refuses any other sha256. dry_run (the lab): alerts
 # go to defcon's journal, never to Discord/ntfy.
-binary_file   = "/usr/local/lib/vanityhost/defcon-0.4.4"
+binary_file   = "/usr/local/lib/vanityhost/defcon-0.4.5"
 binary_sha256 = ""
 dry_run       = false
 # Pull access for the operator's digest (08-defcon; components/digest): a user in logmon

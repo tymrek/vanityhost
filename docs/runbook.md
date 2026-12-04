@@ -61,7 +61,10 @@ WireGuard and the break-glass home address, so either the firewall was bypassed 
 trusted path was used from an address defcon doesn't know.
 **Check first:** is it you from a new address (a changed home IP, a new WireGuard peer
 outside the configured network)? `journalctl -u ssh -g Accepted` on the host shows the
-login, user and key fingerprint. If it is unmistakably you: fix `trusted`
+login, user and key fingerprint (on Debian 13 the lines come from `sshd-session`; defcon ≥
+0.4.5 reads them, older ones missed every real login). The red-team round (10-selftest
+`redteam`) raises this rule on purpose: a login as the viewer user from the host's own public
+address. If it is unmistakably you: fix `trusted`
 (`[defcon].extra_trusted` / `[admin].home_ip`), re-run 08, ✅. **Otherwise:** DEFCON 1
 procedure above.
 

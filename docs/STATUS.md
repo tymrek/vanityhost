@@ -712,6 +712,23 @@ VM on crash, which stays on 23.10 for now.
       3. 6d failed at "export + pull with 10 site pages" and the run stopped (case 9 didn't
          run): not yet investigated.
       Then case 7, push, the 07 re-run and new 10-selftest snapshot, neon's branch.
+    - **defcon 0.4.5 (2026-12-03, evening; priority):** OpenSSH 10 on Debian 13 logs
+      logins and auth failures as `sshd-session` (`sshd-auth` installed, silent in the lab);
+      every defcon before 0.4.5 matched `sshd` only: **real SSH logins raised nothing**,
+      `ssh-login-untrusted` (DEFCON 1) included, on irc too (confirmed by the operator:
+      logmon files irc's logins under `sshd-session.log`). Fixed for all sshd rules; `not
+      allowed because not listed in AllowUsers` now counts as an auth failure (it matched
+      nothing); a test with verbatim OpenSSH 10.0p1 lines; a journal line per backup pull.
+      Audit of every program-keyed rule against what logmon receives on Debian 13: only sshd
+      was renamed. Red team: **S1, a real login** as the viewer user from the host's public
+      address (throwaway key forced to `/bin/true`, the key file restored byte for byte) ->
+      ssh-login-untrusted DEFCON 1; **S2, a real pull** by vhbackup -> backup-pull. Lab: 18/18
+      (twice). A first round across midnight UTC failed C1 and D1: logrotate moved the files
+      under the checks; C1 now polls ≤ 20 s, D1 replays the line it found. Production fix set
+      `2026-12-01-canary-defcon`: part 5 now installs 0.4.5 (`05-defcon-045-on-irc.sh`,
+      `--dry-run`; refuses unless the new binary and config score a real Debian 13
+      untrusted login as DEFCON 1); dry-run in the lab passed; 0.4.4 scores the same line as
+      nothing (the control). irc untouched.
 20. Next: P1 (the pilot customer) per docs/ROADMAP.md; the production fix sets are waiting to be applied.
 21. After P1: **P2, customer console** (added to `docs/ROADMAP.md` 2026-11-30). A restricted
    viewer user (`restrict,command="vh-view"`; the dispatcher allows only

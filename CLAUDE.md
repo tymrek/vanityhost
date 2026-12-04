@@ -17,10 +17,10 @@ Real names, addresses and paths for the production cluster: git-ignored `private
     isolation), deadman, host-silence (heartbeats), log-management (caps, DNS flood),
     viewers, clusterwatch.
   - `CHEATSHEET.md` and the reference PDF (file name in `docs/private/`) — operations reference incl. gotchas.
-- Components already written (Rust): defcon 0.4.4 (`components/defcon` in this repo since
+- Components already written (Rust): defcon 0.4.5 (`components/defcon` in this repo since
   2026-12-03; 0.4 added the dnscheck
   rules, 0.4.1 the DEFCON doctrine and no built-in trusted list, 0.4.2 runbook anchors in
-  every alert, 0.4.3 rate-limited `counted` lines for repeats that page nobody, 0.4.4 the backup rules; production still runs 0.4.0 until the canary-defcon fix set is applied),
+  every alert, 0.4.3 rate-limited `counted` lines for repeats that page nobody, 0.4.4 the backup rules, 0.4.5 Debian 13's `sshd-session` (before it, real logins on Debian 13 raised nothing); production still runs 0.4.0 until the canary-defcon fix set (now installing 0.4.5) is applied),
   clusterwatch 0.1.9
   (`components/clusterwatch` in this repo: six tabs incl. DNS, line/text selection to
   CLIPBOARD and X PRIMARY, no-wrap wide lines, red tabs cleared once viewed, URLs
@@ -93,6 +93,10 @@ config.example.toml  preflight.sh  phases/  templates/  components/  tests/  doc
 ## Gotchas learned the hard way
 
 - zsh on the operator's machines: quote remote globs; long sequences go in bash scripts.
+- Debian 13's OpenSSH 10 logs logins and auth failures as `sshd-session` (and `sshd-auth`), only
+  the listener as `sshd`. defcon < 0.4.5 matched `sshd` only and was blind to real logins; the
+  red team didn't notice because it forged `logger -t sshd` lines. Test detections with real
+  events (a real login, a real pull), and parse with verbatim lines from the target distro.
 - `eval "$(ssh-agent -s)"` starts a second, empty agent; programs started from that shell
   lose the operator's keys. Use `ssh-add` with the existing agent.
 - named.conf changes need `rndc reconfig`; a restart before that serves the old config

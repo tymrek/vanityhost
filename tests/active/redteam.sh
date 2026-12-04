@@ -107,9 +107,59 @@ else skip "F2: needs www and znc"; fi
 c=$(senders | grep -vx canary | head -n 1)
 body="username=$TAG&password=x"
 ct "$c" timeout 6 bash -c "exec 3<>/dev/tcp/$VH_ROLES_CANARY_BACKNET_IP/$VH_CANARY_SERVICES_HTTP_PORT; printf 'POST /index.html HTTP/1.0\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: ${#body}\r\n\r\n$body' >&3; head -c 20 <&3" >/dev/null 2>&1 || true
-sleep 3
-ct logmon grep -q "$TAG" "$R/canary/opencanary.log" 2>/dev/null && ok "C1: the canary hit from $c reached logmon" || bad "C1: canary hit not logged"
+# up to 20 s (a log rotation at the hour can hold the write back a few seconds); the current
+# file or the one rotated just now
+hit=0
+for _ in $(seq 10); do
+  ct logmon sh -c "cat $R/canary/opencanary.log $R/canary/opencanary.log.1 2>/dev/null | grep -q '$TAG'" && { hit=1; break; }
+  sleep 2
+done
+[[ $hit -eq 1 ]] && ok "C1: the canary hit from $c reached logmon" || bad "C1: canary hit not logged within 20 s"
 alert canary-hit 1
+
+# S1, S2: REAL SSH sessions, no forged lines (OpenSSH 10 on Debian 13 logs them as
+# sshd-session: defcon < 0.4.5 missed every one). A throwaway key is added to a forced-command
+# user for the case only; the key file is put back byte for byte afterwards, even on failure.
+SSHTMP=$(mktemp -d)
+SAVED=()
+restore_keys() { local f; for f in "${SAVED[@]}"; do cp -p "$SSHTMP/saved.${f//\//_}" "$f"; done; SAVED=(); }
+trap 'rc=$?; restore_keys; rm -rf "$SSHTMP"; (exit $rc); _lib_exit' EXIT
+add_temp_key() { # FILE OPTIONS: the throwaway key, with OPTIONS, appended to FILE
+  cp -p "$1" "$SSHTMP/saved.${1//\//_}" && SAVED+=("$1")
+  printf '%s %s selftest\n' "$2" "$(cut -d' ' -f1,2 "$SSHTMP/k.pub")" >> "$1"
+}
+ssh-keygen -q -t ed25519 -N '' -f "$SSHTMP/k" -C selftest
+SSHO=(-i "$SSHTMP/k" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10)
+VAK=$(getent passwd "${VH_VIEWERS_USER:-viewer}" | cut -d: -f6)/.ssh/authorized_keys
+
+# S1: a real login from an address defcon doesn't trust: the host's own public address
+# (loopback path), as the viewer user with a throwaway key forced to /bin/true
+if [[ -n ${VH_VIEWERS_USER:-} && -f $VAK ]]; then
+  add_temp_key "$VAK" 'restrict,command="/bin/true"'
+  ssh "${SSHO[@]}" -b "$VH_UPLINK_HOST_IP" "$VH_VIEWERS_USER@$VH_UPLINK_HOST_IP" true >/dev/null 2>&1 &&
+    ok "S1: a real SSH login as $VH_VIEWERS_USER from $VH_UPLINK_HOST_IP (untrusted)" || bad "S1: the login failed: nothing to detect"
+  restore_keys
+  alert ssh-login-untrusted 1
+else skip "S1: no viewer user with an authorized_keys file"; fi
+
+# S2: a real backup pull by the pull user (rrsync -ro, as its own keys are forced)
+BAK=/var/lib/${VH_BACKUP_PULL_USER:-vhbackup}/.ssh/authorized_keys
+if [[ ${VH_BACKUP_ENABLED:-0} == 1 && -f $BAK ]]; then
+  add_temp_key "$BAK" "restrict,command=\"/usr/bin/rrsync -ro ${VH_BACKUP_OUTBOX_DIR:-/var/backups/vanityhost}\""
+  wgip=${VH_WIREGUARD_ADDRESS%/*}
+  rsync -e "ssh ${SSHO[*]}" --list-only "${VH_BACKUP_PULL_USER:-vhbackup}@$wgip:./" >/dev/null 2>&1 &&
+    ok "S2: a real pull by ${VH_BACKUP_PULL_USER:-vhbackup} (rrsync --list-only)" || bad "S2: the pull failed: nothing to detect"
+  restore_keys
+  if [[ $DRY -eq 1 ]]; then
+    got=""
+    for _ in $(seq 30); do
+      got=$(ct logmon sh -c "journalctl -u defcon --since @$T0 -o cat --no-pager | grep -m1 'defcon: backup pull seen'" 2>/dev/null) || true
+      [[ -n $got ]] && break
+      sleep 2
+    done
+    [[ -n $got ]] && ok "S2: defcon saw the pull (backup-pull): ${got#defcon: }" || bad "S2: defcon didn't see the pull within 60 s"
+  else skip "S2: defcon not in dry-run: check its journal for 'backup pull seen'"; fi
+else skip "S2: the backup is off (or 11-backup hasn't run)"; fi
 
 # D1: dnscheck reports a stale secondary. DEFCON 3 goes into the 15-minute summary, not a
 # page, so: the line must reach logmon, and defcon --replay of that exact line must give
@@ -124,7 +174,8 @@ if on ns; then
   done
   [[ -n $got ]] && ok "D1: the dnscheck line reached logmon" || bad "D1: the dnscheck line didn't reach logmon"
   if [[ -n $got ]]; then
-    ct logmon sh -c "grep -h '$TAG.invalid' $R/$VH_HOST_HOSTNAME/dnscheck.log | tail -n 1 > /tmp/selftest-d1.log
+    # the line found above, not the file again (logrotate may have moved it since)
+    printf '%s\n' "$got" | ct logmon sh -c "cat > /tmp/selftest-d1.log
       runuser -u defcon -- /usr/local/bin/defcon --config /etc/defcon/defcon.toml --replay /tmp/selftest-d1.log; rm -f /tmp/selftest-d1.log" |
       grep -q '^DEFCON 3 dns-secondary-stale' && ok "D1: defcon reads it as dns-secondary-stale (DEFCON 3, in the next summary)" ||
       bad "D1: defcon doesn't read it as dns-secondary-stale"

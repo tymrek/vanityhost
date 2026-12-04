@@ -139,7 +139,7 @@ SETUP=0
 setup() {
   [[ $SETUP -eq 0 ]] || return 0
   SETUP=1
-  hr "setup: snapshot 10-selftest, defcon (0.4.4), 11-backup"
+  hr "setup: snapshot 10-selftest, defcon (pinned), 11-backup"
   "${LAB[@]}" restore 10-selftest 2>&1 | grep -v '%' | tail -n 1 | indent
   "${LAB[@]}" push >/dev/null
   "$HERE/lab-secrets.sh" | tail -n 1 | indent
