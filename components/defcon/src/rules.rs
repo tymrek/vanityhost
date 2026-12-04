@@ -95,7 +95,9 @@ impl Rules {
             let mut push = |level, rule, key: &str, text| evs.push((level, rule, key.to_string(), text));
             match l.prog {
                 "kernel" => self.kernel(l.msg, now, &mut push),
-                "sshd" => self.sshd(l.msg, &mut push),
+                // OpenSSH 10 (Debian 13) logs sessions and authentication as sshd-session (and
+                // sshd-auth), only the listener as sshd: every name is the same sshd here
+                "sshd" | "sshd-session" | "sshd-auth" => self.sshd(l.msg, &mut push),
                 "sudo" => {
                     if l.msg.contains("incorrect password attempt") {
                         push(3, "sudo-fail", "", format!("sudo password failure on {}: {}", l.host, sanitize(l.msg)));
@@ -201,7 +203,8 @@ impl Rules {
         let failed = msg.starts_with("Invalid user")
             || msg.starts_with("Failed ")
             || msg.contains("authenticating user")
-            || msg.contains("maximum authentication attempts");
+            || msg.contains("maximum authentication attempts")
+            || msg.contains("not allowed because");   // "User root from … not allowed because not listed in AllowUsers"
         if failed {
             let ip = first_ipv4(msg).unwrap_or("").to_string();
             if self.trusted.contains(&ip) {
@@ -486,6 +489,35 @@ mod tests {
             r.process(l, 1000, &mut e);
         }
         assert_eq!((e[0].level, e[1].level, e[2].level), (5, 1, 2));
+    }
+    #[test]
+    fn debian13_sshd_session() {
+        // verbatim OpenSSH 10.0p1 (Debian 13) lines as logmon writes them (program sshd-session,
+        // two spaces after the colon), addresses replaced: 10.20.0.x trusted, 203.0.113.x not
+        let cfg = Config { backup_pull_user: "vhbackup".into(), ..cfg_lab() };
+        let lines = [
+            "2026-12-03T23:56:40+00:00 irc sshd-session:  Accepted publickey for admin from 10.20.0.2 port 55970 ssh2: ED25519 SHA256:REDACTED",
+            "2026-12-03T23:56:41+00:00 irc sshd-session:  Accepted publickey for admin from 203.0.113.50 port 55971 ssh2: ED25519 SHA256:REDACTED",
+            "2026-12-03T23:56:37+00:00 irc sshd-session:  Invalid user nosuchuser from 203.0.113.51 port 43370",
+            "2026-12-03T23:56:37+00:00 irc sshd-session:  User root from 203.0.113.52 not allowed because not listed in AllowUsers",
+            "2026-12-03T23:56:51+00:00 irc sshd-session:  Connection closed by authenticating user vhbackup 203.0.113.53 port 52374 [preauth]",
+            "2026-12-03T23:56:55+00:00 irc sshd-session:  error: maximum authentication attempts exceeded for vhbackup from 203.0.113.54 port 52384 ssh2 [preauth]",
+            "2026-12-03T22:15:40+00:00 irc sshd-session:  Disconnected from user vhbackup 10.20.0.5 port 39894",
+            "2026-12-03T22:15:40+00:00 irc sshd-session:  pam_unix(sshd:session): session closed for user vhbackup",
+            "2026-12-03T22:15:40+00:00 irc sshd-auth:  Accepted publickey for admin from 203.0.113.55 port 1 ssh2: ED25519 SHA256:REDACTED",
+        ];
+        let e = run_cfg(cfg, &lines);
+        let got: Vec<(&str, u8, &str)> = e.iter().map(|x| (x.rule, x.level, x.key.as_str())).collect();
+        assert_eq!(got, vec![
+            ("ssh-login", 5, "10.20.0.2"),
+            ("ssh-login-untrusted", 1, "203.0.113.50"),
+            ("ssh-fail-untrusted", 2, "203.0.113.51"),
+            ("ssh-fail-untrusted", 2, "203.0.113.52"),
+            ("ssh-fail-untrusted", 2, "203.0.113.53"),
+            ("ssh-fail-untrusted", 2, "203.0.113.54"),
+            ("backup-pull", 5, "10.20.0.5"),
+            ("ssh-login-untrusted", 1, "203.0.113.55"),
+        ]);
     }
     #[test]
     fn web_and_honey() {

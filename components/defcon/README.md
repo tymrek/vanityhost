@@ -60,3 +60,15 @@ for 6 h unless they get worse.
   from sshd is a completed pull (`backup-pull`, 5); none for `backup_overdue_hours` (default
   36, fractions allowed) is **`backup-overdue`** at DEFCON 3, at twice that DEFCON 2, each
   once until the next pull. `backup_pull_user = ""` (the default): no pull rule.
+
+## 0.4.5
+
+- **Debian 13 (OpenSSH 10) fix:** sessions and authentication are logged by `sshd-session`
+  (and `sshd-auth`), only the listener by `sshd`. Before 0.4.5 every sshd rule matched `sshd`
+  only, so on Debian 13 **real logins and failures raised nothing**: `ssh-login-untrusted`
+  (DEFCON 1), `ssh-fail-untrusted`, `ssh-login`, `ssh-fail-trusted` and `backup-pull`. All
+  three names are now the same sshd. A test uses verbatim OpenSSH 10.0p1 lines.
+- `User <u> from <ip> not allowed because not listed in AllowUsers` (e.g. root) is an auth
+  failure (`ssh-fail-untrusted` / `ssh-fail-trusted`); it matched nothing before.
+- Every backup pull logs `defcon: backup pull seen: …` (once a day; DEFCON 5 events print
+  nothing otherwise), so a red-team round can prove the rule.

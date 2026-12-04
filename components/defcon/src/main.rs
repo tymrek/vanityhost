@@ -96,7 +96,9 @@ fn main() {
             }
             rules.process(l, now, &mut evs);
         }
-        if evs.iter().any(|e| e.rule == "backup-pull") {
+        if let Some(e) = evs.iter().find(|e| e.rule == "backup-pull") {
+            // DEFCON 5 events print nothing; one line per pull (once a day) shows the rule works
+            eprintln!("defcon: backup pull seen: {}", e.text);
             if pull_alerted != 0 {
                 eprintln!("defcon: backup pulls again");
             }
