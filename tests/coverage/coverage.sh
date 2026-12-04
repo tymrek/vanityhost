@@ -223,8 +223,11 @@ row 5d-canary-out host canary-egress:2 "CANARY-OUT:.*SRC=$CANARYIP DST=1\.1\.1\.
 want=$((want + 5))
 # SR-16: the honeypot's resolver asks the host (honeynet dns.mode=none): nothing resolves,
 # the query is HONEY-IN (the control: the name did NOT resolve)
-row 16-honey-dns host honeypot-to-host:2 "HONEY-IN:.*SRC=$HONEYIP .*DPT=53 " "honey: a DNS lookup (getent) through the host" \
-  'ct honey getent ahostsv4 "deb.debian.org" > "$SSHTMP/dns" 2>&1; true' '! test -s "$SSHTMP/dns"'
+# honey's lease carries no DNS server since SR-16 (dns.mode=none), so getent asks no one: the
+# probe goes straight to the host's honeynet address, port 53, UDP (a real query) and TCP.
+# Control: nothing answers (dnsmasq serves no DNS: raw.dnsmasq port=0, and input drops it).
+row 16-honey-dns host honeypot-to-host:2 "HONEY-IN:.*SRC=$HONEYIP .*DPT=53 " "honey: a DNS query to the host's honeynet address :53 (UDP and TCP)" \
+  'ct honey timeout 4 bash -c "exec 3<>/dev/udp/\$1/53; printf \"\\xab\\xcd\\x01\\x00\\x00\\x01\\x00\\x00\\x00\\x00\\x00\\x00\\x03deb\\x06debian\\x03org\\x00\\x00\\x01\\x00\\x01\" >&3; timeout 3 head -c 1 <&3" sh "${VH_HONEYNET_HOST_IP:-x}" > "$SSHTMP/dns" 2>/dev/null; tcp honey "${VH_HONEYNET_HOST_IP:-x}" 53; true' '! test -s "$SSHTMP/dns"'
 want=$((want + 1))
 # SR-18: IPv6. The bridges have no IPv6 and the host doesn't forward it: the canary and the
 # honeypot have link-local addresses only, and reach nothing with them
@@ -275,7 +278,7 @@ want=$((want + 3))
 # 15 backup and digest pulls, viewer
 notrun 15a-backup "backup export and pull" "covered by lab/test-backup.sh and redteam S2 (needs 11-backup)"
 if [[ -n $VIEWER && -f $VAK ]]; then
-  row 15c-vhview host vh-view-refused:2 "vh-view.*nosuch$$|nosuch$$" "host: a real refused viewer request (ssh viewer nosuch...)" \
+  row 15c-vhview host vh-view-refused:4 "vh-view.*nosuch$$|nosuch$$" "host: a real refused viewer request over WireGuard (ssh viewer nosuch...; a trusted source: 4; the viewer is admitted only from WireGuard, SR-21)" \
     'save_file "$VAK"; printf "restrict,command=\"/usr/local/bin/vh-view\" %s\n" "$KEY" >> "$VAK"; ssh "${SSHO[@]}" -b "$WGIP" "$VIEWER@$WGIP" "nosuch$$" >/dev/null 2>&1; restore_files; true'
 else notrun 15c-vhview "vh-view refusal" "no viewer user"; fi
 want=$((want + 2))

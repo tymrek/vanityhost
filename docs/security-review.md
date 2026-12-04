@@ -236,6 +236,86 @@ Remaining GAP rows: SR-05 (4, 14: design §2b, waiting for review), SR-08 (6-11,
 | 13-honey-login | outside -> honey: an FTP login (crash is trusted in the lab: honey-test; an untrusted source gives honey-login 4) | honey-test:5 | - | honey/opencanary.log | honey-test:5 | covered |
 | 19b-ns53 | outside -> ns :53 from a non-secondary | - | - | - | - | NOT RUN: crash is the lab's DNS secondary: its queries are allowed by design |
 
+
+### 1.3 After SR-05, SR-08, SR-11, SR-13 and the remainders (2026-12-04, afternoon)
+
+defcon 0.7.0 (released, pinned), every changed phase applied to snapshot `10-selftest`
+(14-integrity included): **every row as expected, twice in a row** (63 passed, 0 failed, 3
+skipped: 15a-backup is lab/test-backup.sh's, 19d-disk test-defcon-050.sh's, 19b-ns53 can't run
+from crash). Real events only; no forged lines. No GAP row is left: SR-05's rows (4-*, 14-*)
+and SR-08's (6-wg, 7-systemd, 8-dpkg, 9-incus, 10-cron, 11-segfault, 17-clock) are covered,
+19b-stale (SR-13) runs the real `dnscheck --syslog` against a stale local SOA server, and
+16-defcon-stop now scores `service-stopped` 2 when defcon comes back (SR-10 stays open for a
+defcon that stays down). Changed rows: the "untrusted address" logins (1a-login, 1a-badkey)
+use the admin user, since the viewer is admitted only from WireGuard (SR-21; the containment
+checks 21-viewer-wg / 21-viewer-uplink prove both sides with one key), 15c-vhview comes from
+the host's WireGuard address (a trusted source: DEFCON 4), and 16-honey-dns sends a DNS query
+straight to the host's honeynet address (honey's lease names no DNS server since SR-16, so
+`getent` asked no one). Same tree: passive self-test 115 passed / 0 failed, red team 14
+passed / 2 skipped, lab/test-integrity.sh 17/17, test-09-viewers 24, test-backup 42,
+`install.sh` re-run 0 changed (01-09), OpenCanary up on Twisted 26.10.0 in honey and canary,
+security gate 6/6.
+
+| Row | Real event | Expected | Emitted (program(facility)) | On logmon | defcon (replay) | Result |
+|---|---|---|---|---|---|---|
+| 1a-login | host: a real SSH login from an untrusted address (the admin, a throwaway key forced to /bin/true) | ssh-login-untrusted:1 | sshd-session(auth) | <host>/sshd-session.log | ssh-login-untrusted:1 | covered |
+| 1a-badkey | host: a real SSH attempt with a key that isn't authorized | ssh-fail-untrusted:2 | sshd-session(auth) | <host>/sshd-session.log | ssh-fail-untrusted:2 | covered |
+| 1a-root | host: a real SSH attempt as root (PermitRootLogin no, not in AllowUsers) | ssh-fail-untrusted:2 | sshd-session(auth) audispd(authpriv) | <host>/sshd-session.log | ssh-fail-untrusted:2 | covered |
+| 1b-logmon | logmon: a real SSH login and pull as spool (from the host's backnet address: trusted) | ssh-login:5 | sshd-session(auth) | logmon/sshd-session.log | ssh-login:5 | covered |
+| 1b-logmon-fail | logmon: a real SSH attempt as spool with a key that isn't authorized | ssh-fail-trusted:4 | sshd-session(auth) | logmon/sshd-session.log | ssh-fail-trusted:4 | covered |
+| 3a-useradd-host | host: a real useradd of an unexpected user | user-added:2 | useradd(authpriv) | <host>/useradd.log | user-added:2 | covered |
+| 3a-useradd-ct | www: a real useradd of an unexpected user | user-added:2 | useradd(authpriv) | www/useradd.log | user-added:2 | covered |
+| 2a-sudo-nonsudoer | host: a real sudo with a wrong password by a user NOT in sudoers | sudo-denied:2 | sudo(authpriv) | <host>/sudo.log | sudo-denied:2 | covered |
+| 2a-sudo-fail | host: a real sudo with a wrong password by a sudoer | sudo-fail:3 | sudo(authpriv) | <host>/sudo.log | sudo-fail:3 | covered |
+| 2b-sudo-ok | host: a real sudo by root | NONE:root's own sudo is not scored (§2a) | sudo(authpriv) | <host>/sudo.log | none | no rule, by design (root's own sudo is not scored (§2a)) |
+| 2b-su | host: a real su | su-session:3 | audispd(authpriv) su(auth) su(authpriv) | <host>/su.log | su-session:3 | covered |
+| 2b-chpasswd | host: a real chpasswd | password-changed:3 | chpasswd(authpriv) | <host>/chpasswd.log | password-changed:3 | covered |
+| 2b-passwd | host: a real passwd -l | password-changed:3 | passwd(authpriv) | <host>/passwd.log | password-changed:3 | covered |
+| 3b-usermod-other | www: a real usermod -s /bin/bash nobody (not an expected account) | user-modified:2 | usermod(authpriv) | www/usermod.log | user-modified:2 | covered |
+| 3b-usermod-sudo | www: a real usermod -aG sudo | user-modified:2 | usermod(authpriv) | www/usermod.log | user-modified:2 | covered |
+| 3c-gpasswd | www: a real gpasswd -a USER adm | group-modified:2 | gpasswd(authpriv) | www/gpasswd.log | group-modified:2 | covered |
+| 3c-groupmod | www: a real groupadd + groupmod -n | group-modified:4 | groupadd(authpriv) groupmod(authpriv) groupdel(authpriv) | www/groupadd.log www/groupdel.log www/groupmod.log | group-modified:4 | covered |
+| 3d-userdel | www: a real userdel | user-deleted:3 | userdel(authpriv) | www/userdel.log | user-deleted:3 | covered |
+| 4-authkeys | host: a key appended to an authorized_keys file | file-changed:2 | audispd(authpriv) | <host>/audispd.log | file-changed:2 | covered |
+| 14-sensitive | host: a file dropped into /etc/sudoers.d | file-changed:2 | audispd(authpriv) | <host>/audispd.log | file-changed:2 | covered |
+| 4-authkeys-www | www (inside): a key appended to root's authorized_keys | file-changed:2 | none | <host>/audispd.log | file-changed:2 | covered |
+| 14-rename-www | www (inside): /etc/sudoers.d edited by temp file + rename (sed -i) | file-changed:2 | none | <host>/audispd.log | file-changed:2 | covered |
+| 14-chmod-logmon | logmon (inside): chmod and chown of /etc/passwd | file-changed:2 | none | <host>/audispd.log | file-changed:2 | covered |
+| 4-authkeys-logmon | logmon (inside): a key file added to /etc/ssh/authorized_keys | file-changed:2 | none | <host>/audispd.log | file-changed:2 | covered |
+| 14-locked | host: an audit rule deleted while the rules are locked (auditctl -D) | audit-locked-change:2 | audispd(authpriv) | <host>/audispd.log | audit-locked-change:2 | covered |
+| 14-planned | host: a phase reinstalls a watched file (14-integrity apply, vh-aide removed first) | file-changed-planned:4 | audispd(authpriv) vh-phase(authpriv) | <host>/audispd.log <host>/vh-phase.log | change-window:5 file-changed-planned:4 file-changed:2 | covered |
+| 5b-ct-host | www -> the host's backnet address :22 (dropped by input) | internal-blocked:2 | none | <host>/kernel.log | internal-blocked:2 | covered |
+| 5b-honey-host | honey -> the host's honeynet address :22 (dropped by input) | honeypot-to-host:2 | none | <host>/kernel.log | honeypot-to-host:2 | covered |
+| 5c-lateral | www -> znc :22 (bridge isolate) | internal-blocked:2 | kernel(kern) | <host>/kernel.log | internal-blocked:2 | covered |
+| 5d-honey-out | honey -> 1.1.1.1:443 | honeypot-egress:2 | kernel(kern) | <host>/kernel.log | honeypot-egress:2 | covered |
+| 5d-canary-out | canary -> 1.1.1.1:443 | canary-egress:2 | kernel(kern) | <host>/kernel.log | canary-egress:2 | covered |
+| 16-honey-dns | honey: a DNS query to the host's honeynet address :53 (UDP and TCP) | honeypot-to-host:2 | kernel(kern) | <host>/kernel.log | honeypot-to-host:2 | covered |
+| 18-v6-canary | canary -> logmon :514 over IPv6 link-local (allowed over IPv4) | internal-blocked:2 | kernel(kern) | <host>/kernel.log | internal-blocked:2 | covered |
+| 6-wg | host: a real wg set: a peer added (kept until vh-wgcheck's next run) and removed | wg-peer-unexpected:2 | vh-wg(local6) | <host>/vh-wg.log | wg-peer-unexpected:2 | covered |
+| 7-systemd | www: a real systemctl stop/start of a timer | service-stopped:2 | systemd(daemon) | www/systemd.log | service-stopped:2 | covered |
+| 8-dpkg | www: a real dpkg -i and -r of a package (dpkg's status file, watched) | file-changed:2 | none | <host>/audispd.log | file-changed:2 | covered |
+| 9-incus | host: a real incus config set/unset on www | incus-change:2 | vh-incus(local6) | <host>/vh-incus.log | incus-change:2 | covered |
+| 10-cron | www: a file dropped into /etc/cron.d | file-changed:2 | none | <host>/audispd.log | file-changed:2 | covered |
+| 11-segfault | host: a real segfault (python3 dereferencing NULL) | process-crashed:3 | kernel(kern) | <host>/kernel.log | process-crashed:3 | covered |
+| 17-clock | host: a real clock set (to the same second) | clock-set:2 | audispd(authpriv) | <host>/audispd.log | clock-set:2 | covered |
+| 12-canary-http | www -> canary http POST (a login) | canary-hit:1 | none | canary/opencanary.log | canary-hit:1 | covered |
+| 12-canary-ssh | www -> canary ssh (a client version string) | canary-hit:1 | none | canary/opencanary.log | canary-hit:1 | covered |
+| 13-honey-internal | www -> honey's public address: FTP USER | honey-internal:1 | none | honey/opencanary.log | honey-internal:1 | covered |
+| 15a-backup | backup export and pull | - | - | - | - | NOT RUN: covered by lab/test-backup.sh and redteam S2 (needs 11-backup) |
+| 15c-vhview | host: a real refused viewer request over WireGuard (ssh viewer nosuch...; a trusted source: 4; the viewer is admitted only from WireGuard, SR-21) | vh-view-refused:4 | vh-view(auth) | <host>/vh-view.log | vh-view-refused:4 | covered |
+| 16-defcon-stop | logmon: defcon stopped for 70 s (scored when defcon is back: its saved tail position; a defcon that stays down is still the dead-man's, SR-10) | service-stopped:2 | systemd(daemon) | logmon/systemd.log | service-stopped:2 | covered (defcon-heartbeat reported inactive: not found in the heartbeat file) |
+| 18-heartbeat | www: heartbeat lines arriving (the silence timeouts: defcon unit tests) | VERIFY:SR-08 | systemd(daemon) | www/heartbeat.log | none | VERIFIED: none |
+| 19b-axfr | host -> ns: a real AXFR from a non-secondary | dns-axfr-denied:4 | none | ns/named.log | dns-axfr-denied:4 | covered |
+| 19c-znc | host -> znc:6697: a real login with a wrong password (TLS) | znc-auth-fail:3 | none | znc/znc.log | znc-auth-fail:3 | covered |
+| 19b-stale | host: the real dnscheck --syslog against a stale secondary (ns2.example.net -> a local SOA server one serial behind) | dns-secondary-stale:3 | dnscheck(local6) | <host>/dnscheck.log | dns-secondary-stale:3 | covered |
+| 19d-disk | disk alerts | - | - | - | - | NOT RUN: covered by lab/test-defcon-050.sh case 3 (real loopback fill) |
+| 5a-telescope | outside -> the host's public address, a closed port | telescope:5 | - | <host>/kernel.log | telescope:5 | covered |
+| 19a-webprobe | outside -> www (the site name): GET /.env | web-probe:4 | - | www/caddy-access.log | web-probe:4 | covered |
+| 19a-apex | outside -> the apex name (redirect block): GET /.env | web-probe:4 | - | www/caddy-access.log | web-probe:4 | covered |
+| 19a-http | outside -> www over http :80 (the site block logs its redirect) | web-probe:4 | - | www/caddy-access.log | web-probe:4 | covered |
+| 13-honey-login | outside -> honey: an FTP login (crash is trusted in the lab: honey-test; an untrusted source gives honey-login 4) | honey-test:5 | - | honey/opencanary.log | honey-test:5 | covered |
+| 19b-ns53 | outside -> ns :53 from a non-secondary | - | - | - | - | NOT RUN: crash is the lab's DNS secondary: its queries are allowed by design |
+
 ---
 
 ## 2. Rename guard design (`unknown-log-program`)

@@ -104,7 +104,7 @@ def bind_list(items):
 # [defcon].ignore_programs when the config has none: the same list, with its reasons, as
 # config.example.toml (SR-15)
 DEFCON_IGNORE_PROGRAMS = ["runuser", "systemd-logind", "(systemd)", "(sd-pam)", "unix_chkpwd", "honey-untrusted",
-                          "CRON"]   # CRON: cron's own session lines (pam_unix(cron:session)); cron job changes are audit watches (14-integrity)
+                          "CRON", "polkitd"]   # polkitd: its start-up lines (an authorization goes through pkexec, not ignored); CRON: cron's own session lines (pam_unix(cron:session)); cron job changes are audit watches (14-integrity)
 
 
 def toml_list(items):

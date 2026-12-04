@@ -836,7 +836,7 @@ VM on crash, which stays on 23.10 for now.
     now RENDER_ONLY (the 13-disk ones were missed in 0.5.0); the 3 remaining DIFFs
     (defcon.toml, nftables.conf, honey's opencanary.conf) were already there at 30b378c and
     are the pending production fix sets.
-21. **In progress (2026-12-04): the pre-go-live security review** (`.prompts/code.md`
+21. **Done except SR-10 (2026-12-04): the pre-go-live security review** (`.prompts/code.md`
     2026-12-03 night; docs/security-review.md, docs/security-review-results.md). Done:
     - merged neon/security-review-plan and neon/security-static; tools/security-gate.sh
       (cargo audit, gitleaks, pip-audit, check-private, golden-diff masking); the real-event
@@ -870,9 +870,37 @@ VM on crash, which stays on 23.10 for now.
     - **defcon 0.6.0 released** (21d5263, sha256
       a0aebff0ec6fab220aae2b9f3dff11c1460e39518dc4a3e491f2d7cdd7acdf98, pinned as
       `defcon-0.6.0`; the binary the lab results above ran).
-    Open: SR-08 (systemd/incus/dpkg/wg/cron/clock forwarding and rules), SR-11, SR-13, SR-23
-    wheel hashes, SR-29 Twisted bump, SR-21/26/27 remainders, SR-05 after review, then the
-    security production fix set (the "production impact" columns; nothing touches irc).
+    - **2026-12-04 afternoon** (`.prompts/code.md`, "SR-05 answers and next steps"):
+      - SR-05 built as decided: host-only auditd + AIDE after the lab proof (writes from inside
+        www and logmon — append, temp file + rename, chmod/chown — are host audit records that
+        reach logmon and page); `-e 2` lock as 14-integrity's last step (rule changes: a planned
+        reboot, docs/sysop.md#changing-the-audit-rules; a change attempt while locked pages
+        DEFCON 2, verified live); AIDE 04:30, idle I/O, dpkg-verified changes accepted, others
+        DEFCON 2; results to logmon and the digest. Phases log change windows (vh-phase).
+      - SR-08 (dpkg, cron, clock, systemd, Incus, WireGuard, segfaults), SR-11
+        (vh-backup-serve), SR-13 (19b-stale: a real stale dnscheck). Remainders: SR-21 viewer
+        and vhbackup from WireGuard only (MaxAuthTries accepted; rollback timer for 01's sshd
+        reload noted), SR-23 hash-locked OpenCanary venv + absolute age paths, SR-26 admin-key
+        warning, SR-27 accepted rest, SR-29 Twisted 26.10.0 (OpenCanary's ==26.4.0 pin
+        overridden by the --no-deps hashed install).
+      - **defcon 0.7.0 released** (4486dea, sha256
+        a811c44cbf1cad05c4291dcaf2fde121277705abb685f45c82c6ccfb917dbfd5, pinned as
+        `defcon-0.7.0`); new rules incl. fix-rollback; CRON and polkitd in ignore_programs.
+      - Production fix sets (nothing applied, irc untouched, `clustersnap` not run: it logs in
+        to irc; staleness checked against the 2026-12-01 snapshot):
+        `2026-12-01-canary-defcon` part 5 now installs **defcon 0.6.0** (was 0.4.5; its
+        defcon.toml re-rendered, disk/updates overdue 0, no aide key, CRON/polkitd ignored, a
+        rename-guard pre-check); new `2026-12-04-security` after it: 5 parts (rsyslog
+        sshd-session + logmon local, viewer scripts, Caddy apex log, sshd SR-21 with a 5-min
+        rollback timer, nftables with a 3-min rollback timer), sha256 refusal, backups, undo,
+        `--dry-run`; lab dry runs and negative tests pass (README "Lab dry runs").
+      - Lab (defcon 0.7.0 on snapshot `10-selftest` + every changed phase): coverage every row as expected twice in a row (63 passed, 0 failed, 3 skipped; security-review.md §1.3), passive 115 / 0;
+        test-integrity 17/17; redteam 14 passed / 2 skipped; test-09-viewers 24; test-backup 42;
+        install.sh re-run 0 changed (01-09); defcon unit 50, digest 22, backup 28, render
+        variants 34; security gate 6/6 (pip-audit: only the filed SR-30 advisories; the Twisted ones dropped from the accepted list).
+    Open: SR-10 (the dead-man on the puller box; defcon now scores a stopped defcon when it
+    returns), SR-08's OOM/module/AppArmor rules, a production fix set for 14-integrity and for
+    the honey/canary venv (Twisted), MaxAuthTries after 01's rollback timer.
 22. Next: P1 (the pilot customer) per docs/ROADMAP.md; the production fix sets are waiting to be applied.
 23. After P1: **P2, customer console** (added to `docs/ROADMAP.md` 2026-11-30). A restricted
    viewer user (`restrict,command="vh-view"`; the dispatcher allows only

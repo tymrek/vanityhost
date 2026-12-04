@@ -177,7 +177,7 @@ the host, `defcon` in `adm` in logmon. A matching `useradd` is
 [user-added](runbook.md#user-added); `usermod` and `userdel`:
 [user-modified](runbook.md#user-modified), [user-deleted](runbook.md#user-deleted).
 
-`ignore_programs` (defcon ≥ 0.6.0; list; default the seven in config.example.toml, each with
+`ignore_programs` (defcon ≥ 0.6.0; list; default the eight in config.example.toml, each with
 its reason): programs that log but carry no security signal. Any other program no rule
 handles raises [unknown-log-program](runbook.md#unknown-log-program) (DEFCON 3, SR-15).
 

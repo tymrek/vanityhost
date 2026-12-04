@@ -8,7 +8,7 @@
 #                     (warnings: unmaintained/yanked are printed, accepted in the results doc)
 #   gitleaks          the whole history (--all), with .gitleaksignore: any leak FAILs
 #   pip-audit         roles/honey/constraints.txt: any vulnerability not listed in
-#                     KNOWN_PIP below FAILs (those are filed: SR-29, SR-30)
+#                     KNOWN_PIP below FAILs (those are filed: SR-30)
 #   check-private     every commit (tools/check-private.py commits --all)
 #   golden-diff mask  tools/test-golden-diff-mask.py
 #   --pip-audit-in-lab  run pip-audit in the lab VM (crash has none): needs the lab running
@@ -19,9 +19,10 @@ cd "$ROOT" || exit 2
 LAB=0
 case ${1:-} in --pip-audit-in-lab) LAB=1 ;; "") ;; *) sed -n '2,/^set -uo/p' "$0" | sed '$d; s/^# \{0,1\}//' >&2; exit 2 ;; esac
 # filed advisories (docs/security-review-results.md SR-29/SR-30): remove an entry when fixed
+# SR-30 (pyasn1, setuptools, urllib3). The Twisted 26.4.0 advisories (SR-29) are gone with 26.10.0
+# (2026-12-04) and no longer listed: a downgrade fails the gate.
 KNOWN_PIP="CVE-2026-119196 CVE-2026-119194 CVE-2026-119197 CVE-2026-119195 GHSA-xmj3-9gf7-h52w
-CVE-2026-106454 CVE-2026-115778 CVE-2026-115774 CVE-2026-115775 CVE-2026-115776 CVE-2026-115877
-CVE-2026-83813 GHSA-vpp8-g58w-m8mp PYSEC-2026-4177 PYSEC-2026-4176 PYSEC-2026-4175"
+PYSEC-2026-4177 PYSEC-2026-4176 PYSEC-2026-4175"
 N=0 F=0
 ok() { echo "PASS  $*"; N=$((N + 1)); }
 bad() { echo "FAIL  $*"; N=$((N + 1)); F=$((F + 1)); }
@@ -55,7 +56,7 @@ deps = d["dependencies"]
 if not deps: sys.exit("no packages audited")
 print(" ".join(f"{p['"'"'name'"'"']}:{v['"'"'id'"'"']}" for p in deps for v in p.get("vulns", []) if v["id"] not in known) or "-", len(deps))' "$KNOWN_PIP" <<<"$out") || new="ERR"
   if [[ $new == ERR ]]; then bad "pip-audit: no usable output"
-  elif [[ ${new% *} == - ]]; then ok "pip-audit: ${new#* } packages, no advisory beyond the filed SR-29/SR-30"
+  elif [[ ${new% *} == - ]]; then ok "pip-audit: ${new#* } packages, no advisory beyond the filed SR-30"
   else bad "pip-audit: new advisories: ${new% *}"; fi
 fi
 python3 -I tools/check-private.py commits --all > /dev/null 2>&1 && ok "check-private: every commit" || bad "check-private commits --all"

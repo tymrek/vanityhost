@@ -905,7 +905,7 @@ own arguments.
 **Severity** (defcon ≥ 0.6.0, rule `vh-view-refused`, SR-01): **DEFCON 4** for a plain
 mismatch from a trusted address (a viewer name or flag this host doesn't have); **DEFCON 2**
 for probing (an empty request, characters vh-view refuses, a shell tool like `id` or `bash`)
-or any request from an untrusted address. Before 0.6.0 nothing scored it. It means one of:
+or any request from an untrusted address. Before 0.6.0 nothing scored it. Since SR-21 the viewer user is admitted only from the WireGuard network (`AllowUsers viewer@<wg net>`), so a request comes from a peer address: DEFCON 2 there means probing, or a peer address outside defcon's `trusted` (a customer's peer, P2). It means one of:
 
 1. **A client mismatch** (most common): a clusterwatch version that sends a command or flag
    this host's vh-view doesn't know, or a typo in a manual `ssh viewer@… <command>`.

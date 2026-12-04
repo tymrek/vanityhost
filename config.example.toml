@@ -347,6 +347,8 @@ ignore_programs = [
   "honey-untrusted",  # 10-receive.conf's quarantine: honeynet lines claiming another name
   "CRON",             # cron's own session lines (pam_unix(cron:session)); a cron job change is
                       # an audit watch (14-integrity: file-changed), not a CRON line
+  "polkitd",          # polkit's start-up lines (canary: samba pulls it in); an authorization
+                      # it grants is pkexec's line, which is not ignored
 ]
 # Probe and crawler lists (defcon >= 0.1). Production relies on defcon's built-in lists;
 # written explicitly here (decision 1). Lowercase substrings.
