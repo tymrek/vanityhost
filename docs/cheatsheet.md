@@ -51,7 +51,7 @@ only these, through vh-view).
 | `tail -f /var/log/vanityhost-install.log` | install.sh's log |
 | `sudo phases/NN-name.sh -c config.toml apply` | run a phase (idempotent) |
 | `sudo phases/NN-name.sh -c config.toml confirm` | 02/03/04: keep the change (from a new SSH session; 04: over the tunnel) |
-| `sudo phases/NN-name.sh -c config.toml status` | what the phase manages, pending/confirmed |
+| `sudo phases/NN-name.sh -c config.toml status` | 02–10: what the phase manages, pending/confirmed (`01-base` has `apply` only) |
 | `sudo phases/07-roles.sh -c config.toml refresh-canary` | monthly: security updates for the canary |
 | `sudo phases/10-selftest.sh -c config.toml apply` | the passive self-test (safe anywhere): `N passed, 0 failed` |
 | `sudo phases/10-selftest.sh -c config.toml apply --report-only` | health check: the passive self-test, writes nothing (safe on production) |
@@ -64,7 +64,7 @@ only these, through vh-view).
 
 | Command | What it does |
 |---|---|
-| `tools/install-digest.sh --name NAME [--at HH:MM] [--enable]` | install or update vh-digest for one cluster (your user, no sudo; config kept) |
+| `tools/install-digest.sh [--name NAME] [--at HH:MM] [--enable]` | install or update vh-digest for one cluster (your user, no sudo; config kept) |
 | `vh-digest --config ~/.config/vh-digest/NAME.toml --dry-run` | yesterday's digest, printed, not posted |
 | `vh-digest --config … --date 2026-12-02 --no-pull --no-llm` | a given day, from what's already pulled, template prose |
 | `systemctl --user list-timers 'vh-digest*'` | when it runs next |
