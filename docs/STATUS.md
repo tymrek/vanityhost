@@ -867,9 +867,12 @@ VM on crash, which stays on 23.10 for now.
       expected plus the containment checks (SR-17/18/19/20), passive self-test 118 passed /
       0 failed, red team 18 passed, `install.sh` re-run idempotent (security-review.md §1.2).
       defcon unit tests 39, digest 18, backup 27, render variants 31.
+    - **defcon 0.6.0 released** (21d5263, sha256
+      a0aebff0ec6fab220aae2b9f3dff11c1460e39518dc4a3e491f2d7cdd7acdf98, pinned as
+      `defcon-0.6.0`; the binary the lab results above ran).
     Open: SR-08 (systemd/incus/dpkg/wg/cron/clock forwarding and rules), SR-11, SR-13, SR-23
-    wheel hashes, SR-29 Twisted bump, SR-21/26/27 remainders, then the release of defcon 0.6.0
-    (build-defcon.sh from the commit, pin) and the production fix set.
+    wheel hashes, SR-29 Twisted bump, SR-21/26/27 remainders, SR-05 after review, then the
+    security production fix set (the "production impact" columns; nothing touches irc).
 22. Next: P1 (the pilot customer) per docs/ROADMAP.md; the production fix sets are waiting to be applied.
 23. After P1: **P2, customer console** (added to `docs/ROADMAP.md` 2026-11-30). A restricted
    viewer user (`restrict,command="vh-view"`; the dispatcher allows only

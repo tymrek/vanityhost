@@ -127,7 +127,7 @@ Alerts name their runbook entry ([runbook.md](runbook.md); defcon ≥ 0.4.2). A 
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `binary_file` | path | `"/usr/local/lib/vanityhost/defcon-0.5.1"` | On the host: the defcon binary 08 installs into logmon. Build it with `tools/build-defcon.sh`. |
+| `binary_file` | path | `"/usr/local/lib/vanityhost/defcon-0.6.0"` | On the host: the defcon binary 08 installs into logmon. Build it with `tools/build-defcon.sh`. |
 | `binary_sha256` | string | `""` | The binary's sha256; 08 refuses any other (and an empty pin). `tools/build-defcon.sh` writes it into private.toml. |
 | `dry_run` | bool | `false` | `--dry-run`: alerts go to defcon's journal, never to Discord/ntfy (the lab sets it). |
 | `pull_user` | string | `"spool"` | In logmon: the user the operator's digest pulls `out_dir` as (its own group, the only one it is in; `out_dir` is `defcon:<pull_user>` 2750, so it reads the summaries and nothing of defcon's, not the alerts file: SR-17; only `rrsync -ro out_dir`, by key, over WireGuard). [digest.md](digest.md). |
