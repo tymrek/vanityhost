@@ -323,7 +323,7 @@ restore will run, on arm64 too (as built: §11.3).
    megabytes exported. The export reads each part through `incus exec <c> -- tar`
    instead. What that gives up: one point in time across a container. What it keeps: each
    file is read whole, the manifest records what was read, and the outbox is swapped in
-   atomically (`mv --exchange`), so the puller never sees a half-written export. The parts
+   atomically (`mv -T --exchange`), so the puller never sees a half-written export. The parts
    that change under load (web_root during a deploy, defcon's current hour) are at worst a
    few seconds apart. If that ever matters, a snapshot of www alone before the site copy
    is the fix.

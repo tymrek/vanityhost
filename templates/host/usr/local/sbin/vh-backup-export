@@ -139,8 +139,9 @@ PART=publish
 chgrp -R "$GROUP" "$NEW"
 chmod -R u=rwX,g=rX,o= "$NEW"
 if [[ -d $OUTBOX/current ]]; then
-  mv --exchange -- "$NEW" "$OUTBOX/current" || die "mv --exchange failed"
+  # -T: "current" is the other side of the swap, not a directory to move into
+  mv -T --exchange -- "$NEW" "$OUTBOX/current" || die "mv --exchange failed"
 else
-  mv -- "$NEW" "$OUTBOX/current" || die "mv failed"
+  mv -T -- "$NEW" "$OUTBOX/current" || die "mv failed"
 fi
 log "ok $BYTES bytes, $NFILES files, parts $PARTS, manifest $MSHA"

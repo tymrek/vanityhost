@@ -14,7 +14,18 @@
 #   nonempty WHAT VALUE    FAIL (and return 1) when a captured output a negative check is
 #                          about to read is empty: an empty output proves nothing
 #   finish MSG             the summary; FAILs a run with no check at all
+#   An exit before finish (set -e on an unhandled failure) prints a FAIL line saying so and
+#   the failures so far. A test with its own EXIT trap calls testlib_exit at its end.
 FAILED=()
+FINISHED=0
+testlib_exit() {
+  local rc=$?
+  [[ $FINISHED -eq 1 ]] && return
+  printf 'FAIL  %s: the test stopped early (exit %s) after %s check(s)\n' "${CASE:+case $CASE}" "$rc" "$N_CHECKS"
+  [[ ${#FAILED[@]} -eq 0 ]] || printf 'FAILED: %s\n' "${FAILED[@]}"
+  exit 1
+}
+trap testlib_exit EXIT
 N_CHECKS=0
 MARK=0
 CASE_MARK=0
@@ -46,6 +57,7 @@ nonempty() { # WHAT VALUE
 }
 finish() { # MSG
   [[ $N_CHECKS -gt 0 ]] || bad "no check ran"
+  FINISHED=1
   if [[ ${#FAILED[@]} -eq 0 ]]; then echo "$1 ($N_CHECKS checks)"; exit 0; fi
   printf 'FAILED: %s\n' "${FAILED[@]}"; exit 1
 }

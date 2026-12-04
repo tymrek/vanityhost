@@ -17,6 +17,12 @@ if on www; then
   fi
   [[ -n $h && $hsts != no && $srv == ok ]] &&
     ok "www: https answers (a 404 too); HSTS $hsts; $want" || bad "www: https or its headers (HSTS $hsts; want $want: $srv)"
+  # a missing page is a 404: a 403 means Caddy can't read web_root (a restore once left it
+  # 0750 root:root, 2026-12-03, and the headers above still looked right)
+  code=$(head -n 1 <<<"$h" | awk '{print $2}')
+  [[ $code == 404 ]] && ok "www: a missing page is 404 (Caddy reads web_root)" || bad "www: a missing page answered '${code:-nothing}', not 404"
+  ct www runuser -u caddy -- test -r "$VH_SITE_WEB_ROOT" -a -x "$VH_SITE_WEB_ROOT" 2>/dev/null &&
+    ok "www: the caddy user can read $VH_SITE_WEB_ROOT" || bad "www: the caddy user can't read $VH_SITE_WEB_ROOT"
   [[ $(ct www caddy version 2>/dev/null | awk '{print $1}' | sed 's/^v//') == 2.6.* ]] && ok "www: Debian's caddy 2.6" || bad "www: caddy isn't 2.6"
 else skip "www not enabled"; fi
 if on ns; then

@@ -56,7 +56,7 @@ T=$B/backup-test
 KEY=$B/backup_ed25519
 IDP=$B/backup-paper.agekey
 IDY=$B/backup-yubikey.agekey
-AGE=$B/tools/age/age
+AGE=$B/tools/age-deb/usr/bin/age
 RESTIC=$B/tools/restic-0.19.1
 VHB=$ROOT/components/backup/vh-backup
 # shellcheck source=lab/testlib.sh
@@ -93,7 +93,7 @@ PY
 STUB_PORT=$((20000 + RANDOM % 20000))
 : > "$T/posts"
 python3 -I "$T/stub.py" "$STUB_PORT" "$T/posts" & STUB=$!
-trap 'kill $STUB 2>/dev/null || true' EXIT
+trap 'rc=$?; kill $STUB 2>/dev/null || true; (exit $rc); testlib_exit' EXIT
 echo "http://127.0.0.1:$STUB_PORT/hook" > "$T/hook"
 posts_since() { tail -n +"$(( $1 + 1 ))" "$T/posts"; }
 nposts() { wc -l < "$T/posts"; }
@@ -181,7 +181,7 @@ case1() {
     [[ $have == "$want" ]] && ok "secrets-host.age decrypts with $(basename "$id") to the VM's WireGuard key" ||
       bad "secrets-host.age with $(basename "$id"): not the VM's key"
   done
-  "$B/tools/age/age-keygen" -o "$T/wrong.agekey" 2>/dev/null
+  "$B/tools/age-deb/usr/bin/age-keygen" -o "$T/wrong.agekey" 2>/dev/null
   if "$AGE" -d -i "$T/wrong.agekey" "$T/c1/secrets-host.age" >/dev/null 2>"$T/wrong.err"; then bad "another identity decrypted it"
   else grep -q 'no identity matched' "$T/wrong.err" && ok "another identity: age refuses (no identity matched)" || bad "another identity: failed oddly: $(head -c 120 "$T/wrong.err")"; fi
   expect 8 "case 1"
@@ -255,8 +255,16 @@ case3() {
 
 case4() {
   hr "4. vh-backup pulls into a repository; a tampered pull is refused"
-  local out rc n0 p0
+  local out rc n0 p0 m1
   mark
+  # the nightly case: an export replaces the previous one (mv -T --exchange; without -T
+  # every export after the first failed, found 2026-12-03)
+  m1=$(vm_manifest_sha)
+  if [[ -z $m1 ]]; then bad "control: no current export to replace"
+  elif out=$(run systemctl start vh-backup-export.service 2>&1) && [[ $(vm_manifest_sha) != "$m1" ]] &&
+       out=$(run systemctl start vh-backup-export.service 2>&1); then
+    ok "two more exports in a row: each replaces current (manifest changed)"
+  else bad "an export after the first failed: $(run journalctl -u vh-backup-export.service -n 3 -o cat --no-pager | tr '\n' ' ' | tail -c 300)"; fi
   out=$(vhb main run 2>&1) && rc=0 || rc=$?
   printf '%s\n' "$out" | indent
   [[ $rc -eq 0 && $(snaps main) -ge 1 ]] && ok "a pull over WireGuard and a snapshot ($(snaps main) in the repository)" || bad "the run failed (rc $rc)"
@@ -271,7 +279,7 @@ case4() {
   grep -q 'TEST HOOK' <<<"$out" || bad "the tamper hook didn't run: the refusal below would prove nothing"
   [[ $rc -eq 1 && $(snaps main) -eq $n0 ]] && ok "a tampered pull: exit 1, no new snapshot" || bad "tampered pull: rc $rc, snapshots $n0 -> $(snaps main)"
   posts_since "$p0" | grep -q 'backup-failed.*differs from the manifest' && ok "... and backup-failed posted (the manifest mismatch)" || bad "no backup-failed post for the tampered pull"
-  expect 5 "case 4"
+  expect 6 "case 4"
 }
 
 case5() {
@@ -341,8 +349,18 @@ case6() {
   run incus exec logmon -- systemctl restart defcon.service
   t0=$(date +%s)
   echo "    defcon restarted with backup_overdue_hours = 0.05: waiting up to 8 min"
-  defcon_alert "$t0" 'DEFCON 3 backup-overdue' 120 &&
-    ok "backup-overdue at DEFCON 3 after 3 min without a pull" || bad "no backup-overdue DEFCON 3"
+  # DEFCON 3 isn't paged: it goes into the batch (a summary after batch_minutes, 15) and
+  # defcon logs "now DEFCON 3" when the first event enters it. Nothing else is pending after
+  # the restart, and it must come once the 3 minutes are up, not before
+  local d3=""
+  for _ in $(seq 120); do
+    d3=$(run incus exec logmon -- sh -c "journalctl -u defcon --since @$t0 -o short-unix --no-pager | grep -m1 'defcon: now DEFCON 3' | cut -d. -f1" 2>/dev/null) || true
+    [[ -n $d3 ]] && break
+    sleep 2
+  done
+  if [[ -z $d3 ]]; then bad "no 'now DEFCON 3' (backup-overdue) within 4 min of the restart"
+  elif (( d3 - t0 >= 170 )); then ok "backup-overdue at DEFCON 3: 'now DEFCON 3' $((d3 - t0)) s after the restart (overdue after 180 s)"
+  else bad "'now DEFCON 3' only $((d3 - t0)) s after the restart: not the overdue timer"; fi
   defcon_alert "$t0" 'DEFCON 2 backup-overdue' 120 &&
     ok "... and at DEFCON 2 after 6 min" || bad "no backup-overdue DEFCON 2"
   t0=$(date +%s)
@@ -360,13 +378,17 @@ case6() {
 
   # 6d: a defaced site -> backup-anomaly; the snapshot is stored anyway, tagged
   run incus exec www -- sh -c "for i in 0 1 2 3 4 5 6 7 8 9; do echo \"<p>page \$i of the lab site</p>\" > $WEB/p\$i.html; done"
-  run systemctl start vh-backup-export.service >/dev/null 2>&1 && vhb main run >/dev/null 2>&1 ||
-    bad "export + pull with 10 site pages failed"
+  if ! out=$(run systemctl start vh-backup-export.service 2>&1); then
+    bad "the export with 10 site pages failed: $(tail -c 300 <<<"$out")"
+    run journalctl -u vh-backup-export.service -n 15 --no-pager -o cat | indent
+  elif ! out=$(vhb main run 2>&1); then
+    bad "the pull with 10 site pages failed:"; tail -n 15 <<<"$out" | indent
+  fi
   run incus exec www -- sh -c "for i in 2 3 4 5 6 7 8 9; do echo 'hacked' > $WEB/p\$i.html; done"
   p0=$(nposts)
   local na
   na=$(snaps main anomaly)
-  run systemctl start vh-backup-export.service >/dev/null 2>&1
+  run systemctl start vh-backup-export.service >/dev/null 2>&1 || bad "the export of the defaced site failed"
   out=$(vhb main run 2>&1) && rc=0 || rc=$?
   posts_since "$p0" | grep -q 'backup-anomaly.*8 of 10 site files' && ok "8 of 10 pages replaced: backup-anomaly posted" ||
     bad "no backup-anomaly (rc $rc): $(posts_since "$p0" | head -c 200)"
@@ -463,7 +485,7 @@ case9() {
     bad "the corrupted pack wasn't reported (rc $rc)"
   python3 -I -c 'import json,sys; sys.exit(json.load(open(sys.argv[1])).get("last_check_result") != "FAILED")' "$T/state/chk.json" &&
     ok "the state file records the failed check" || bad "the state file doesn't record the failed check"
-  expect 3 "case 9"
+  expect 2 "case 9"
 }
 
 for CASE in "${CASES[@]}"; do

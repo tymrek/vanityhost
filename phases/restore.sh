@@ -114,7 +114,9 @@ restore_site() {
     [[ $FORCE -eq 1 ]] || fail "$c:$root holds other content: refusing (--force replaces it)"
     ct_x "$c" find "$root" -mindepth 1 -delete
   fi
-  tar -C "$FROM/site" --numeric-owner -cf - . | ct_x "$c" tar -C "$root" --no-same-owner -xf - || fail "copying site/ into $c failed"
+  # --no-overwrite-dir: web_root itself keeps the owner and mode 07-roles gave it (the
+  # staging copy is 0750, the outbox's; site-meta.tsv has no entry for the root)
+  tar -C "$FROM/site" --numeric-owner -cf - . | ct_x "$c" tar -C "$root" --no-same-owner --no-overwrite-dir -xf - || fail "copying site/ into $c failed"
   # shellcheck disable=SC2016
   ct_x "$c" sh -c 'cd "$1" && while IFS="	" read -r p u g m t; do
       [ -n "$p" ] || continue

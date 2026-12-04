@@ -729,6 +729,26 @@ VM on crash, which stays on 23.10 for now.
       `--dry-run`; refuses unless the new binary and config score a real Debian 13
       untrusted login as DEFCON 1); dry-run in the lab passed; 0.4.4 scores the same line as
       nothing (the control). irc untouched.
+    - **Backup export bug found by case 6d (2026-12-03, night):** `mv --exchange NEW current`
+      without `-T` treats the existing `current` as a directory to move into, so **every
+      export after the first failed** (`FAILED publish`, DEFCON 2 `backup-export-failed` from
+      the second night on). Fixed (`mv -T --exchange`, `-T` on the first `mv` too); case 4
+      now runs two exports in a row. Not in production (the backup isn't there yet).
+      Also: 6b looks for defcon's batched `now DEFCON 3` (≥ 170 s after the restart: the
+      overdue timer, nothing else); 6d prints the export/pull output when it fails; an
+      unhandled failure in a lab test now prints "stopped early" and the failures so far
+      (lab/testlib.sh EXIT trap; before, the run just ended with exit 1, which is how case 9
+      never ran); case 9's count was 3 for 2 checks. Lab: cases 4, 6, 9 green.
+    - **Two more bugs found by case 7 (2026-12-03, night):** (1) every fresh install with
+      `[backup].enabled` failed 10-selftest: the render puts the pull user in AllowUsers from
+      01-base on, 20-access expected it only after 11-backup; 20-access now follows the config.
+      (2) **A restored site answered 403:** restore.sh's tar overwrote web_root's own mode with
+      the staging copy's 0750 (root:root; Caddy runs as caddy). Fixed (`--no-overwrite-dir`:
+      web_root keeps 07-roles' 0755). 10-selftest had passed anyway (it accepted any answer
+      with the right headers): 60-services now wants a 404 for a missing page and checks the
+      caddy user can read web_root (negative control: 0750 -> both FAIL; 0755 -> both PASS).
+    - **Lab age is Debian's package** (`lab/lab-age.sh`, apt-verified .deb, 1.2.1-1+b5); the
+      upstream binary is gone.
 20. Next: P1 (the pilot customer) per docs/ROADMAP.md; the production fix sets are waiting to be applied.
 21. After P1: **P2, customer console** (added to `docs/ROADMAP.md` 2026-11-30). A restricted
    viewer user (`restrict,command="vh-view"`; the dispatcher allows only
