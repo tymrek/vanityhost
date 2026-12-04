@@ -749,6 +749,15 @@ VM on crash, which stays on 23.10 for now.
       caddy user can read web_root (negative control: 0750 -> both FAIL; 0755 -> both PASS).
     - **Lab age is Debian's package** (`lab/lab-age.sh`, apt-verified .deb, 1.2.1-1+b5); the
       upstream binary is gone.
+    - **Lab snapshot `10-selftest` re-taken (2026-12-03, night):** from the old one, 05-09
+      re-applied (07: 17 changed, the LLMNR drop-ins; 08: defcon 0.4.5; 09: AllowUsers with
+      the pull user), then 10-selftest from a restore of the new snapshot: 87 passed, 0
+      failed (skips: dry-run, hand-written config, 80-backup before 11-backup); red team 16
+      passed (S2 skips: no 11-backup in this snapshot). 07 again: 0 changed.
+    - **Merged neon's `cheatsheet-and-updates-design`** (reviewed: every command and code
+      reference checked against the tree; check-private clean): cheatsheet fixes and
+      `docs/design/container-updates.md`, approved with its §11 decisions. Not implemented
+      (waits for the go-ahead; it needs defcon tail persistence first, design §3).
 20. Next: P1 (the pilot customer) per docs/ROADMAP.md; the production fix sets are waiting to be applied.
 21. After P1: **P2, customer console** (added to `docs/ROADMAP.md` 2026-11-30). A restricted
    viewer user (`restrict,command="vh-view"`; the dispatcher allows only
