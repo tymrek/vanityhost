@@ -340,6 +340,44 @@ canary). Per-peer `role = "viewer"` firewall and sshd restrictions are planned f
     `~/.local/bin/vh-digest` and the user units; leaves `~/.config/vh-digest/<NAME>.toml`
     untouched).
 
+## File integrity: auditd and AIDE (14-integrity)
+
+The host's auditd watches the files an intruder changes to stay (keys, accounts, sudoers,
+PAM, units, cron, `/usr/local`, rsyslog, and per tree the firewall, `/etc/audit`, defcon's
+configuration, the zones) on the host **and inside every container** (through its rootfs
+path; the key `vh-<group>:<where>` names the tree). A write is a DEFCON 2 `file-changed`
+within seconds, or a DEFCON 4 `file-changed-planned` while a phase, `vh-ct-update` or a dpkg
+run on the host is working. At 04:30 `vh-aide` runs AIDE over the same paths plus
+`/usr/bin`, `/usr/sbin`, `/etc/systemd` and `/etc/rsyslog.d`: what a package update explains
+(dpkg verifies the checksum) is accepted, anything else is a DEFCON 2 `aide-diff`, once.
+Nothing is installed in the containers.
+
+- `sudo phases/14-integrity.sh -c config.toml status`: the lock, loaded vs installed rules,
+  the timer, last night's run.
+- `sudo ausearch -k vh-sudo:www -i --start today`: the full records for one group and tree.
+- `sudo journalctl -t vh-aide --since today`: last night's verdicts.
+- Changing a watched file by hand on purpose: expect the page, acknowledge it; better, make
+  the change with the phase that owns the file.
+
+### Changing the audit rules
+
+The rules are **locked** (`-e 2`, the last line of `/etc/audit/rules.d/50-vanityhost.rules`):
+until the next reboot nothing, not even root, can remove a watch, add one, or switch auditing
+off. Every attempt is refused and pages (`audit-locked-change`, DEFCON 2). So a rule change
+is a planned reboot:
+
+1. Change the config (a new container, a renamed role, `[integrity]`) and run
+   `sudo phases/14-integrity.sh -c config.toml apply`. It installs the new rules file and
+   says `WARNING: the audit rules are locked ... they load at the next reboot`; the
+   self-test's 88-integrity FAILs ("a reboot is pending") until then.
+2. Tell yourself the reboot is planned (the host's `auditd-stopped` DEFCON 3 and the
+   containers' `host-silence` while they start are expected), then `sudo reboot`.
+3. After the reboot: `sudo phases/14-integrity.sh -c config.toml status` says the loaded
+   watches equal the file; `sudo phases/10-selftest.sh -c config.toml` passes 88-integrity.
+
+A container deleted and relaunched (`incus delete` + 07-roles) also needs this reboot: its
+watches pointed at the old rootfs directory (`audit-rule-removed` says so).
+
 ## Backup and restore
 
 The host exports every night; your puller keeps the history ([install.md#11-backup](install.md#11-backup),

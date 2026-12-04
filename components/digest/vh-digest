@@ -322,6 +322,45 @@ def updates_numbers(u):
             "host_reboot_days": int(h.get("reboot_days", 0)) if h.get("reboot_required") else 0}
 
 
+def read_aide(cfg):
+    """aide.json from logmon's out_dir (14-integrity's vh-aide pushes it every night), or None."""
+    try:
+        with open(os.path.join(cfg["local_dir"], "aide.json"), encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def aide_lines(a, now=None):
+    """The integrity line (docs/security-review.md §2b): last night's AIDE run; the changed
+    paths (attacker-chosen names: shown to the reader, never to the model) in bold."""
+    now = now or time.time()
+    if not a:
+        return ["integrity: no aide.json from logmon (14-integrity not installed, or no nightly run yet)"]
+    fmt = lambda t: dt.datetime.fromtimestamp(t, dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")  # noqa: E731
+    age = now - a.get("checked_at", 0)
+    if age > 36 * 3600:
+        return [f"**integrity: STALE (last AIDE run {age / 3600:.0f} h ago, {fmt(a.get('checked_at', 0))}: is vh-aide.timer running?)** "
+                "(docs/runbook.md#aide-overdue)"]
+    if a.get("failed"):
+        return [f"**integrity: the AIDE run of {fmt(a['checked_at'])} FAILED** (docs/runbook.md#aide-failed)"]
+    paged = int(a.get("paged", 0))
+    line = (f"integrity (AIDE, {fmt(a['checked_at'])}): {a.get('entries', '?')} files, "
+            f"{int(a.get('accepted', 0))} accepted (dpkg-verified)")
+    out = [line + (f", **{paged} changed** (docs/runbook.md#aide-diff)" if paged else ", nothing else changed")]
+    for c in [c for c in a.get("changes", []) if c.get("verdict") != "dpkg-verified"][:5]:
+        out.append(f"  **{str(c.get('where', '?'))[:16]} {str(c.get('path', '?'))[:80]}** ({str(c.get('change', ''))[:8]}, {str(c.get('verdict', ''))[:14]})")
+    return out
+
+
+def aide_numbers(a):
+    """For the model: integer counts only (no path or container names)."""
+    if not a:
+        return None
+    return {"changed_files": int(a.get("paged", 0)), "accepted_files": int(a.get("accepted", 0)),
+            "failed": 1 if a.get("failed") else 0}
+
+
 def numbers_block(cfg, day, s, prev, hb):
     def delta(lvl):
         if not prev:
@@ -338,6 +377,7 @@ def numbers_block(cfg, day, s, prev, hb):
         out.append(bl)
     out += disk_lines(read_disk(cfg))
     out += updates_lines(read_updates(cfg))
+    out += aide_lines(read_aide(cfg))
     if s["silent_hosts"]:
         out.append("silent hosts (host-silence): " + ", ".join(s["silent_hosts"]))
     if s["rules"]:
@@ -415,6 +455,7 @@ def llm_payload(s, prev):
             "silent_host_count": len(s["silent_hosts"]),
             "disk": s.get("disk_numbers"),
             "updates": s.get("updates_numbers"),
+            "integrity": s.get("aide_numbers"),
         },
         "previous_day_events_by_level": (
             {f"{k} ({LEVEL_NAME.get(k, '?')})": v for k, v in prev["events_by_level"].items()} if prev else None),
@@ -553,6 +594,7 @@ def main():
     s = summarize(rows)
     s["disk_numbers"] = disk_numbers(read_disk(cfg))
     s["updates_numbers"] = updates_numbers(read_updates(cfg))
+    s["aide_numbers"] = aide_numbers(read_aide(cfg))
     prev_rows = read_day(cfg, prev_day)
     prev = summarize(prev_rows) if prev_rows else None
     hb = read_heartbeat(cfg)

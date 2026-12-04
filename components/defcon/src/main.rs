@@ -110,6 +110,7 @@ fn main() {
     // disk-check-overdue: the last vh-disk line from the host; defcon's start counts as one
     let mut disk_alerted = 0u8;
     let mut updates_alerted = 0u8;
+    let mut aide_alerted = 0u8;
     catch_stop_signals();
     loop {
         if STOP.load(Ordering::SeqCst) {
@@ -139,6 +140,7 @@ fn main() {
             }
             rules.process(l, now, &mut evs);
         }
+        rules.due(now, &mut evs);
         if let Some(e) = evs.iter().find(|e| e.rule == "backup-pull") {
             // DEFCON 5 events print nothing; one line per pull (once a day) shows the rule works
             eprintln!("defcon: backup pull seen: {}", e.text);
@@ -156,6 +158,9 @@ fn main() {
                 evs.push(ev);
             }
             if let Some(ev) = updates_overdue(&cfg, now, rules.last_updates.unwrap_or(start).max(start), &mut updates_alerted) {
+                evs.push(ev);
+            }
+            if let Some(ev) = aide_overdue(&cfg, now, rules.last_aide.unwrap_or(start).max(start), &mut aide_alerted) {
                 evs.push(ev);
             }
             for (host, mins) in &cfg.expect_hosts {
@@ -296,6 +301,31 @@ fn updates_overdue(cfg: &Config, now: u64, last: u64, alerted: &mut u8) -> Optio
     })
 }
 
+/// aide-overdue (0.7.0): DEFCON 3 once no vh-aide line came from the host for
+/// aide_overdue_hours, DEFCON 2 at twice that; each once until lines come again.
+fn aide_overdue(cfg: &Config, now: u64, last: u64, alerted: &mut u8) -> Option<Ev> {
+    if cfg.aide_overdue_hours == 0 {
+        return None;
+    }
+    let limit = cfg.aide_overdue_hours * 3600;
+    let age = now.saturating_sub(last);
+    let level = if age > 2 * limit { 2 } else if age > limit { 3 } else {
+        *alerted = 0;
+        return None;
+    };
+    if *alerted != 0 && *alerted <= level {
+        return None;
+    }
+    *alerted = level;
+    Some(Ev {
+        level,
+        rule: "aide-overdue",
+        key: String::new(),
+        host: cfg.host_name.clone(),
+        text: format!("no vh-aide line from {} for {} h: vh-aide.timer stopped, AIDE hangs, or the host's forwarding broke", cfg.host_name, age / 3600),
+    })
+}
+
 fn run_replay(cfg: &Config, file: &str) {
     let f = std::fs::File::open(file).unwrap_or_else(|e| die(&format!("{file}: {e}")));
     let mut rules = Rules::new(cfg);
@@ -305,6 +335,7 @@ fn run_replay(cfg: &Config, file: &str) {
     for line in std::io::BufReader::new(f).lines().map_while(Result::ok) {
         let ts = rules::split(&line).and_then(|l| util::parse_rfc3339(l.ts)).unwrap_or(0);
         rules.process(&line, ts, &mut evs);
+        rules.due(ts, &mut evs);
         for (rule, key, _) in rules.clears.drain(..) {
             println!("CLEAR    {rule:<20} {key}");
         }
@@ -314,6 +345,14 @@ fn run_replay(cfg: &Config, file: &str) {
                 shown += 1;
                 println!("DEFCON {} {:<20} {:<16} {}", ev.level, ev.rule, ev.key, ev.text);
             }
+        }
+    }
+    rules.due(u64::MAX, &mut evs);
+    for ev in evs.drain(..) {
+        *counts.entry((ev.level, ev.rule)).or_default() += 1;
+        if ev.level <= 3 && shown < 200 {
+            shown += 1;
+            println!("DEFCON {} {:<20} {:<16} {}", ev.level, ev.rule, ev.key, ev.text);
         }
     }
     println!("\nlevel  rule                 count");

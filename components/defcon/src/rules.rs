@@ -47,7 +47,20 @@ pub const HANDLED_PROGRAMS: &[&str] = &[
     "kernel", "sshd", "sshd-session", "sshd-auth", "sudo", "su", "vh-view", "passwd", "chpasswd",
     "gpasswd", "groupadd", "groupmod", "groupdel", "useradd", "adduser", "usermod", "vh-disk",
     "vh-updates", "userdel", "deluser", "named", "znc", "dnscheck", "vh-backup-export",
-    "caddy-access", "opencanary", "heartbeat",
+    "caddy-access", "opencanary", "heartbeat", "audispd", "vh-phase", "vh-aide", "vh-incus", "vh-wg",
+    "systemd", "vh-backup-pull", "vh-fix",
+];
+
+/// systemd units whose stop or failure matters (SR-08, 0.7.0): (unit prefix, DEFCON outside a
+/// change window). Security plumbing at 2 (logging, the watches, the firewall, defcon); the
+/// services at 3. Any other unit's stop is DEFCON 5 (recorded only).
+const UNITS_WATCHED: &[(&str, u8)] = &[
+    ("rsyslog.service", 2), ("heartbeat.timer", 2), ("auditd.service", 2), ("nftables.service", 2),
+    ("defcon.service", 2), ("defcon-heartbeat.timer", 2), ("apparmor.service", 2), ("vh-aide.timer", 2),
+    ("vh-incus-events.service", 2), ("vh-wgcheck.timer", 2), ("systemd-journald.service", 2),
+    ("ssh.service", 3), ("caddy.service", 3), ("named.service", 3), ("znc.service", 3),
+    ("opencanary.service", 3), ("smbd.service", 3), ("incus.service", 3), ("wg-quick@", 3),
+    ("vh-diskcheck.timer", 3), ("vh-ct-update.timer", 3), ("vh-backup-export.timer", 3), ("dnscheck.timer", 3),
 ];
 
 pub fn own(l: &Line) -> bool {
@@ -73,6 +86,83 @@ pub struct Rules {
     pub last_disk: Option<u64>,
     /// last vh-updates line from host_name (updates-check-overdue, 0.5.1)
     pub last_updates: Option<u64>,
+    /// last vh-aide line from host_name (aide-overdue, 0.7.0)
+    pub last_aide: Option<u64>,
+    /// vh-phase change windows from host_name: (phase, start, end) by the lines' own epoch
+    /// times (t=), the last 3 h (0.7.0)
+    windows_chg: Vec<(String, u64, Option<u64>)>,
+    /// the audit event being assembled (SYSCALL, then its PATH lines, then PROCTITLE)
+    audit_cur: Option<AuditEv>,
+    /// complete watch events held until the change windows around them are known: the
+    /// vh-phase lines are in another file and may be read a poll later (arrival, event)
+    audit_held: VecDeque<(u64, AuditEv)>,
+    /// other events scored by change window (vh-incus, systemd), held like the audit events:
+    /// (arrival, event time, (level, rule) outside, (level, rule) inside, key, host, text)
+    win_held: VecDeque<WinEv>,
+}
+
+type WinEv = (u64, u64, (u8, &'static str), (u8, &'static str), String, String, String);
+
+/// One audit watch event (14-integrity): the SYSCALL record with a "vh-<group>:<where>" key
+/// and the paths of its PATH records.
+#[derive(Clone, Debug)]
+pub struct AuditEv {
+    serial: String,
+    t: u64,
+    group: String,
+    place: String,
+    op: String,
+    ok: bool,
+    comm: String,
+    exe: String,
+    uid: String,
+    auid: String,
+    paths: Vec<String>,
+}
+
+/// An audit record's field: quoted, or bare (untrusted strings the kernel hex-encodes:
+/// name, comm, exe, key, proctitle), "" when absent.
+fn audit_field(msg: &str, k: &str) -> String {
+    let pat = format!("{k}=");
+    let mut from = 0;
+    while let Some(i) = msg[from..].find(&pat) {
+        let at = from + i;
+        if at == 0 || msg.as_bytes()[at - 1] == b' ' {
+            let v = &msg[at + pat.len()..];
+            if let Some(rest) = v.strip_prefix('"') {
+                return rest.split('"').next().unwrap_or("").to_string();
+            }
+            let w = v.split_whitespace().next().unwrap_or("");
+            let w = w.trim_end_matches(['\'', ':']);
+            if w.len() >= 2 && w.len() % 2 == 0 && w.bytes().all(|b| b.is_ascii_hexdigit())
+                && matches!(k, "name" | "comm" | "exe" | "key" | "proctitle") {
+                let bytes: Vec<u8> = (0..w.len()).step_by(2).filter_map(|j| u8::from_str_radix(&w[j..j + 2], 16).ok()).collect();
+                return String::from_utf8_lossy(&bytes).replace('\0', " ");
+            }
+            return w.to_string();
+        }
+        from = at + pat.len();
+    }
+    String::new()
+}
+
+/// The syscalls a "-p wa" watch reports, by audit arch (x86_64, aarch64).
+fn syscall_name(arch: &str, nr: &str) -> String {
+    let n: u32 = nr.parse().unwrap_or(u32::MAX);
+    let x86 = [(2, "open"), (257, "openat"), (85, "creat"), (82, "rename"), (264, "renameat"), (316, "renameat2"),
+        (87, "unlink"), (263, "unlinkat"), (84, "rmdir"), (83, "mkdir"), (258, "mkdirat"), (86, "link"), (265, "linkat"),
+        (88, "symlink"), (266, "symlinkat"), (90, "chmod"), (91, "fchmod"), (268, "fchmodat"), (452, "fchmodat2"),
+        (92, "chown"), (93, "fchown"), (94, "lchown"), (260, "fchownat"), (188, "setxattr"), (189, "lsetxattr"),
+        (190, "fsetxattr"), (197, "removexattr"), (199, "fremovexattr"), (76, "truncate"), (77, "ftruncate"),
+        (132, "utime"), (235, "utimes"), (280, "utimensat"), (133, "mknod"), (259, "mknodat"),
+        (227, "clock_settime"), (164, "settimeofday")];
+    let arm = [(56, "openat"), (38, "renameat"), (276, "renameat2"), (35, "unlinkat"), (34, "mkdirat"), (37, "linkat"),
+        (36, "symlinkat"), (52, "fchmod"), (53, "fchmodat"), (452, "fchmodat2"), (54, "fchownat"), (55, "fchown"),
+        (5, "setxattr"), (6, "lsetxattr"), (7, "fsetxattr"), (14, "removexattr"), (16, "fremovexattr"),
+        (45, "truncate"), (46, "ftruncate"), (88, "utimensat"), (33, "mknodat"),
+        (112, "clock_settime"), (170, "settimeofday")];
+    let table: &[(u32, &str)] = match arch { "c000003e" => &x86, "c00000b7" => &arm, _ => &[] };
+    table.iter().find(|(k, _)| *k == n).map(|(_, v)| v.to_string()).unwrap_or_else(|| format!("syscall {nr}"))
 }
 
 /// The only rules a CLEAR may close: condition alerts, never a security rule.
@@ -95,6 +185,11 @@ impl Rules {
             clears: Vec::new(),
             last_disk: None,
             last_updates: None,
+            last_aide: None,
+            windows_chg: Vec::new(),
+            audit_cur: None,
+            audit_held: VecDeque::new(),
+            win_held: VecDeque::new(),
         }
     }
 
@@ -151,6 +246,276 @@ impl Rules {
             }
             "REBOOT-PENDING" => push(3, "host-reboot-pending", "host", format!("{host} needs a reboot: {text}")),
             "APPLIED" | "OK" | "SKIPPED" => push(5, "container-updates-ok", role, text),
+            _ => {}
+        }
+    }
+
+    fn from_host(&self, host: &str) -> bool {
+        !self.cfg.host_name.is_empty() && host == self.cfg.host_name
+    }
+
+    /// vh-phase (14-integrity), only from host_name: "START|END phase=P action=A t=EPOCH".
+    /// A START opens a change window, the END closes it; DEFCON 5 change-window events keep
+    /// the record. A container's forged line is ignored (its records come from its own name).
+    fn vh_phase(&mut self, host: &str, msg: &str, push: &mut impl FnMut(u8, &'static str, &str, String)) {
+        if !self.from_host(host) {
+            return;
+        }
+        let f = |k: &str| msg.split_whitespace().find_map(|w| w.strip_prefix(&format!("{k}=") as &str)).unwrap_or("").to_string();
+        let (phase, t) = (f("phase"), f("t").parse::<u64>().unwrap_or(0));
+        if phase.is_empty() || t == 0 {
+            return;
+        }
+        match msg.split_whitespace().next().unwrap_or("") {
+            "START" => self.windows_chg.push((phase.clone(), t, None)),
+            "END" => {
+                if let Some(w) = self.windows_chg.iter_mut().rev().find(|w| w.0 == phase && w.2.is_none()) {
+                    w.2 = Some(t);
+                }
+            }
+            _ => return,
+        }
+        self.windows_chg.retain(|w| w.1 + 3 * 3600 > t);
+        push(5, "change-window", &phase, sanitize(msg));
+    }
+
+    /// Was epoch time `t` inside a change window? From 5 s before a START to 10 s after its
+    /// END (audit records are written as the syscall returns); a START without an END counts
+    /// for 2 h.
+    fn in_window(&self, t: u64) -> Option<String> {
+        self.windows_chg.iter().find(|(_, s, e)| t + 5 >= *s && t <= e.map_or(s + 7200, |e| e + 10)).map(|w| w.0.clone())
+    }
+
+    /// audispd (14-integrity: audispd's syslog plugin on the host), only from host_name.
+    /// SYSCALL with a "vh-<group>:<where>" key + its PATH lines -> after 15 s (the change
+    /// windows are known by then) file-changed (DEFCON 2), or file-changed-planned (4) inside
+    /// a vh-phase window. CONFIG_CHANGE res=0 (a rule change refused: the rules are locked)
+    /// -> audit-locked-change (2); a watch removed (its directory deleted) -> audit-rule-removed
+    /// (2, 4 in a window); the daemon's end -> auditd-stopped (3; 2 when it aborted).
+    fn audit(&mut self, host: &str, msg: &str, now: u64, push: &mut impl FnMut(u8, &'static str, &str, String)) {
+        if !self.from_host(host) {
+            return;
+        }
+        let msg = msg.trim_start();
+        let typ = msg.strip_prefix("type=").and_then(|r| r.split_whitespace().next()).unwrap_or("");
+        let hdr = audit_field(msg, "msg");
+        let inner = hdr.strip_prefix("audit(").unwrap_or("");
+        let (t, serial) = inner.split_once(':').map(|(a, b)| (a, b.trim_end_matches(')').trim_end_matches(':'))).unwrap_or(("", ""));
+        let t: u64 = t.split('.').next().unwrap_or("").parse().unwrap_or(now);
+        let serial = serial.trim_end_matches(')').to_string();
+        if self.audit_cur.as_ref().is_some_and(|c| c.serial != serial) {
+            let c = self.audit_cur.take().unwrap();
+            self.audit_held.push_back((now, c));
+        }
+        match typ {
+            "SYSCALL" => {
+                let key = audit_field(msg, "key");
+                let Some((group, place)) = key.strip_prefix("vh-").and_then(|k| k.split_once(':')) else { return };
+                self.audit_cur = Some(AuditEv {
+                    serial, t, group: group.to_string(), place: place.to_string(),
+                    op: syscall_name(&audit_field(msg, "arch"), &audit_field(msg, "syscall")),
+                    ok: audit_field(msg, "success") != "no",
+                    comm: audit_field(msg, "comm"), exe: audit_field(msg, "exe"),
+                    uid: audit_field(msg, "uid"), auid: audit_field(msg, "auid"), paths: Vec::new(),
+                });
+            }
+            "PATH" => {
+                if let Some(c) = self.audit_cur.as_mut().filter(|c| c.serial == serial) {
+                    let name = audit_field(msg, "name");
+                    if audit_field(msg, "nametype") != "PARENT" && !name.is_empty() && !c.paths.contains(&name) && c.paths.len() < 8 {
+                        c.paths.push(name);
+                    }
+                }
+            }
+            "PROCTITLE" => {
+                if let Some(c) = self.audit_cur.take_if(|c| c.serial == serial) {
+                    self.audit_held.push_back((now, c));
+                }
+            }
+            "CONFIG_CHANGE" => {
+                let (op, res) = (audit_field(msg, "op"), audit_field(msg, "res"));
+                let text = sanitize(msg);
+                if res == "0" {
+                    push(2, "audit-locked-change", &op, format!("an audit rule or setting change was refused on {host} (op={op}; the rules are locked until reboot): {text}"));
+                } else if op == "remove_rule" {
+                    let level = if self.in_window(t).is_some() { 4 } else { 2 };
+                    push(level, "audit-rule-removed", &audit_field(msg, "key"),
+                        format!("an audit watch on {host} was removed (its directory was deleted or replaced: a container rebuilt?): {text}"));
+                }
+            }
+            "DAEMON_END" | "DAEMON_ABORT" => {
+                let level = if typ == "DAEMON_ABORT" { 2 } else { 3 };
+                push(level, "auditd-stopped", "", format!("auditd on {host} stopped ({typ}): file watches are blind until it runs again: {}", sanitize(msg)));
+            }
+            _ => {}
+        }
+    }
+
+    /// The held audit events whose 15 s are up (`now` = u64::MAX: all of them), scored.
+    pub fn due(&mut self, now: u64, out: &mut Vec<Ev>) {
+        self.due_win(now, out);
+        if now == u64::MAX {
+            if let Some(c) = self.audit_cur.take() {
+                self.audit_held.push_back((0, c));
+            }
+        }
+        while self.audit_held.front().is_some_and(|(at, _)| now == u64::MAX || at + 15 <= now) {
+            let (_, e) = self.audit_held.pop_front().unwrap();
+            let win = self.in_window(e.t);
+            if e.group == "time" {
+                // 0.7.0 (SR-08): the clock set (clock_settime/settimeofday: only root on the host
+                // can; containers lack CAP_SYS_TIME). The time daemons stepping it: 4
+                let daemon = ["/usr/lib/systemd/systemd-timesyncd", "/usr/sbin/chronyd", "/usr/sbin/ntpd"].contains(&e.exe.as_str());
+                let (level, rule) = if win.is_some() || daemon { (4, "clock-set-expected") } else { (2, "clock-set") };
+                out.push(Ev { level, rule, key: e.place.clone(), host: self.cfg.host_name.clone(),
+                    text: format!("the clock on {} was set ({}) by comm={} exe={} auid={}: log times around now are suspect",
+                        e.place, e.op, sanitize(&e.comm), sanitize(&e.exe), e.auid) });
+                continue;
+            }
+            let (level, rule) = if win.is_some() { (4, "file-changed-planned") } else { (2, "file-changed") };
+            let paths = if e.paths.is_empty() { "?".to_string() } else { e.paths.iter().map(|p| sanitize(p)).collect::<Vec<_>>().join(" ") };
+            let who = if e.uid.parse::<u64>().is_ok_and(|u| u >= 100000) && e.place != "host" { " (a container user)" } else { "" };
+            out.push(Ev {
+                level, rule,
+                key: format!("{}:{}", e.place, e.group),
+                host: self.cfg.host_name.clone(),
+                text: format!("{} files on {} changed: {} ({}{}) by comm={} exe={} uid={}{} auid={}{}",
+                    e.group, e.place, paths, e.op, if e.ok { "" } else { ", refused" }, sanitize(&e.comm), sanitize(&e.exe),
+                    e.uid, who, e.auid, win.map(|w| format!(" during {}", sanitize(&w))).unwrap_or_default()),
+            });
+        }
+    }
+
+    fn hold(&mut self, now: u64, t: u64, out: (u8, &'static str), inn: (u8, &'static str), key: String, host: &str, text: String) {
+        self.win_held.push_back((now, t, out, inn, key, host.to_string(), text));
+    }
+
+    /// The held window-scored events (vh-incus, systemd) whose 15 s are up.
+    fn due_win(&mut self, now: u64, out: &mut Vec<Ev>) {
+        while self.win_held.front().is_some_and(|w| now == u64::MAX || w.0 + 15 <= now) {
+            let (_, t, o, i, key, host, text) = self.win_held.pop_front().unwrap();
+            let win = self.in_window(t);
+            let (level, rule) = if win.is_some() { i } else { o };
+            let text = match win { Some(w) => format!("{text} (during {})", sanitize(&w)), None => text };
+            out.push(Ev { level, rule, key, host, text });
+        }
+    }
+
+    /// vh-incus (SR-08, 0.7.0; vh-incus-events on the host: `incus monitor --type=lifecycle`),
+    /// only from host_name: "EVENT action=A source=S user=U t=EPOCH". Instances created,
+    /// deleted, renamed or reconfigured, profiles, networks, storage, the server config, a
+    /// trusted certificate: incus-change (2; 4 in a change window). Instances started or
+    /// stopped: incus-instance-state (3; 4). Anything else (snapshots, file pushes, logs): 5.
+    fn vh_incus(&mut self, host: &str, msg: &str, now: u64) {
+        if !self.from_host(host) {
+            return;
+        }
+        let f = |k: &str| msg.split_whitespace().find_map(|w| w.strip_prefix(&format!("{k}=") as &str)).unwrap_or("").to_string();
+        let (action, source, t) = (f("action"), f("source"), f("t").parse::<u64>().unwrap_or(now));
+        if action.is_empty() {
+            return;
+        }
+        let a = action.as_str();
+        let change = ["instance-created", "instance-deleted", "instance-renamed", "instance-updated", "instance-restored",
+            "certificate-created", "certificate-updated", "config-updated", "image-created"].contains(&a)
+            || ["profile-", "network-", "storage-pool-", "storage-volume-", "project-", "network-acl-", "network-zone-"].iter().any(|p| a.starts_with(p))
+            && !a.ends_with("-snapshot-created");
+        let state = ["instance-started", "instance-stopped", "instance-restarted", "instance-shutdown", "instance-paused", "instance-resumed"].contains(&a);
+        let (o, i) = if change { ((2, "incus-change"), (4, "incus-change-planned")) }
+            else if state { ((3, "incus-instance-state"), (4, "incus-change-planned")) }
+            else { ((5, "incus-event"), (5, "incus-event")) };
+        let text = format!("Incus on {host}: {} {} (by {})", sanitize(&action), sanitize(&source), sanitize(&f("user")));
+        self.hold(now, t, o, i, format!("{a}:{}", sanitize(&source)), host, text);
+    }
+
+    /// systemd (SR-08, 0.7.0): "Stopped <unit> ..." or "<unit>: Failed with result ...", from
+    /// any host (50-forward.conf forwards only these two forms). A unit in UNITS_WATCHED:
+    /// service-stopped / service-failed at its level (4 in a change window: a phase or update
+    /// restarting it); any other unit: 5.
+    fn systemd(&mut self, host: &str, ts: &str, msg: &str, now: u64) {
+        let msg = msg.trim_start();
+        let (unit, failed) = if let Some(r) = msg.strip_prefix("Stopped ") {
+            (r.split_whitespace().next().unwrap_or(""), false)
+        } else if let Some((u, _)) = msg.split_once(": Failed with result") {
+            (u, true)
+        } else {
+            return;
+        };
+        let level = UNITS_WATCHED.iter().find(|(p, _)| unit.starts_with(p)).map_or(5, |(_, l)| *l);
+        let rule = if failed { "service-failed" } else { "service-stopped" };
+        let t = crate::util::parse_rfc3339(ts).unwrap_or(now);
+        let text = format!("{} {} on {host}: {}", unit, if failed { "failed" } else { "stopped" }, sanitize(msg));
+        let inn = if level == 5 { (5, rule) } else { (4, "service-stopped-planned") };
+        self.hold(now, t, (level, rule), inn, format!("{host}:{unit}"), host, text);
+    }
+
+    /// vh-backup-pull (SR-11, 0.7.0; 11-backup's forced command vh-backup-serve on the host,
+    /// after rrsync exits): "OK user=U from=IP rc=0" -> backup-pull (5: main resets
+    /// backup-overdue); "FAILED ... rc=N" -> backup-pull-failed (3). Only from host_name (when set).
+    fn vh_backup_pull(&self, host: &str, msg: &str, push: &mut impl FnMut(u8, &'static str, &str, String)) {
+        if !self.cfg.host_name.is_empty() && host != self.cfg.host_name {
+            return;
+        }
+        let f = |k: &str| msg.split_whitespace().find_map(|w| w.strip_prefix(&format!("{k}=") as &str)).unwrap_or("").to_string();
+        let (user, ip) = (f("user"), f("from"));
+        match msg.split_whitespace().next().unwrap_or("") {
+            "OK" => push(5, "backup-pull", &ip, format!("backup pull by {} from {ip} completed (rrsync exit 0)", sanitize(&user))),
+            "FAILED" => push(3, "backup-pull-failed", &ip, format!("a backup pull by {} from {ip} failed (rrsync exit {}): the puller retries; see its own alert",
+                sanitize(&user), sanitize(&f("rc")))),
+            _ => {}
+        }
+    }
+
+    /// vh-fix (0.7.0): a production fix set's rollback timer fired (`ROLLBACK <path> restored
+    /// from <backup> (no --confirm)`, ~/cluster_docs/fixes/2026-12-04-*): the change was undone
+    /// because nobody confirmed it -> fix-rollback (3). Only from host_name.
+    fn vh_fix(&self, host: &str, msg: &str, push: &mut impl FnMut(u8, &'static str, &str, String)) {
+        if !self.from_host(host) {
+            return;
+        }
+        let mut w = msg.split_whitespace();
+        if w.next() == Some("ROLLBACK") {
+            let path = sanitize(w.next().unwrap_or("?"));
+            push(3, "fix-rollback", &path, format!("a fix set's rollback timer put {path} back (no --confirm in time): its change is undone"));
+        }
+    }
+
+    /// vh-wg (SR-08, 0.7.0; vh-wgcheck on the host every minute), only from host_name:
+    /// UNEXPECTED (a peer the config doesn't have) -> wg-peer-unexpected (2); CHANGED (a
+    /// configured peer's allowed IPs differ) -> wg-peer-changed (2); MISSING -> wg-peer-missing
+    /// (3); OK -> 5.
+    fn vh_wg(&mut self, host: &str, msg: &str, push: &mut impl FnMut(u8, &'static str, &str, String)) {
+        if !self.from_host(host) {
+            return;
+        }
+        let f = |k: &str| msg.split_whitespace().find_map(|w| w.strip_prefix(&format!("{k}=") as &str)).unwrap_or("").to_string();
+        let text = sanitize(msg);
+        match msg.split_whitespace().next().unwrap_or("") {
+            "UNEXPECTED" => push(2, "wg-peer-unexpected", &f("peer"), format!("a WireGuard peer that isn't in the config is on {host}: {text}: someone with root added a way in")),
+            "CHANGED" => push(2, "wg-peer-changed", &f("peer"), format!("a WireGuard peer's allowed IPs on {host} differ from the config: {text}")),
+            "MISSING" => push(3, "wg-peer-missing", &f("peer"), format!("a configured WireGuard peer is missing on {host}: {text}")),
+            "OK" => push(5, "wg-ok", "", text),
+            _ => {}
+        }
+    }
+
+    /// vh-aide (14-integrity), only from host_name: CHANGED -> aide-diff (2); BASELINE with
+    /// accepted>0 from a phase -> aide-accepted (4); FAILED -> aide-failed (3); ACCEPTED, OK
+    /// -> aide-ok (5). Any line resets aide-overdue.
+    fn vh_aide(&mut self, host: &str, msg: &str, now: u64, push: &mut impl FnMut(u8, &'static str, &str, String)) {
+        if !self.from_host(host) {
+            return;
+        }
+        self.last_aide = Some(now);
+        let f = |k: &str| msg.split_whitespace().find_map(|w| w.strip_prefix(&format!("{k}=") as &str)).unwrap_or("").to_string();
+        let text = sanitize(msg);
+        match msg.split_whitespace().next().unwrap_or("") {
+            "CHANGED" => push(2, "aide-diff", &format!("{}:{}", f("where"), f("path")),
+                format!("AIDE: a file changed that no package update explains, on {}: {text}", f("where"))),
+            "BASELINE" if f("accepted").parse::<u64>().unwrap_or(0) > 0 =>
+                push(4, "aide-accepted", &f("reason"), format!("AIDE re-baselined after a change on purpose: {text}")),
+            "FAILED" => push(3, "aide-failed", &f("stage"), format!("the AIDE run on {host} failed: {text}")),
+            "ACCEPTED" | "OK" | "BASELINE" => push(5, "aide-ok", &f("where"), text),
             _ => {}
         }
     }
@@ -505,6 +870,14 @@ impl Rules {
                 "usermod" => self.usermod(l.host, l.msg, &mut push),
                 "vh-disk" => self.vh_disk(l.host, l.msg, now, &mut push),
                 "vh-updates" => self.vh_updates(l.host, l.msg, now, &mut push),
+                "audispd" => self.audit(l.host, l.msg, now, &mut push),
+                "vh-phase" => self.vh_phase(l.host, l.msg, &mut push),
+                "vh-aide" => self.vh_aide(l.host, l.msg, now, &mut push),
+                "vh-incus" => self.vh_incus(l.host, l.msg, now),
+                "vh-wg" => self.vh_wg(l.host, l.msg, &mut push),
+                "vh-backup-pull" => self.vh_backup_pull(l.host, l.msg, &mut push),
+                "vh-fix" => self.vh_fix(l.host, l.msg, &mut push),
+                "systemd" => self.systemd(l.host, l.ts, l.msg, now),
                 "userdel" | "deluser" => self.userdel(l.host, l.msg, &mut push),
                 "named" => self.named(l.msg, now, &mut push),
                 "znc" => {
@@ -570,6 +943,16 @@ impl Rules {
             if is_unicast(dst, kv(msg, "MAC").unwrap_or("")) {
                 push(2, "honeypot-to-host", &src, format!("the honeypot {src} sent the HOST {dst} {proto}/{dpt}: a compromised honeypot probing its way out — investigate now"));
             }
+        } else if let Some(i) = msg.find(": segfault at ").or_else(|| msg.find(": general protection")).or_else(|| msg.find(" trap invalid opcode")) {
+            // 0.7.0 (SR-08): a process crashed (the host's kernel log: host and containers share
+            // the kernel). Once is a bug (3); 3 crashes of the same program in 10 min look like
+            // an exploit being tuned (2)
+            let head = msg[..i].trim_start_matches("traps: ");
+            let comm = head.split('[').next().unwrap_or("?").to_string();
+            push(3, "process-crashed", &comm, format!("{comm} crashed: {}", sanitize(msg)));
+            if self.crosses("crash-burst", &comm, now, 600, 3) {
+                push(2, "crash-burst", &comm, format!("{comm} crashed 3 times in 10 min: an exploit being tried? {}", sanitize(msg)));
+            }
         } else if msg.starts_with("FWD-DROP:") {
             let unicast = is_unicast(dst, kv(msg, "MAC").unwrap_or(""));
             // 0.6.0 (SR-18): an IPv6 link-local source can only be on a local link, and only
@@ -592,13 +975,15 @@ impl Rules {
     }
 
     fn sshd(&self, msg: &str, push: &mut impl FnMut(u8, &'static str, &str, String)) {
-        // a backup pull: the pull user's session ran to its end (main tracks backup-overdue)
+        // the pull user's SSH session ended: recorded only. Since 0.7.0 (SR-11) a pull counts
+        // (backup-pull, which resets backup-overdue) only on vh-backup-pull's OK line: rrsync's
+        // own exit status, not a clean disconnect after a failed transfer
         let pu = &self.cfg.backup_pull_user;
         if !pu.is_empty() {
             if let Some(rest) = msg.strip_prefix("Disconnected from user ") {
                 if rest.split(' ').next() == Some(pu.as_str()) {
                     let ip = first_ipv4(rest).unwrap_or("").to_string();
-                    push(5, "backup-pull", &ip, format!("backup pull by {pu} from {ip} completed"));
+                    push(5, "backup-session", &ip, format!("backup pull session by {pu} from {ip} ended"));
                     return;
                 }
             }
@@ -786,15 +1171,31 @@ mod tests {
             "2026-12-03T02:31:00+00:00 irc vh-backup-export: ok 41234567 bytes, manifest 1a2b",
             "2026-12-03T03:00:01+00:00 irc sshd: Disconnected from user vhbackup 10.20.0.5 port 40000",
             "2026-12-03T03:00:01+00:00 irc sshd: Disconnected from user admin 10.20.0.2 port 40001",
+            "2026-12-03T03:00:01+00:00 irc vh-backup-pull: OK user=vhbackup from=10.20.0.5 rc=0",
+            "2026-12-03T03:05:01+00:00 irc vh-backup-pull: FAILED user=vhbackup from=10.20.0.5 rc=23",
         ]);
         assert_eq!((e[0].rule, e[0].level, e[0].key.as_str()), ("backup-export-failed", 2, "irc"));
         assert!(e[0].text.contains("incus exec www tar exited 2"));
         assert_eq!((e[1].rule, e[1].level), ("backup-export-ok", 5));
-        assert_eq!((e[2].rule, e[2].level, e[2].key.as_str()), ("backup-pull", 5, "10.20.0.5"));
-        assert_eq!(e.len(), 3, "another user's disconnect is not a pull: {e:?}");
+        // SR-11: the disconnect is a session (recorded), the pull is rrsync's exit status
+        assert_eq!((e[2].rule, e[2].level, e[2].key.as_str()), ("backup-session", 5, "10.20.0.5"));
+        assert_eq!((e[3].rule, e[3].level, e[3].key.as_str()), ("backup-pull", 5, "10.20.0.5"));
+        assert_eq!((e[4].rule, e[4].level), ("backup-pull-failed", 3));
+        assert_eq!(e.len(), 5, "another user's disconnect is not a pull: {e:?}");
         // no pull user configured: no pull events at all
         let e = run_cfg(cfg_lab(), &["2026-12-03T03:00:01+00:00 irc sshd: Disconnected from user vhbackup 10.20.0.5 port 40000"]);
         assert!(e.is_empty());
+    }
+    #[test]
+    fn fix_rollback() {
+        // verbatim (lab, 2026-12-04: the fix set's arm_rollback fired), and the same from a container
+        let e = run_cfg(Config { host_name: "irc".into(), ..cfg_lab() }, &[
+            "2026-12-04T17:02:11+00:00 irc vh-fix: ROLLBACK /tmp/rb restored from /tmp/rb.bak (no --confirm)",
+            "2026-12-04T17:02:11+00:00 www vh-fix: ROLLBACK /etc/nftables.conf restored from /x (no --confirm)",
+            "2026-12-04T17:02:12+00:00 irc vh-fix: something else",
+        ]);
+        assert_eq!(e.len(), 1, "only the host's ROLLBACK line: {e:?}");
+        assert_eq!((e[0].rule, e[0].level, e[0].key.as_str()), ("fix-rollback", 3, "/tmp/rb"));
     }
     #[test]
     fn own_lines_raise_nothing() {
@@ -927,7 +1328,7 @@ mod tests {
             ("ssh-fail-untrusted", 2, "203.0.113.52"),
             ("ssh-fail-untrusted", 2, "203.0.113.53"),
             ("ssh-fail-untrusted", 2, "203.0.113.54"),
-            ("backup-pull", 5, "10.20.0.5"),
+            ("backup-session", 5, "10.20.0.5"),
             ("ssh-login-untrusted", 1, "203.0.113.55"),
         ]);
     }
@@ -1287,4 +1688,196 @@ mod tests {
         assert_eq!(e.len(), 1);
         assert_eq!(e[0].level, 2);
     }
+
+    // 14-integrity (0.7.0): verbatim audispd lines from the lab (sed -i in www, 2026-12-04)
+    const SED_EVENT: [&str; 5] = [
+        r#"irc audispd:  type=SYSCALL msg=audit(1796416554.873:364): arch=c000003e syscall=257 success=yes exit=4 a0=ffffffffffffff9c a1=55791da08170 a2=c2 a3=180 items=2 ppid=172780 pid=172783 auid=4294967295 uid=1000000 gid=1000000 euid=1000000 suid=1000000 fsuid=1000000 egid=1000000 sgid=1000000 fsgid=1000000 tty=(none) ses=4294967295 comm="sed" exe="/usr/bin/sed" subj=incus-www_</var/lib/incus>//&:incus-www_<var-lib-incus>:unconfined key="vh-sudo:www" ARCH=x86_64 SYSCALL=openat AUID="unset" UID="unknown(1000000)" GID="unknown(1000000)" EUID="unknown(1000000)" SUID="unknown(1000000)" FSUID="unknown(1000000)" EGID="unknown(1000000)" SGID="unknown(1000000)" FSGID="unknown(1000000)""#,
+        r#"irc audispd:  type=CWD msg=audit(1796416554.873:364): cwd="/root""#,
+        r#"irc audispd:  type=PATH msg=audit(1796416554.873:364): item=0 name="/etc/sudoers.d/" inode=398759 dev=08:01 mode=040755 ouid=0 ogid=0 rdev=00:00 nametype=PARENT cap_fp=0 cap_fi=0 cap_fe=0 cap_fver=0 cap_frootid=0 OUID="root" OGID="root""#,
+        r#"irc audispd:  type=PATH msg=audit(1796416554.873:364): item=1 name="/etc/sudoers.d/sedRXFaBP" inode=434430 dev=08:01 mode=0100600 ouid=0 ogid=0 rdev=00:00 nametype=CREATE cap_fp=0 cap_fi=0 cap_fe=0 cap_fver=0 cap_frootid=0 OUID="root" OGID="root""#,
+        r#"irc audispd:  type=PROCTITLE msg=audit(1796416554.873:364): proctitle=736564002D6900732F2320782F2320792F002F6574632F7375646F6572732E642F7A7A2D70726F6F66"#,
+    ];
+
+    fn feed(r: &mut Rules, lines: &[&str], now: u64, out: &mut Vec<Ev>) {
+        for s in lines {
+            r.process(&format!("2026-12-04T20:35:54+00:00 {s}"), now, out);
+        }
+    }
+
+    #[test]
+    fn audit_watch_event_pages_after_the_hold() {
+        let cfg = Config { host_name: "irc".into(), ..cfg_lab() };
+        let mut r = Rules::new(&cfg);
+        let mut out = Vec::new();
+        feed(&mut r, &SED_EVENT, 1000, &mut out);
+        r.due(1010, &mut out);
+        assert!(out.is_empty(), "held 15 s: {out:?}");
+        r.due(1015, &mut out);
+        assert_eq!(out.len(), 1, "{out:?}");
+        let e = &out[0];
+        assert_eq!((e.level, e.rule, e.key.as_str()), (2, "file-changed", "www:sudo"));
+        assert!(e.text.contains("/etc/sudoers.d/sedRXFaBP") && e.text.contains("(openat)") && e.text.contains("comm=sed")
+            && e.text.contains("a container user") && !e.text.contains("/etc/sudoers.d/ "), "{}", e.text);
+    }
+
+    #[test]
+    fn audit_event_in_a_phase_window_is_planned_even_if_the_start_is_read_later() {
+        let cfg = Config { host_name: "irc".into(), ..cfg_lab() };
+        let mut r = Rules::new(&cfg);
+        let mut out = Vec::new();
+        feed(&mut r, &SED_EVENT, 1000, &mut out);
+        // the window's lines are in vh-phase.log, read a poll after audispd.log
+        feed(&mut r, &["irc vh-phase:  START phase=07-roles action=apply pid=9 t=1796416550"], 1002, &mut out);
+        feed(&mut r, &["irc vh-phase:  END phase=07-roles action=apply pid=9 rc=0 t=1796416560"], 1003, &mut out);
+        r.due(1020, &mut out);
+        let got: Vec<(u8, &str)> = out.iter().map(|e| (e.level, e.rule)).collect();
+        assert_eq!(got, vec![(5, "change-window"), (5, "change-window"), (4, "file-changed-planned")]);
+        assert!(out[2].text.contains("during 07-roles"));
+        // after the window (+10 s) the same write pages again
+        let late: Vec<String> = SED_EVENT.iter().map(|l| l.replace("1796416554.873:364", "1796416700.000:365")).collect();
+        out.clear();
+        feed(&mut r, &late.iter().map(|s| s.as_str()).collect::<Vec<_>>(), 1100, &mut out);
+        r.due(u64::MAX, &mut out);
+        assert_eq!(out.iter().map(|e| (e.level, e.rule)).collect::<Vec<_>>(), vec![(2, "file-changed")]);
+    }
+
+    #[test]
+    fn audit_lines_only_from_the_host() {
+        let cfg = Config { host_name: "irc".into(), ..cfg_lab() };
+        let mut r = Rules::new(&cfg);
+        let mut out = Vec::new();
+        let forged: Vec<String> = SED_EVENT.iter().map(|l| l.replacen("irc ", "www ", 1)).collect();
+        feed(&mut r, &forged.iter().map(|s| s.as_str()).collect::<Vec<_>>(), 1000, &mut out);
+        feed(&mut r, &["www vh-phase:  START phase=x action=apply t=1796416550"], 1000, &mut out);
+        r.due(u64::MAX, &mut out);
+        assert!(out.is_empty(), "{out:?}");
+    }
+
+    #[test]
+    fn audit_config_change_and_daemon() {
+        let cfg = Config { host_name: "irc".into(), ..cfg_lab() };
+        let mut r = Rules::new(&cfg);
+        let mut out = Vec::new();
+        feed(&mut r, &[
+            // the kernel's record for a refused rule change while locked (audit_enabled=2)
+            r#"irc audispd:  type=CONFIG_CHANGE msg=audit(1796420000.100:500): auid=1000 ses=5 subj=unconfined op=remove_rule audit_enabled=2 res=0 AUID="admin""#,
+            r#"irc audispd:  type=CONFIG_CHANGE msg=audit(1796420000.200:501): auid=4294967295 ses=4294967295 subj=unconfined op=remove_rule key="vh-keys:www" list=4 res=1 AUID="unset""#,
+            r#"irc audispd:  type=CONFIG_CHANGE msg=audit(1796420000.300:502): auid=4294967295 ses=4294967295 subj=unconfined op=add_rule key="vh-keys:www" list=4 res=1 AUID="unset""#,
+            r#"irc audispd:  type=DAEMON_END msg=audit(1796420001.000:503): op=terminate auid=0 uid=0 ses=4294967295 subj=unconfined pid=1 res=success AUID="root" UID="root""#,
+        ], 1000, &mut out);
+        let got: Vec<(u8, &str, &str)> = out.iter().map(|e| (e.level, e.rule, e.key.as_str())).collect();
+        assert_eq!(got, vec![(2, "audit-locked-change", "remove_rule"), (2, "audit-rule-removed", "vh-keys:www"), (3, "auditd-stopped", "")]);
+    }
+
+    #[test]
+    fn audit_field_decodes_hex_names() {
+        // a file name with a space: the kernel writes it hex-encoded
+        let m = "type=PATH msg=audit(1.2:3): item=1 name=2F6574632F612062 nametype=CREATE";
+        assert_eq!(audit_field(m, "name"), "/etc/a b");
+        assert_eq!(audit_field(m, "nametype"), "CREATE");
+        assert_eq!(audit_field("a uid=5 auid=7", "uid"), "5");
+        assert_eq!(audit_field("a auid=7 uid=5", "uid"), "5");
+    }
+
+    #[test]
+    fn vh_aide_lines() {
+        let cfg = Config { host_name: "irc".into(), ..cfg_lab() };
+        let mut r = Rules::new(&cfg);
+        let mut out = Vec::new();
+        feed(&mut r, &[
+            "irc vh-aide:  CHANGED where=www path=/usr/bin/zz-new change=added reason=not-dpkg",
+            "irc vh-aide:  ACCEPTED where=www path=/usr/bin/true change=changed reason=dpkg-verified",
+            "irc vh-aide:  OK entries=4210 accepted=1 paged=1",
+            "irc vh-aide:  BASELINE reason=phase:07-roles accepted=3",
+            "irc vh-aide:  BASELINE reason=phase:07-roles accepted=0",
+            "irc vh-aide:  FAILED stage=check reason=no-database",
+            "www vh-aide:  CHANGED where=www path=/x change=added reason=not-dpkg",
+        ], 1000, &mut out);
+        let got: Vec<(u8, &str)> = out.iter().map(|e| (e.level, e.rule)).collect();
+        assert_eq!(got, vec![(2, "aide-diff"), (5, "aide-ok"), (5, "aide-ok"), (4, "aide-accepted"), (5, "aide-ok"), (3, "aide-failed")]);
+        assert_eq!(r.last_aide, Some(1000));
+    }
+
+
+    // SR-08 (0.7.0)
+    #[test]
+    fn sr08_segfault_and_burst() {
+        let cfg = Config { host_name: "irc".into(), ..cfg_lab() };
+        let mut r = Rules::new(&cfg);
+        let mut out = Vec::new();
+        let seg = "irc kernel:  python3[95623]: segfault at 0 ip 00007f3c8a1b2c3d sp 00007ffd1e2f3a48 error 4 in libc.so.6[173c3d,7f3c8a065000+165000] likely on CPU 1 (core 1, socket 0)";
+        for t in [1000, 1100, 1200] {
+            feed(&mut r, &[seg], t, &mut out);
+        }
+        let got: Vec<(u8, &str, &str)> = out.iter().map(|e| (e.level, e.rule, e.key.as_str())).collect();
+        assert_eq!(got, vec![(3, "process-crashed", "python3"), (3, "process-crashed", "python3"), (3, "process-crashed", "python3"), (2, "crash-burst", "python3")]);
+    }
+
+    #[test]
+    fn sr08_systemd_units_and_windows() {
+        let cfg = Config { host_name: "irc".into(), ..cfg_lab() };
+        let mut r = Rules::new(&cfg);
+        let mut out = Vec::new();
+        let at = |ts: &str, s: &str| format!("{ts} {s}");
+        for l in [
+            at("2026-12-04T21:00:00+00:00", "www systemd:  Stopped heartbeat.timer - vanityhost heartbeat."),
+            at("2026-12-04T21:00:01+00:00", "znc systemd:  znc.service: Failed with result 'exit-code'."),
+            at("2026-12-04T21:00:02+00:00", "www systemd:  Stopped user@0.service - User Manager for UID 0."),
+            at("2026-12-04T21:00:03+00:00", "www systemd:  Started heartbeat.service - vanityhost heartbeat."),
+        ] {
+            r.process(&l, 1000, &mut out);
+        }
+        r.due(1015, &mut out);
+        let got: Vec<(u8, &str, &str)> = out.iter().map(|e| (e.level, e.rule, e.key.as_str())).collect();
+        assert_eq!(got, vec![(2, "service-stopped", "www:heartbeat.timer"), (3, "service-failed", "znc:znc.service"), (5, "service-stopped", "www:user@0.service")]);
+        // inside a phase window (by the line's own time): planned
+        out.clear();
+        let t0 = crate::util::parse_rfc3339("2026-12-04T21:10:00+00:00").unwrap();
+        feed(&mut r, &[&format!("irc vh-phase:  START phase=12-updates action=apply t={t0}")], 2000, &mut out);
+        r.process(&at("2026-12-04T21:10:05+00:00", "www systemd:  Stopped caddy.service - Caddy."), 2000, &mut out);
+        r.due(u64::MAX, &mut out);
+        assert_eq!(out.last().map(|e| (e.level, e.rule)), Some((4, "service-stopped-planned")));
+    }
+
+    #[test]
+    fn sr08_incus_events() {
+        let cfg = Config { host_name: "irc".into(), ..cfg_lab() };
+        let mut r = Rules::new(&cfg);
+        let mut out = Vec::new();
+        feed(&mut r, &[
+            "irc vh-incus:  EVENT action=instance-updated source=/1.0/instances/www user=root/unix t=1796420000",
+            "irc vh-incus:  EVENT action=instance-stopped source=/1.0/instances/znc user=root/unix t=1796420001",
+            "irc vh-incus:  EVENT action=instance-snapshot-created source=/1.0/instances/www/snapshots/s1 user=root/unix t=1796420002",
+            "irc vh-incus:  EVENT action=certificate-created source=/1.0/certificates/abc user=root/unix t=1796420003",
+            "irc vh-incus:  EVENT action=network-updated source=/1.0/networks/backnet user=root/unix t=1796420004",
+            "www vh-incus:  EVENT action=instance-deleted source=/1.0/instances/ns user=root/unix t=1796420005",
+        ], 1000, &mut out);
+        r.due(u64::MAX, &mut out);
+        let got: Vec<(u8, &str)> = out.iter().map(|e| (e.level, e.rule)).collect();
+        assert_eq!(got, vec![(2, "incus-change"), (3, "incus-instance-state"), (5, "incus-event"), (2, "incus-change"), (2, "incus-change")]);
+    }
+
+    #[test]
+    fn sr08_wireguard_and_clock() {
+        let cfg = Config { host_name: "irc".into(), ..cfg_lab() };
+        let mut r = Rules::new(&cfg);
+        let mut out = Vec::new();
+        feed(&mut r, &[
+            "irc vh-wg:  UNEXPECTED peer=AAAA= allowed=10.255.255.250/32 endpoint=(none)",
+            "irc vh-wg:  CHANGED peer=BBBB= allowed=0.0.0.0/0 want=10.110.0.2/32",
+            "irc vh-wg:  MISSING peer=CCCC=",
+            "irc vh-wg:  OK peers=2",
+            "www vh-wg:  UNEXPECTED peer=DDDD= allowed=x endpoint=y",
+            r#"irc audispd:  type=SYSCALL msg=audit(1796420100.000:900): arch=c000003e syscall=227 success=yes exit=0 a0=0 a1=7ffd items=0 ppid=1 pid=2 auid=1000 uid=0 gid=0 euid=0 suid=0 fsuid=0 egid=0 sgid=0 fsgid=0 tty=pts0 ses=3 comm="date" exe="/usr/bin/date" subj=unconfined key="vh-time:host""#,
+            r#"irc audispd:  type=PROCTITLE msg=audit(1796420100.000:900): proctitle=64617465"#,
+            r#"irc audispd:  type=SYSCALL msg=audit(1796420200.000:901): arch=c000003e syscall=227 success=yes exit=0 a0=0 a1=7ffd items=0 ppid=1 pid=2 auid=4294967295 uid=0 gid=0 euid=0 suid=0 fsuid=0 egid=0 sgid=0 fsgid=0 tty=(none) ses=4294967295 comm="systemd-timesyn" exe="/usr/lib/systemd/systemd-timesyncd" subj=unconfined key="vh-time:host""#,
+            r#"irc audispd:  type=PROCTITLE msg=audit(1796420200.000:901): proctitle=2F7573722F6C6962"#,
+        ], 1000, &mut out);
+        r.due(u64::MAX, &mut out);
+        let got: Vec<(u8, &str)> = out.iter().map(|e| (e.level, e.rule)).collect();
+        assert_eq!(got, vec![(2, "wg-peer-unexpected"), (2, "wg-peer-changed"), (3, "wg-peer-missing"), (5, "wg-ok"),
+            (2, "clock-set"), (4, "clock-set-expected")]);
+        assert!(out[4].text.contains("clock_settime") || out[4].text.contains("syscall 227"), "{}", out[4].text);
+    }
+
 }

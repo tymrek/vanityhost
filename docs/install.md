@@ -85,6 +85,7 @@ Every phase is idempotent and records itself in `/var/lib/vanityhost/state`.
 | 11-backup | the nightly sealed export and its read-only pull user (`[backup].enabled`) | 10, age recipients, the puller's key |
 | 12-updates | Debian-security updates in www/ns/znc/logmon every night (logmon last), canary/honey counted from the host; never reboots (`[updates].enabled`, on by default) | 08; container egress (`[backnet].nat` or `[updates].apt_proxy`) |
 | 13-disk | disk alerting: vh-diskcheck every 15 min (bytes, inodes, fill date from live growth, per-container sizes; `[disk].enabled`, on by default) | 08 |
+| 14-integrity | file integrity: host auditd watches on the host's and every container's sensitive files, locked until reboot; AIDE nightly at 04:30 (`[integrity].enabled`, on by default; nothing in the containers) | 08; LAST (it locks the audit rules) |
 
 ---
 
@@ -272,7 +273,8 @@ stops and disables the export timer and changes nothing else. Required for P1 cu
    encryption to all of them must work.
 3. Creates the pull user `[backup].pull_user` (`vhbackup`; system user, no password,
    root-owned home). Its `authorized_keys` is built from `[backup].pull_authorized_keys_file`
-   with `restrict,command="/usr/bin/rrsync -ro <outbox_dir>"`: it can read the outbox and
+   with `restrict,command="/usr/local/sbin/vh-backup-serve <outbox_dir>"` (`rrsync -ro`, then one
+   `vh-backup-pull` line with rrsync's exit status, SR-11): it can read the outbox and
    nothing else. sshd's `AllowUsers` gains it (`sshd -t` first). defcon raises `user-added`
    (DEFCON 2) once when the user is created: expected, ✅ it.
 4. Installs `/usr/local/sbin/vh-backup-export`, `/etc/vanityhost/backup.env` (paths only),
@@ -395,6 +397,36 @@ used, inodes, fill date, active alerts); `sudo phases/13-disk.sh -c config.toml 
 check and prints its lines; `journalctl -t vh-disk -n 10`; the self-test's `85-disk` (and its
 steady-state warning: the disk too small for the snapshot retention). A second run reports
 `0 changed`.
+
+## 14-integrity
+
+File integrity ([security-review.md §2b](security-review.md#2b-sr-05-design-file-watches-auditd-and-a-nightly-aide-backstop), SR-05;
+[sysop.md](sysop.md#file-integrity-auditd-and-aide-14-integrity)). Host only: a write from
+inside an unprivileged container is a host audit record (the lab proof is in §2b), so the
+containers get no package. Run it last: it locks the audit rules until the next reboot.
+
+**Does:**
+
+1. Installs `auditd`, `audispd-plugins`, `aide` on the host.
+2. audispd's syslog plugin on (program `audispd`, facility authpriv: forwarded to logmon) and
+   `/etc/rsyslog.d/40-audit.conf`, which passes only the record types defcon reads (SYSCALL,
+   PATH, PROCTITLE, CONFIG_CHANGE, DAEMON_*, ANOM_*); the rest stays in `/var/log/audit`.
+3. `/etc/apt/apt.conf.d/50vh-phase`: every dpkg run on the host logs a `vh-phase` window.
+   Every phase that changes something logs one too (lib.sh), and re-baselines AIDE at its end
+   (`vh-aide --accept <phase>`); `vh-ct-update` logs one around the container upgrades.
+4. `/usr/local/sbin/vh-aide`, `/etc/aide/vh-aide.conf` (0600), `/etc/vanityhost/aide.json`,
+   `vh-aide.service` (Nice 19, idle I/O) and `.timer` (`[integrity].aide_time`, default
+   04:30: after the 03:30 updates, before the 06:30 digest); the first database
+   (`/var/lib/aide/vh-aide.db`, 0600 in a 0700 directory) if there is none.
+5. LAST: `/etc/audit/rules.d/50-vanityhost.rules` (rendered: one `-w PATH -p wa -k
+   vh-<group>:<where>` per watched path and tree; a path whose parent directory doesn't exist
+   is skipped with a note), Debian's `audit.rules` removed (its `-D` would run after ours),
+   `augenrules --load`, which ends with `-e 2`. Already locked and different: the new file
+   waits for the next reboot ([sysop.md](sysop.md#changing-the-audit-rules)).
+
+**Check:** `sudo phases/14-integrity.sh -c config.toml status`; `sudo phases/14-integrity.sh
+-c config.toml check` runs AIDE now and prints the verdicts; the self-test's `88-integrity`
+(after 14 has run); `lab/test-integrity.sh` in the lab. A second run reports `0 changed`.
 
 ## The backup puller (vh-backup)
 

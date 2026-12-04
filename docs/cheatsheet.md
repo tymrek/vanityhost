@@ -56,6 +56,7 @@ only these, through vh-view).
 | `sudo phases/NN-name.sh -c config.toml confirm` | 02/03/04: keep the change (from a new SSH session; 04: over the tunnel) |
 | `sudo phases/NN-name.sh -c config.toml status` | 02–10: what the phase manages, pending/confirmed (`01-base` has `apply` only) |
 | `sudo phases/07-roles.sh -c config.toml refresh-canary` | monthly: security updates for the canary |
+| `python3 -I lib/lockhoney.py` · `--check` | after editing roles/honey/constraints.txt: regenerate requirements.lock (every wheel's sha256 from PyPI) · verify it matches, offline (SR-23) |
 | `sudo phases/10-selftest.sh -c config.toml apply` | the passive self-test (safe anywhere): `N passed, 0 failed` |
 | `sudo phases/10-selftest.sh -c config.toml apply --report-only` | health check: the passive self-test, writes nothing (safe on production) |
 | `sudo phases/10-selftest.sh -c config.toml status` | the last self-test results (`/run/vanityhost-selftest.txt`) |
@@ -68,6 +69,10 @@ only these, through vh-view).
 | `journalctl -t vh-updates -n 20` | the update run's syslog lines (what defcon reads) |
 | `sudo phases/13-disk.sh -c config.toml status` | disk: per filesystem % used, inodes, fill date (live growth), active disk alerts |
 | `sudo phases/13-disk.sh -c config.toml check` | run the disk check now and print its MEAS/WARN/CRIT/CLEAR lines; a fixed disk alert clears on this run |
+| `sudo phases/14-integrity.sh -c config.toml status` | file integrity: audit rules locked?, loaded = installed (else a reboot is pending), AIDE timer, last night's run |
+| `sudo phases/14-integrity.sh -c config.toml check` | run AIDE now; prints ACCEPTED (dpkg-verified) / CHANGED lines (CHANGED pages aide-diff) |
+| `sudo ausearch -k vh-sudo:www -i --start today` | the audit records behind a `file-changed` alert (key = `vh-<group>:<where>`) |
+| `sudo journalctl -t vh-aide --since today` | last night's AIDE verdicts |
 | `journalctl -t vh-disk -n 20` | the disk check's syslog lines (what defcon reads) |
 | `cat /var/lib/vanityhost/state` | which phases have completed |
 

@@ -130,22 +130,23 @@ add_temp_key() { # FILE OPTIONS: the throwaway key, with OPTIONS, appended to FI
 }
 ssh-keygen -q -t ed25519 -N '' -f "$SSHTMP/k" -C selftest
 SSHO=(-i "$SSHTMP/k" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10)
-VAK=$(getent passwd "${VH_VIEWERS_USER:-viewer}" | cut -d: -f6)/.ssh/authorized_keys
 
 # S1: a real login from an address defcon doesn't trust: the host's own public address
-# (loopback path), as the viewer user with a throwaway key forced to /bin/true
-if [[ -n ${VH_VIEWERS_USER:-} && -f $VAK ]]; then
-  add_temp_key "$VAK" 'restrict,command="/bin/true"'
-  ssh "${SSHO[@]}" -b "$VH_UPLINK_HOST_IP" "$VH_VIEWERS_USER@$VH_UPLINK_HOST_IP" true >/dev/null 2>&1 &&
-    ok "S1: a real SSH login as $VH_VIEWERS_USER from $VH_UPLINK_HOST_IP (untrusted)" || bad "S1: the login failed: nothing to detect"
+# (loopback path), as the admin user with a throwaway key forced to /bin/true (the viewer
+# user is admitted only from the WireGuard network: SR-21)
+AAK=$(getent passwd "$VH_HOST_ADMIN_USER" | cut -d: -f6)/.ssh/authorized_keys
+if [[ -f $AAK ]]; then
+  add_temp_key "$AAK" 'restrict,command="/bin/true"'
+  ssh "${SSHO[@]}" -b "$VH_UPLINK_HOST_IP" "$VH_HOST_ADMIN_USER@$VH_UPLINK_HOST_IP" true >/dev/null 2>&1 &&
+    ok "S1: a real SSH login as $VH_HOST_ADMIN_USER from $VH_UPLINK_HOST_IP (untrusted)" || bad "S1: the login failed: nothing to detect"
   restore_keys
   alert ssh-login-untrusted 1
-else skip "S1: no viewer user with an authorized_keys file"; fi
+else skip "S1: no authorized_keys for $VH_HOST_ADMIN_USER"; fi
 
-# S2: a real backup pull by the pull user (rrsync -ro, as its own keys are forced)
+# S2: a real backup pull by the pull user (vh-backup-serve: rrsync -ro, as its own keys are forced)
 BAK=/var/lib/${VH_BACKUP_PULL_USER:-vhbackup}/.ssh/authorized_keys
 if [[ ${VH_BACKUP_ENABLED:-0} == 1 && -f $BAK ]]; then
-  add_temp_key "$BAK" "restrict,command=\"/usr/bin/rrsync -ro ${VH_BACKUP_OUTBOX_DIR:-/var/backups/vanityhost}\""
+  add_temp_key "$BAK" "restrict,command=\"/usr/local/sbin/vh-backup-serve ${VH_BACKUP_OUTBOX_DIR:-/var/backups/vanityhost}\""
   wgip=${VH_WIREGUARD_ADDRESS%/*}
   rsync -e "ssh ${SSHO[*]}" --list-only "${VH_BACKUP_PULL_USER:-vhbackup}@$wgip:./" >/dev/null 2>&1 &&
     ok "S2: a real pull by ${VH_BACKUP_PULL_USER:-vhbackup} (rrsync --list-only)" || bad "S2: the pull failed: nothing to detect"
@@ -161,24 +162,8 @@ if [[ ${VH_BACKUP_ENABLED:-0} == 1 && -f $BAK ]]; then
   else skip "S2: defcon not in dry-run: check its journal for 'backup pull seen'"; fi
 else skip "S2: the backup is off (or 11-backup hasn't run)"; fi
 
-# D1: dnscheck reports a stale secondary. DEFCON 3 goes into the 15-minute summary, not a
-# page, so: the line must reach logmon, and defcon --replay of that exact line must give
-# dns-secondary-stale at DEFCON 3.
-if on ns; then
-  logger -p local6.info -t dnscheck "STALE zone=$VH_SITE_DOMAIN server=$TAG.invalid serial=1 primary=2 behind_min=99"
-  got=""
-  for _ in $(seq 10); do
-    got=$(ct logmon sh -c "grep -h '$TAG.invalid' $R/$VH_HOST_HOSTNAME/dnscheck.log 2>/dev/null | tail -n 1")
-    [[ -n $got ]] && break
-    sleep 2
-  done
-  [[ -n $got ]] && ok "D1: the dnscheck line reached logmon" || bad "D1: the dnscheck line didn't reach logmon"
-  if [[ -n $got ]]; then
-    # the line found above, not the file again (logrotate may have moved it since)
-    printf '%s\n' "$got" | ct logmon sh -c "cat > /tmp/selftest-d1.log
-      runuser -u defcon -- /usr/local/bin/defcon --config /etc/defcon/defcon.toml --replay /tmp/selftest-d1.log; rm -f /tmp/selftest-d1.log" |
-      grep -q '^DEFCON 3 dns-secondary-stale' && ok "D1: defcon reads it as dns-secondary-stale (DEFCON 3, in the next summary)" ||
-      bad "D1: defcon doesn't read it as dns-secondary-stale"
-  fi
-else skip "D1: ns not enabled"; fi
+# D1 (SR-13): a stale secondary used to be a forged `logger -t dnscheck "STALE ..."` line here.
+# It is now a real event: the coverage harness's row 19b-stale runs the real `dnscheck
+# --syslog` against a really stale secondary (lab only: it redirects an NS name on the host).
+skip "D1: a stale secondary is the coverage harness's row 19b-stale (a real dnscheck run; lab only, SR-13)"
 done_

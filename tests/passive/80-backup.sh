@@ -42,7 +42,7 @@ hits=$(grep -rlaE 'AGE-SECRET-KEY-1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58}' "$OUT
 [[ $hits == VH-END ]] && ok "no age secret key in the outbox, the recipients file or /etc/vanityhost" || bad "secret key found: $(grep -v VH-END <<<"$hits" | tr '\n' ' ')"
 ak=/var/lib/$PU/.ssh/authorized_keys
 nk=$(grep -c . "$ak" 2>/dev/null || echo 0)
-nf=$(grep -c "^restrict,command=\"/usr/bin/rrsync -ro $OUT\" " "$ak" 2>/dev/null || echo 0)
-[[ $nk -gt 0 && $nf -eq $nk ]] && ok "$PU: $nk key(s), every one forced to rrsync -ro $OUT" || bad "$PU's authorized_keys: $nf of $nk forced"
+nf=$(grep -c "^restrict,command=\"/usr/local/sbin/vh-backup-serve $OUT\" " "$ak" 2>/dev/null || echo 0)
+[[ $nk -gt 0 && $nf -eq $nk ]] && ok "$PU: $nk key(s), every one forced to vh-backup-serve $OUT (rrsync -ro)" || bad "$PU's authorized_keys: $nf of $nk forced"
 expect 7 "backup checks"
 done_

@@ -38,6 +38,8 @@ permit_root_login            = false
 x11_forwarding               = false
 # allow_tcp_forwarding       = false  # ssh -L/-R/-W for the admin user (SR-21: off; agent, Unix
                                       # socket and tunnel forwarding are always off)
+# service_users_wireguard_only = true # the viewer and backup pull users: AllowUsers user@<WireGuard
+                                      # network>, never from home_ip or the uplink (SR-21)
 # sshd listens on port 22. It is reachable only over WireGuard and, if enabled, from
 # [admin].home_ip. See [firewall].
 
@@ -343,6 +345,8 @@ ignore_programs = [
   "unix_chkpwd",      # PAM's password helper: every failure is also logged, and scored, by
                       # the program that asked (sudo, su, sshd)
   "honey-untrusted",  # 10-receive.conf's quarantine: honeynet lines claiming another name
+  "CRON",             # cron's own session lines (pam_unix(cron:session)); a cron job change is
+                      # an audit watch (14-integrity: file-changed), not a CRON line
 ]
 # Probe and crawler lists (defcon >= 0.1). Production relies on defcon's built-in lists;
 # written explicitly here (decision 1). Lowercase substrings.
@@ -417,7 +421,7 @@ honey_creds_file = "/etc/vanityhost/secrets/honeycreds.json"   # OpenCanary teln
 node_id = "sql01"
 install_dir = "/opt/opencanary"
 version     = "0.9.10"                       # opencanary==, pip-installed into install_dir
-constraints = "roles/honey/constraints.txt"  # production's pip freeze, 2026-12-01 (repo-relative)
+constraints = "roles/honey/constraints.txt"  # production's pip freeze, 2026-12-01, with Twisted 26.10.0 + zope.interface 8.7 (SR-29); requirements.lock next to it (repo-relative)
 log_file    = "/var/log/opencanary.log"
 cred_usernames = ["admin"]          # telnet honeycreds users (the file with passwords is made at install)
 
@@ -604,6 +608,19 @@ extra_mounts = []                   # more host mountpoints to check
 overdue_minutes = 60                # defcon disk-check-overdue: DEFCON 3 after, DEFCON 2 after 3x
 # per-role live size caps in MB (disk-container); empty = measure and report only
 container_warn_mb = {}
+
+# ---------------------------------------------------------------------------
+# File integrity (14-integrity; docs/security-review.md §2b): host auditd watches on the
+# sensitive files of the host and of every container (through its rootfs path), locked
+# until reboot (-e 2); AIDE nightly over the same paths plus /usr/bin, /usr/sbin. defcon:
+# file-changed (DEFCON 2; 4 during a phase or dpkg run), audit-locked-change,
+# audit-rule-removed, auditd-stopped, aide-diff, aide-overdue (runbook.md#file-changed).
+# Nothing is installed in the containers. What is watched follows the roles and users.
+# ---------------------------------------------------------------------------
+[integrity]
+enabled = true
+aide_time = "04:30"                 # after [updates].schedule, before the digest
+overdue_hours = 26                  # defcon aide-overdue: DEFCON 3 after, DEFCON 2 after 2x
 
 # ---------------------------------------------------------------------------
 # preflight.sh thresholds (new: not from the snapshot). Omitted keys use these values.

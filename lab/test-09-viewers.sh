@@ -84,7 +84,8 @@ case1() {
   grep -q "^user: /bin/sh pw=\* groups=$VU$" <<<"$out" && ok "$VU: /bin/sh, no password, no groups" || bad "$VU account"
   grep -q "^home: root:root:755 root:root:755 root:root:644$" <<<"$out" && ok "home, .ssh, authorized_keys root-owned (the viewer can't change them)" || bad "home ownership"
   grep -q "^forced: 1" <<<"$out" && ok "the key is restrict,command=\"/usr/local/bin/vh-view\"" || bad "authorized_keys options"
-  grep -q "^allow: $ADMIN $VU$" <<<"$out" && ok "sshd allows $ADMIN and $VU" || bad "sshd allowusers"
+  wgnet=$(python3 -I -c 'import ipaddress,tomllib; print(ipaddress.ip_interface(tomllib.load(open("lab/lab.toml","rb"))["wireguard"]["address"]).network)')
+  grep -qF "allow: $ADMIN $VU@$wgnet" <<<"$out" && ok "sshd allows $ADMIN, and $VU from the WireGuard network only ($wgnet, SR-21)" || bad "sshd allowusers: $(grep '^allow:' <<<"$out")"
 
   "$HERE/route-guard.sh" "$VM_WG" >/dev/null || { bad "route guard refused $VM_WG"; return; }
   tunnel_wait || { bad "no SSH over the tunnel"; return; }

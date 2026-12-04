@@ -1,0 +1,6 @@
+[Unit]
+Description=vanityhost: WireGuard peers against the config (14-integrity)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/vh-wgcheck

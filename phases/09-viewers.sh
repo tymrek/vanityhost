@@ -146,7 +146,8 @@ sshd_conf() {
   local allowed
   allowed=$(sshd -T 2>/dev/null | awk '$1 == "allowusers" {print $2}' | tr '\n' ' ')
   [[ " $allowed" == *" $VH_HOST_ADMIN_USER "* ]] || fail "sshd doesn't allow $VH_HOST_ADMIN_USER: '$allowed'"
-  [[ -z $VU || " $allowed" == *" $VU "* ]] || fail "sshd doesn't allow $VU: '$allowed' (another sshd_config.d file wins?)"
+  # $VU alone, or $VU@<WireGuard network> ([host.sshd].service_users_wireguard_only, SR-21)
+  [[ -z $VU || " $allowed" == *" $VU "* || " $allowed" == *" $VU@"* ]] || fail "sshd doesn't allow $VU: '$allowed' (another sshd_config.d file wins?)"
   say "sshd allowusers: ${allowed% }"
 }
 

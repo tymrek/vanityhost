@@ -16,7 +16,8 @@
 #      to /usr/local/bin/age-plugin-yubikey.
 #   4. outbox_dir root:<pull_user> 0750; the pull user (system, no password, root-owned
 #      home), its authorized_keys built from [backup].pull_authorized_keys_file with
-#      restrict,command="/usr/bin/rrsync -ro <outbox_dir>"; rrsync must run.
+#      restrict,command="/usr/local/sbin/vh-backup-serve <outbox_dir>" (rrsync -ro, then one
+#      vh-backup-pull line with rrsync's exit status: SR-11); rrsync must run.
 #   5. /etc/vanityhost/backup/config.toml (the config this phase ran with: what a rebuild
 #      needs), /etc/vanityhost/backup.env, vh-backup-export and its timer (enabled).
 #   6. sshd: 10-hardening.conf with AllowUsers + the pull user; `sshd -t` before a reload,
@@ -114,7 +115,7 @@ for n, line in enumerate(open(src), 1):
             print(f"line {n}: an RSA key of {bits} bits: use ed25519 (or RSA >= 3072)", file=sys.stderr)
             bad += 1
             continue
-    keys.append(f'restrict,command="/usr/bin/rrsync -ro {root}" {m.group(1)} {m.group(2)}{m.group(3) or ""}')
+    keys.append(f'restrict,command="/usr/local/sbin/vh-backup-serve {root}" {m.group(1)} {m.group(2)}{m.group(3) or ""}')
 if bad or not keys:
     print("no usable key" if not bad else "", file=sys.stderr)
     sys.exit(1)
@@ -138,7 +139,8 @@ sshd_conf() {
   local allowed
   allowed=$(sshd -T 2>/dev/null | awk '$1 == "allowusers" {print $2}' | tr '\n' ' ')
   [[ " $allowed" == *" $VH_HOST_ADMIN_USER "* ]] || fail "sshd doesn't allow $VH_HOST_ADMIN_USER: '$allowed'"
-  [[ " $allowed" == *" $PU "* ]] || fail "sshd doesn't allow $PU: '$allowed' (another sshd_config.d file wins?)"
+  # $PU alone, or $PU@<WireGuard network> ([host.sshd].service_users_wireguard_only, SR-21)
+  [[ " $allowed" == *" $PU "* || " $allowed" == *" $PU@"* ]] || fail "sshd doesn't allow $PU: '$allowed' (another sshd_config.d file wins?)"
   say "sshd allowusers: ${allowed% }"
 }
 
@@ -194,6 +196,7 @@ do_apply() {
   env_file
   local u=0 f
   install_file host /usr/local/sbin/vh-backup-export 0755 || true
+  install_file host /usr/local/sbin/vh-backup-serve 0755 || true
   for f in "${UNITS[@]}"; do install_file host "/etc/systemd/system/$f" 0644 && u=1; done
   [[ $u -eq 0 ]] || { systemctl daemon-reload; changed "systemd daemon-reload (vh-backup-export)"; }
   unit_enable_now vh-backup-export.timer || true

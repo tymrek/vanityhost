@@ -41,6 +41,7 @@
 # Exit: 0 every check passed · 1 a check failed or refused · 2 usage or config error.
 
 PHASE=10-selftest
+PHASE_WINDOW=0   # looks only: its real-event writes must page as file-changed (lib.sh)
 # shellcheck source=phases/lib.sh
 . "$(dirname -- "${BASH_SOURCE[0]}")/lib.sh"
 # --report-only (with apply): run the passive checks, record nothing (no state line, no
@@ -113,6 +114,7 @@ do_coverage() {
   [[ $dry == *--dry-run* && ${VH_COVERAGE_LAB:-0} == 1 ]] ||
     fail "coverage is lab-only: it changes accounts, keys and services (defcon must run with --dry-run and VH_COVERAGE_LAB=1 must be set; lab/test-coverage.sh does both)"
   export VH_COVERAGE_OUT=/run/vanityhost-coverage.tsv
+  VH_COVERAGE_CONFIG=$(realpath -- "$CONFIG"); export VH_COVERAGE_CONFIG   # 14-planned re-applies 14-integrity
   OUT=/run/vanityhost-coverage.txt   # not the self-test's results
   run_set "$TESTS/coverage" || fail "coverage: see the FAIL lines above (results: $VH_COVERAGE_OUT)"
   say "coverage: results in $VH_COVERAGE_OUT"

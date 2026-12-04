@@ -302,5 +302,18 @@ def main():
     return 0
 
 
+def windowed():
+    """A vh-phase window around the run (14-integrity): the containers' package upgrades
+    write watched files (defcon: file-changed-planned, DEFCON 4, not file-changed)."""
+    w = lambda m: subprocess.run(["logger", "-p", "authpriv.notice", "-t", "vh-phase", "--", m], check=False)  # noqa: E731
+    w(f"START phase=vh-ct-update action=run t={int(time.time())}")
+    rc = 1
+    try:
+        rc = main()
+    finally:
+        w(f"END phase=vh-ct-update action=run rc={rc} t={int(time.time())}")
+    return rc
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(windowed())

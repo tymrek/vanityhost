@@ -371,6 +371,178 @@ come back. Not configured (`disk_overdue_minutes = 0`) when 13-disk is off.
 Running but nothing arrives: the host's log forwarding, as in [log-silence](#log-silence).
 A timer someone disabled, with nothing changed on your side: treat as tampering.
 
+## file-changed
+
+**Fires** (defcon ≥ 0.7.0, 14-integrity, SR-05): the host's auditd saw a write or an attribute
+change (chmod, chown, rename, delete) on a watched file outside any change window: **DEFCON 2**.
+The alert names the group and the tree (`key` = `<where>:<group>`, e.g. `www:sudo`), the
+path(s) as the writer saw them, the syscall, and `comm`/`exe`/`uid`/`auid`. A `uid` of 1000000
+or more on a container's tree ("a container user") is root (or a user) **inside** that
+container. Groups: `keys` (authorized_keys, `/root/.ssh`, `/etc/ssh`), `accounts` (passwd,
+shadow, group, gshadow), `sudo`, `pam` (`/etc/pam.d`, `/etc/security`, `ld.so.preload`),
+`units` (`/etc/systemd/system`), `cron`, `bin` (`/usr/local/bin`, `/usr/local/sbin`),
+`rsyslog`, and per tree `fw` (host: nftables, WireGuard), `audit` (host: `/etc/audit`),
+`defcon` (logmon: `/etc/defcon`), `zones` (ns: `/var/lib/bind`, `/etc/bind`).
+**Do:** was anyone working on the host? A phase or apt run makes this
+[file-changed-planned](#file-changed-planned) (DEFCON 4), so a DEFCON 2 means a change nobody
+announced. On the host: `sudo ausearch -k vh-<group>:<where> -i --start recent` shows the full
+records (process tree via `ppid`, the command line in `proctitle`). Then look at the file
+(`incus exec <where> -- cat <path>` for a container; never `cat` a container's file through
+its rootfs path as root: a planted link would show you a host file). A new key, a sudoers
+drop-in, a cron job, a unit or a binary you didn't put there: that container (or the host)
+is compromised: [DEFCON 1](#what-defcon-1-means-for-you-in-every-case). A write you did by
+hand: acknowledge, and next time use a phase.
+
+## audit-locked-change
+
+**Fires** (defcon ≥ 0.7.0): the kernel refused a change to the audit rules or settings
+because they are locked (`-e 2`, 14-integrity): a `CONFIG_CHANGE ... res=0` record. **DEFCON 2.**
+Only root on the host can even try: someone ran `auditctl -D`, `-w`, `-W`, `-e 0`, or stopped
+and reconfigured auditd. Nothing changed (that's the lock), but whoever tried is root on the host.
+**Do:** `sudo ausearch -m CONFIG_CHANGE -i --start today`: `auid` is the login that did it
+(4294967295 = no login: a daemon or a container escape). Not you: the host is compromised:
+[DEFCON 1](#what-defcon-1-means-for-you-in-every-case). You, trying to change a rule: rules
+change only through a reboot ([sysop.md](sysop.md#changing-the-audit-rules)).
+
+## audit-rule-removed
+
+**Fires** (defcon ≥ 0.7.0): the kernel dropped a watch because its directory was deleted or
+replaced (`CONFIG_CHANGE op=remove_rule res=1`). **DEFCON 2**, **4** inside a change window (a
+phase rebuilding a container). A container deleted and relaunched loses its watches until the
+next reboot: the new rootfs is a new directory.
+**Do:** `sudo auditctl -l | grep -c vh-` against `grep -c '^-w' /etc/audit/rules.d/50-vanityhost.rules`
+(the self-test's 88-integrity does this). A rebuilt container: plan a reboot
+([sysop.md](sysop.md#changing-the-audit-rules)). Nobody rebuilt anything: someone deleted a
+watched directory (e.g. `/etc/sudoers.d`, a container's `/root/.ssh`) to blind the watch:
+treat it like [file-changed](#file-changed).
+
+## aide-diff
+
+**Fires** (defcon ≥ 0.7.0, 14-integrity): the nightly AIDE run (`vh-aide`, 04:30) found a
+file that changed since last night and that no package explains: `CHANGED where=<tree>
+path=<path> change=added|changed|removed reason=...`. **DEFCON 2.** Reasons: `not-dpkg` (no
+package owns it), `dpkg-mismatch` (a package owns it and `dpkg --verify` disagrees: a modified
+binary or conffile), `removed`, `type-l` (a link), `dir-perms` (a watched directory's mode or
+owner). Changes whose checksum dpkg verifies (the 03:30 updates) are accepted silently;
+phases re-baseline what they change (`aide-accepted`). It pages once: the run re-baselines,
+so the next night is quiet (the old database stays as `/var/lib/aide/vh-aide.db.prev`).
+**Do:** `sudo journalctl -t vh-aide --since today` for the list, then as
+[file-changed](#file-changed): did auditd see it too (`ausearch -k`)? A change in a watched
+path that auditd did NOT report means auditd was stopped or blind (check
+[auditd-stopped](#auditd-stopped)). `dpkg-mismatch` on a binary in `/usr/bin` or `/usr/sbin`:
+treat as a replaced binary, [DEFCON 1](#what-defcon-1-means-for-you-in-every-case).
+A change you made by hand: nothing to do (it's the new baseline).
+
+## auditd-stopped
+
+**Fires** (defcon ≥ 0.7.0): auditd ended (`DAEMON_END`, **DEFCON 3**) or aborted
+(`DAEMON_ABORT`, **DEFCON 2**). The kernel keeps the locked rules but nothing writes the
+records or sends them to logmon: file watches are blind. Expected once per reboot.
+**Do:** not a reboot: `systemctl status auditd`, `journalctl -u auditd -n 30`; start it
+(`sudo systemctl start auditd`). Debian's unit refuses a manual stop, so someone used
+`service auditd stop` or killed it: who (`sudo ausearch -m DAEMON_END -i`)? Then the nightly
+AIDE run is your check of what happened while it was down.
+
+## aide-failed
+
+**Fires** (defcon ≥ 0.7.0): `vh-aide` failed: `FAILED stage=init|check|accept|push reason=...`.
+**DEFCON 3.** No integrity check tonight (or the digest's copy wasn't pushed).
+**Do:** `sudo journalctl -t vh-aide -u vh-aide -n 30`; `sudo phases/14-integrity.sh -c
+config.toml check` runs it again and prints why. `no-database`: `sudo /usr/local/sbin/vh-aide
+--init` (a new baseline: changes since the last good run are no longer visible: compare with
+the backup's copy first if you suspect tampering).
+
+## aide-overdue
+
+**Fires:** no `vh-aide` line from the host for `aide_overdue_hours` (default 26, DEFCON 3)
+and twice that (DEFCON 2): the nightly integrity check isn't running, or its lines don't
+reach logmon. Not configured (`aide_overdue_hours = 0`) when 14-integrity is off.
+**Do:** `systemctl status vh-aide.timer vh-aide.service`; `journalctl -u vh-aide -n 30`.
+Stuck: a very large tree (AIDE runs with idle I/O priority). A timer someone disabled, with
+nothing changed on your side: treat as tampering.
+
+## service-stopped
+
+**Fires** (defcon ≥ 0.7.0, SR-08): systemd logged `Stopped <unit>` or `<unit>: Failed with
+result ...` (rule `service-failed`) for a unit that matters, outside a change window. **DEFCON 2**
+for the security plumbing (`rsyslog`, `heartbeat.timer`, `auditd`, `nftables`, `defcon`,
+`defcon-heartbeat.timer`, `apparmor`, `vh-aide.timer`, `vh-incus-events`, `vh-wgcheck.timer`,
+`systemd-journald`): someone switching off what watches them. **DEFCON 3** for the services
+(`ssh`, `caddy`, `named`, `znc`, `opencanary`, `smbd`, `incus`, `wg-quick@*`, the vh-* timers).
+Any other unit: DEFCON 5. Inside a phase, update or dpkg window: `service-stopped-planned` (4).
+**Do:** on that host (`incus exec <ct> --` for a container): `systemctl status <unit>`,
+`journalctl -u <unit> -n 30`. Stopped by hand (yours): start it, acknowledge. Crashed: the
+journal says why; [process-crashed](#process-crashed) may have fired too. A security unit
+stopped and nobody did it: treat as tampering, check `last`/`ausearch -m USER_CMD` for who.
+
+## incus-change
+
+**Fires** (defcon ≥ 0.7.0, SR-08; `vh-incus-events` on the host logs Incus lifecycle events,
+tag `vh-incus`): an instance created, deleted, renamed, restored or reconfigured
+(`instance-updated`: e.g. `security.privileged`, a new device or mount), a profile, network,
+storage pool or volume, project or ACL changed, the server config changed, or a client
+certificate trusted (`certificate-created`: someone gave a remote Incus client full control),
+outside a change window: **DEFCON 2**. `incus-instance-state` (an instance started, stopped,
+restarted): **DEFCON 3**. In a window: `incus-change-planned` (4). Snapshots, file pushes and
+log reads: `incus-event` (5).
+**Do:** `sudo incus monitor --type=lifecycle` shows them live; `incus config show <ct>
+--expanded` and `incus config trust list` for what changed now. Not you: the host is
+compromised (only root and the `incus-admin` group can talk to Incus):
+[DEFCON 1](#what-defcon-1-means-for-you-in-every-case).
+
+## wg-peer-unexpected
+
+**Fires** (defcon ≥ 0.7.0, SR-08; `vh-wgcheck` every minute): the host's WireGuard interface
+has a peer the config doesn't list (`wg set` changes nothing on disk and logs nothing):
+**DEFCON 2**. `wg-peer-changed` (2): a configured peer's allowed IPs differ (e.g. widened to
+`0.0.0.0/0`). `wg-peer-missing` (3): a configured peer isn't loaded. Repeated hourly while it lasts.
+**Do:** `sudo wg show`; compare with `[wireguard].peers`. An unknown peer: someone with root
+added a way in: remove it (`sudo wg set <if> peer <key> remove`), then
+[DEFCON 1](#what-defcon-1-means-for-you-in-every-case). Missing: `sudo systemctl restart
+wg-quick@<if>` from a session that doesn't depend on that peer.
+
+## clock-set
+
+**Fires** (defcon ≥ 0.7.0, SR-08; audit syscall rules on `clock_settime(CLOCK_REALTIME)` and
+`settimeofday`): the host's clock was set by something other than the time daemon, outside a
+change window: **DEFCON 2**. Only root on the host can (containers lack `CAP_SYS_TIME`). A
+step by `systemd-timesyncd`/`chronyd`, or inside a window: `clock-set-expected` (4).
+**Do:** `sudo ausearch -k vh-time:host -i` (who, `auid`). Log timestamps around the event are
+unreliable (an intruder moving the clock to hide in the past). Not you: treat as tampering.
+
+## process-crashed
+
+**Fires** (defcon ≥ 0.7.0, SR-08): the kernel logged a segfault, general protection fault or
+invalid-opcode trap (host and containers share the kernel): **DEFCON 3**, key the program
+name. `crash-burst` (**DEFCON 2**): the same program crashed 3 times in 10 minutes, which is
+what an exploit being tuned against a daemon looks like.
+**Do:** `journalctl -k -g segfault --since -1h`: which program, in which container (the PID's
+cgroup: `cat /proc/<pid>/cgroup` while it lives, else the time against each container's
+journal). One crash of a desktop-ish tool: a bug. A network daemon (caddy, named, znc,
+sshd-session) crashing repeatedly: assume an exploit attempt, check the logs of the
+connections just before.
+
+## backup-pull-failed
+
+**Fires** (defcon ≥ 0.7.0, SR-11): the pull user's forced command (`vh-backup-serve`) logged
+rrsync's non-zero exit status: a pull started and failed (network, a full disk on the puller,
+an aborted transfer). **DEFCON 3.** It no longer counts as a pull: `backup-overdue` keeps
+counting until a pull ends with rrsync's exit 0.
+**Do:** the puller's own log (`vh-backup` on the puller); retry. Repeated: as
+[backup-overdue](#backup-overdue).
+
+## fix-rollback
+
+**Fires** (defcon ≥ 0.7.0): a production fix set's rollback timer put a file back
+(`vh-fix: ROLLBACK <path> restored from <backup> (no --confirm)`, from the host only). The fix
+set (`~/cluster_docs/fixes/2026-12-04-security` parts 4 and 5: sshd, nftables) armed it before
+reloading, and nobody ran `--confirm` within the window (5 min for sshd, 3 for nftables): the
+change is undone, the old file is live again. **DEFCON 3.** Expected if the operator lost the
+new SSH session on purpose; otherwise the change locked something out.
+**Do:** on irc `journalctl -t vh-fix`, `diff` the backup named in the line against the fix
+set's `files/` copy; find out why the new SSH login or the check failed before re-running the
+part. (defcon 0.6.0 reports the same line as `unknown-log-program`.)
+
 ## host-silence
 
 **Fires:** no log line or heartbeat from a host or container for its allowed silence
@@ -546,6 +718,43 @@ DEFCON 5: a container's nightly update run went through (`APPLIED`, `OK`; the de
 `SKIPPED`: counted, not updated; the host's `OK` without a long-pending reboot). Hourly
 summary only.
 
+## file-changed-planned
+
+**Fires** (DEFCON 4, defcon ≥ 0.7.0): as [file-changed](#file-changed), but inside a change
+window: between a `vh-phase` START and END from the host (every phase that changes things,
+`vh-ct-update`, every dpkg run on the host; 5 s before to 10 s after). Recorded for the
+digest, pages nobody. A container can't open a window (only the host's lines count), but
+root on the host can: that's root already.
+
+## aide-accepted
+
+**Fires** (DEFCON 4): a phase re-baselined AIDE after changing watched files on purpose
+(`BASELINE reason=phase:<phase> accepted=N`, one `ACCEPTED ... reason=phase:<phase>` line per
+path). If a phase accepted paths it shouldn't have changed, a change made between last
+night's run and the phase was swallowed: compare `journalctl -t vh-aide` with what the phase
+printed.
+
+## aide-ok
+
+DEFCON 5: the nightly AIDE run's summary (`OK entries=N accepted=A paged=P`) and the
+`ACCEPTED ... reason=dpkg-verified` lines. Nothing to do.
+
+## change-window
+
+DEFCON 5: a `vh-phase` START or END from the host (see [file-changed-planned](#file-changed-planned)).
+
+## backup-session
+
+DEFCON 5 (0.7.0): the backup pull user's SSH session ended. Since SR-11 not a pull by itself;
+[backup-pull](#backup-pull) comes from `vh-backup-serve`'s OK line.
+
+## service-stopped-planned · incus-change-planned · clock-set-expected · incus-event · wg-ok
+
+DEFCON 4/5 (0.7.0, SR-08): the same events as [service-stopped](#service-stopped),
+[incus-change](#incus-change) and [clock-set](#clock-set) inside a change window (a phase,
+`vh-ct-update`, a dpkg run on the host) or by the time daemon; routine Incus events; the
+hourly "WireGuard peers as configured". Recorded for the digest.
+
 ## user-added-expected
 
 DEFCON 4: a phase created one of vanityhost's own accounts with exactly the host, name, UID
@@ -555,7 +764,7 @@ range, home and shell in `[[expected_accounts]]` (an install, a rebuild, 09/11 r
 nor a phase did that, treat it as [user-added](#user-added).
 
 ## backup-pull
-A pull by `[backup].pull_user` completed (DEFCON 5); it resets [backup-overdue](#backup-overdue).
+A pull by `[backup].pull_user` completed (DEFCON 5): since 0.7.0 (SR-11) `vh-backup-serve`'s `OK ... rc=0` line, i.e. rrsync itself exited 0; it resets [backup-overdue](#backup-overdue).
 
 ## honey-test
 A trusted address touched the honeypot (DEFCON 5): you testing it.

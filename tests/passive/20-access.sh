@@ -14,7 +14,14 @@ pu=""
 # 09-viewers already install it, before 11-backup creates the account (an AllowUsers entry
 # for a user that doesn't exist admits no one): follow the config, not the phase state
 [[ ${VH_BACKUP_ENABLED:-0} == 1 ]] && pu=${VH_BACKUP_PULL_USER:-vhbackup}
-want=$(printf '%s\n' "$VH_HOST_ADMIN_USER" "${VH_VIEWERS_USER:-}" "$pu" | grep . | sort | tr '\n' ' ')
+# the viewer and pull users only from the WireGuard network unless
+# [host.sshd].service_users_wireguard_only = false (SR-21)
+sfx=""
+if [[ ${VH_HOST_SSHD_SERVICE_USERS_WIREGUARD_ONLY:-1} == 1 ]]; then
+  sfx=@$(python3 -I -c 'import ipaddress,sys; print(ipaddress.ip_interface(sys.argv[1]).network)' "$VH_WIREGUARD_ADDRESS")
+fi
+svc=$(printf '%s\n' "${VH_VIEWERS_USER:-}" "$pu" | grep . | sed "s|\$|$sfx|" || true)
+want=$(printf '%s\n' "$VH_HOST_ADMIN_USER" "$svc" | grep . | sort | tr '\n' ' ')
 [[ $allowed == "$want" ]] && ok "sshd AllowUsers: $allowed" || bad "sshd AllowUsers is '$allowed', expected '$want'"
 IF=$VH_WIREGUARD_INTERFACE
 if ip link show dev "$IF" >/dev/null 2>&1; then

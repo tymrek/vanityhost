@@ -43,6 +43,14 @@ ak=$home/.ssh/authorized_keys
 if ! [[ -r $ak ]] || ! grep -qE "$AK_KEY" "$ak"; then
   fail "no SSH public key in $ak: refusing to disable password login (lockout guard)"
 fi
+# SR-26: a short RSA key in the admin's own file is a warning, not a refusal (refusing here
+# could lock the admin out; the service accounts' key files refuse them: 08, 09, 11)
+re_rsa='^([0-9]+) [^ ]+ (.*) \(RSA\)$'
+while read -r line; do
+  if [[ $line =~ $re_rsa ]] && (( BASH_REMATCH[1] < 3072 )); then
+    say "WARNING: $ak has an RSA key of ${BASH_REMATCH[1]} bits (${BASH_REMATCH[2]}): replace it with ed25519 (or RSA >= 3072) (SR-26)"
+  fi
+done < <(ssh-keygen -l -f "$ak" 2>/dev/null || true)
 vh_session
 if [[ $VH_SESSION_KIND == ssh ]]; then
   login=${SUDO_USER:-$(id -un)}

@@ -1,0 +1,246 @@
+#!/usr/bin/python3 -I
+"""vh-aide: the nightly AIDE run over the host and every container (14-integrity;
+docs/security-review.md §2b).
+
+Runs as root on the host. Settings: /etc/vanityhost/aide.json (rendered: the trees, i.e. "host"
+and each container's rootfs path; logmon and its out_dir). AIDE's configuration is
+/etc/aide/vh-aide.conf, its database /var/lib/aide/vh-aide.db (root only).
+
+  --check   (vh-aide.timer, 04:30) `aide --update`: compare with last night's database and
+            write tonight's. Every difference, per tree:
+              - a changed or added regular file owned by a Debian package whose checksum
+                dpkg verifies (`dpkg -V` doesn't list it; in a container dpkg runs there,
+                through `incus exec`) is ACCEPTED (an update did it);
+              - anything else is CHANGED (defcon aide-diff, DEFCON 2): not a package's file, a
+                checksum dpkg disagrees with, a removed file, a link, a directory whose
+                permissions or owner changed;
+            then the new database replaces the old one (the old one is kept as .prev), so a
+            change pages once. One summary line (OK ...), aide.json pushed into logmon's
+            out_dir for the digest.
+  --accept REASON  a phase changed watched files on purpose: re-baseline now; every
+            difference is logged ACCEPTED reason=phase:REASON and one BASELINE line (defcon
+            aide-accepted, DEFCON 4, when anything was accepted).
+  --init    the first database (14-integrity apply).
+  --print   also print the lines.
+Lines: syslog local6, tag vh-aide (forwarded to logmon, read by defcon).
+Exit: 0 ran (differences are reported, not fatal) · 1 AIDE or dpkg failed · 2 usage.
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+import urllib.parse
+
+SETTINGS = "/etc/vanityhost/aide.json"
+STATE = "/var/lib/vanityhost/aide.json"
+PRINT = False
+ENTRY = re.compile(r"^([a-z!?])(.*?) ?: (/.*)$")
+
+
+def log(word, **kv):
+    msg = f"{word} " + " ".join(f"{k}={v}" for k, v in kv.items())
+    if PRINT:
+        print(msg)
+    subprocess.run(["logger", "-p", "local6.info", "-t", "vh-aide", "--", msg], check=False)
+
+
+def q(path):
+    """A path as one word in a log line: no spaces, no control characters."""
+    return urllib.parse.quote(path, safe="/._-+:@,")
+
+
+def sh(*cmd, timeout=7200):
+    try:
+        r = subprocess.run(list(cmd), capture_output=True, text=True, timeout=timeout)
+        return r.returncode, r.stdout, r.stderr
+    except subprocess.TimeoutExpired:
+        return 124, "", "timeout"
+
+
+def aide(s, mode):
+    rc, out, err = sh("aide", "-c", s["conf"], mode)
+    if rc >= 8:
+        return None, f"aide {mode} exit {rc}: {err.strip()[:200]}"
+    return out, None
+
+
+def entries(report):
+    """(section, type, flags, path) from AIDE's plain report."""
+    section, out = None, []
+    for line in report.splitlines():
+        h = line.strip().rstrip(":")
+        if h in ("Added entries", "Removed entries", "Changed entries"):
+            section = h.split()[0].lower()
+            continue
+        if h.startswith("Detailed information"):
+            break
+        m = ENTRY.match(line)
+        if section and m:
+            out.append((section, m.group(1), m.group(2), m.group(3)))
+    return out
+
+
+def tree_of(s, path):
+    best = ("host", "/")
+    for where, root in s["trees"].items():
+        if root != "/" and (path == root or path.startswith(root + "/")) and len(root) > len(best[1]):
+            best = (where, root)
+    inner = path if best[1] == "/" else path[len(best[1]):] or "/"
+    return best[0], inner
+
+
+def run_in(s, where, *cmd):
+    if where == "host":
+        return sh(*cmd, timeout=600)
+    return sh("incus", "exec", where, "--", *cmd, timeout=600)
+
+
+def dpkg_verdicts(s, where, paths):
+    """inner path -> "dpkg-verified" | "dpkg-mismatch" | "not-dpkg"; None if dpkg failed."""
+    if not paths:
+        return {}
+    rc, out, err = run_in(s, where, "dpkg-query", "-S", *paths)
+    if rc not in (0, 1):
+        return None
+    owner = {}
+    for line in out.splitlines():
+        if line.startswith("diversion "):
+            continue
+        pk, sep, p = line.partition(": ")
+        if sep and p in paths:
+            owner[p] = [x.strip() for x in pk.split(",")]
+    pkgs = sorted({x for v in owner.values() for x in v})
+    bad = set()
+    if pkgs:
+        rc, out, err = run_in(s, where, "dpkg", "--verify", *pkgs)
+        if rc not in (0, 1):
+            return None
+        for line in out.splitlines():
+            bad.add(line.split()[-1])
+    return {p: ("not-dpkg" if p not in owner else "dpkg-mismatch" if p in bad else "dpkg-verified") for p in paths}
+
+
+def judge(s, diffs):
+    """[(where, inner, section, verdict)]; verdict "dpkg-verified" is accepted, the rest page."""
+    out, files = [], {}
+    for section, typ, flags, path in diffs:
+        where, inner = tree_of(s, path)
+        if typ == "d" and section == "changed":
+            if not set(flags) & set("pug"):
+                continue                       # a directory's mtime: its entries say what changed
+            out.append((where, inner, section, "dir-perms"))
+        elif section == "removed":
+            out.append((where, inner, section, "removed"))
+        elif typ == "f":
+            files.setdefault(where, []).append((inner, section))
+        else:
+            out.append((where, inner, section, f"type-{typ}"))
+    for where, items in files.items():
+        v = dpkg_verdicts(s, where, [p for p, _ in items])
+        for p, section in items:
+            out.append((where, p, section, "dpkg-failed" if v is None else v[p]))
+    return out
+
+
+def rotate(s):
+    new = s["db"] + ".new"
+    if os.path.exists(s["db"]):
+        shutil.copy2(s["db"], s["db"] + ".prev")
+    os.replace(new, s["db"])
+    os.chmod(s["db"], 0o600)
+
+
+def push(s, summary):
+    os.makedirs(os.path.dirname(STATE), exist_ok=True)
+    with open(STATE + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(summary, f, sort_keys=True)
+    os.replace(STATE + ".tmp", STATE)
+    if not s.get("logmon") or "--no-push" in sys.argv:
+        return
+    dest = s["out_dir"].rstrip("/") + "/aide.json"
+    ok = sh("incus", "file", "push", "-q", "--mode", "0640", STATE, f"{s['logmon']}{dest}.new", timeout=60)[0] == 0
+    ok = ok and sh("incus", "exec", s["logmon"], "--", "sh", "-c",
+                   'chown "defcon:$(stat -c %G "${1%/*}")" "$1.new" && mv -f "$1.new" "$1"', "sh", dest, timeout=60)[0] == 0
+    if not ok:
+        log("FAILED", stage="push", reason="aide.json-not-pushed")
+
+
+def main():
+    global PRINT
+    args = sys.argv[1:]
+    PRINT = "--print" in args
+    try:
+        with open(SETTINGS, encoding="utf-8") as f:
+            s = json.load(f)
+    except (OSError, json.JSONDecodeError) as e:
+        print(f"vh-aide: {SETTINGS}: {e}", file=sys.stderr)
+        return 2
+    now = int(time.time())
+    if "--init" in args:
+        out, err = aide(s, "--init")
+        if err:
+            log("FAILED", stage="init", reason=q(err))
+            return 1
+        rotate(s)
+        log("BASELINE", reason="init", accepted=0)
+        push(s, {"checked_at": now, "mode": "init", "accepted": 0, "paged": 0, "changes": []})
+        return 0
+    if "--accept" in args:
+        i = args.index("--accept")
+        reason = args[i + 1] if i + 1 < len(args) else ""
+        if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,40}", reason):
+            print("usage: vh-aide --accept REASON (letters, digits, ._:-)", file=sys.stderr)
+            return 2
+        if not os.path.exists(s["db"]):
+            return main_init(s, now)
+        out, err = aide(s, "--update")
+        if err:
+            log("FAILED", stage="accept", reason=q(err))
+            return 1
+        diffs = [d for d in entries(out) if not (d[1] == "d" and d[0] == "changed" and not set(d[2]) & set("pug"))]
+        for section, typ, flags, path in diffs:
+            where, inner = tree_of(s, path)
+            log("ACCEPTED", where=where, path=q(inner), change=section, reason=f"phase:{reason}")
+        rotate(s)
+        log("BASELINE", reason=f"phase:{reason}", accepted=len(diffs))
+        return 0
+    if "--check" not in args:
+        print(__doc__, file=sys.stderr)
+        return 2
+    if not os.path.exists(s["db"]):
+        log("FAILED", stage="check", reason="no-database")
+        return 1
+    out, err = aide(s, "--update")
+    if err:
+        log("FAILED", stage="check", reason=q(err))
+        push(s, {"checked_at": now, "mode": "check", "failed": err[:200], "accepted": 0, "paged": 0, "changes": []})
+        return 1
+    results = judge(s, entries(out))
+    paged = [r for r in results if r[3] != "dpkg-verified"]
+    for where, inner, section, verdict in results:
+        word = "ACCEPTED" if verdict == "dpkg-verified" else "CHANGED"
+        log(word, where=where, path=q(inner), change=section, reason=verdict)
+    m = re.search(r"Total number of entries:\s*(\d+)", out)
+    rotate(s)
+    log("OK", entries=m.group(1) if m else "?", accepted=len(results) - len(paged), paged=len(paged))
+    push(s, {"checked_at": now, "mode": "check", "entries": int(m.group(1)) if m else None,
+             "accepted": len(results) - len(paged), "paged": len(paged),
+             "changes": [{"where": w, "path": p, "change": c, "verdict": v} for w, p, c, v in results][:200]})
+    return 1 if any(r[3] == "dpkg-failed" for r in results) else 0
+
+
+def main_init(s, now):
+    out, err = aide(s, "--init")
+    if err:
+        log("FAILED", stage="init", reason=q(err))
+        return 1
+    rotate(s)
+    log("BASELINE", reason="init", accepted=0)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

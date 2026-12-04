@@ -165,6 +165,15 @@ RENDER_ONLY = {
     **{f"{c}/etc/systemd/resolved.conf.d/50-local.conf":
        "new in every container's baseline: LLMNR=no, MulticastDNS=no (FWD-DROP DPT=5355 noise)"
        for c in ("www", "ns", "logmon", "canary", "znc", "honey")},
+    **{f"host{p}": "new in 14-integrity: auditd watches, AIDE, SR-08 event sources (defcon 0.7.0; no production fix set yet)" for p in (
+        "/etc/aide/vh-aide.conf", "/etc/apt/apt.conf.d/50vh-phase", "/etc/audit/plugins.d/syslog.conf",
+        "/etc/audit/rules.d/50-vanityhost.rules", "/etc/rsyslog.d/40-audit.conf",
+        "/etc/systemd/system/vh-aide.service", "/etc/systemd/system/vh-aide.timer",
+        "/etc/systemd/system/vh-incus-events.service", "/etc/systemd/system/vh-wgcheck.service",
+        "/etc/systemd/system/vh-wgcheck.timer", "/etc/vanityhost/aide.json", "/etc/vanityhost/wgcheck.json",
+        "/usr/local/sbin/vh-aide", "/usr/local/sbin/vh-incus-events", "/usr/local/sbin/vh-wgcheck")},
+    "logmon/etc/rsyslog.d/20-local.conf":
+        "new in 06-logmon: logmon's own events reach defcon (SR-02); production fix set ~/cluster_docs/fixes/2026-12-04-security part 1",
     **{f"host{p}": "new in 13-disk: the disk check (defcon 0.5.0; production fix-set plan step 4)" for p in (
         "/usr/local/sbin/vh-diskcheck", "/etc/vanityhost/disk.json",
         "/etc/systemd/system/vh-diskcheck.service", "/etc/systemd/system/vh-diskcheck.timer")},
@@ -238,8 +247,14 @@ def main(argv):
     import tomllib
     with open(cfg, "rb") as f:
         c = tomllib.load(f)
-    PLACEHOLDERS.update(admin_user=c.get("host", {}).get("admin_user", ""),
-                        viewer_user=c.get("viewers", {}).get("user", "") or "")
+    import ipaddress
+    wgnet = ""
+    if c.get("wireguard", {}).get("address"):
+        wgnet = str(ipaddress.ip_interface(c["wireguard"]["address"]).network)
+    vu = c.get("viewers", {}).get("user", "") or ""
+    if vu and c.get("host", {}).get("sshd", {}).get("service_users_wireguard_only", True) and wgnet:
+        vu += "@" + wgnet                    # SR-21: the render admits it from WireGuard only
+    PLACEHOLDERS.update(admin_user=c.get("host", {}).get("admin_user", ""), viewer_user=vu)
     out = args[2] if len(args) == 3 else os.path.join(ROOT, "build", "golden")
     if not serial:
         sn = snapshot_serial(snapdir)

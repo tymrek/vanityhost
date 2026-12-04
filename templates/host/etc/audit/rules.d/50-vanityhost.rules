@@ -1,0 +1,12 @@
+## vanityhost 14-integrity (rendered from the config; docs/security-review.md §2b).
+## augenrules loads this at boot; 14-integrity replaces Debian's audit.rules with it.
+## Watches only (-p wa: writes and attribute changes), no syscall rules: the files below are
+## rarely written, and the key "vh-<group>:<where>" says which tree the write was in.
+-D
+-b 8192
+--backlog_wait_time 60000
+-f 1
+@@{audit_watch_rules}
+## Locked: no rule can change until the next reboot (sysop.md "Changing the audit rules").
+## An attempt while locked is a CONFIG_CHANGE res=0 record: defcon audit-locked-change.
+-e 2

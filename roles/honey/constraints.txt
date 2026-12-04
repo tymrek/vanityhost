@@ -30,7 +30,7 @@ setuptools==83.0.0
 simplejson==3.16.0
 six==1.17.0
 smmap==5.0.3
-Twisted==26.4.0
+Twisted==26.10.0
 typing_extensions==4.16.0
 urllib3==2.7.0
-zope.interface==7.2
+zope.interface==8.7

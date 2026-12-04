@@ -422,6 +422,26 @@ def check(cfg):
                 row("PASS", "config.updates", f"daily at {sched}: behind after {ints['stale_days']}/{ints['escalate_days']} d "
                     f"(decoys {ints['decoy_stale_days']}/{ints['decoy_escalate_days']} d)")
 
+    # ---- sshd service users (SR-21)
+    for k in ("host.sshd.service_users_wireguard_only", "host.sshd.allow_tcp_forwarding"):
+        v = opt(cfg, k, None)
+        if v is not None and not isinstance(v, bool):
+            row("FAIL", f"config.{k}", f"must be true or false (is {v!r})")
+
+    # ---- integrity (14-integrity)
+    if opt(cfg, "integrity.enabled", True):
+        bad = []
+        at = str(opt(cfg, "integrity.aide_time", "04:30"))
+        if not re.fullmatch(r"([01][0-9]|2[0-3]):[0-5][0-9]", at):
+            bad.append(f"integrity.aide_time {at!r}: HH:MM")
+        oh = opt(cfg, "integrity.overdue_hours", 26)
+        if not isinstance(oh, int) or isinstance(oh, bool) or oh < 25:
+            bad.append(f"integrity.overdue_hours must be an integer >= 25 (a daily run; is {oh!r})")
+        if bad:
+            row("FAIL", "config.integrity", "; ".join(bad))
+        else:
+            row("PASS", "config.integrity", f"auditd watches locked until reboot; AIDE daily at {at}, overdue after {oh} h")
+
     # ---- disk (13-disk)
     if opt(cfg, "disk.enabled", True):
         bad = []

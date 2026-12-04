@@ -103,7 +103,8 @@ def bind_list(items):
 
 # [defcon].ignore_programs when the config has none: the same list, with its reasons, as
 # config.example.toml (SR-15)
-DEFCON_IGNORE_PROGRAMS = ["runuser", "systemd-logind", "(systemd)", "(sd-pam)", "unix_chkpwd", "honey-untrusted"]
+DEFCON_IGNORE_PROGRAMS = ["runuser", "systemd-logind", "(systemd)", "(sd-pam)", "unix_chkpwd", "honey-untrusted",
+                          "CRON"]   # CRON: cron's own session lines (pam_unix(cron:session)); cron job changes are audit watches (14-integrity)
 
 
 def toml_list(items):
@@ -199,10 +200,14 @@ def build(cfg, serial):
         sshd_auth_methods=("AuthenticationMethods publickey"
                            if not r("host.sshd.password_authentication") and not r("host.sshd.kbd_interactive_authentication")
                            else "# AuthenticationMethods: passwords are enabled ([host.sshd])"),
-        # the restricted viewer user (09-viewers) logs in too; its forced command is vh-view
-        sshd_allow_users=" ".join([r("host.admin_user")] + (
-            [g("viewers.user")] if g("viewers.install", True) and g("viewers.user") else []) + (
-            [g("backup.pull_user", "vhbackup")] if g("backup.enabled", False) else [])),
+        # the restricted viewer user (09-viewers) and the backup pull user (11-backup) log in
+        # too, by default only from the WireGuard network (SR-21: AllowUsers user@cidr); the
+        # admin from anywhere sshd is reachable (the firewall decides: WireGuard, home_ip)
+        sshd_allow_users=" ".join([r("host.admin_user")] + [
+            u + (("@" + str(ipaddress.ip_interface(r("wireguard.address")).network))
+                 if g("host.sshd.service_users_wireguard_only", True) else "")
+            for u in ([g("viewers.user")] if g("viewers.install", True) and g("viewers.user") else []) + (
+                [g("backup.pull_user", "vhbackup")] if g("backup.enabled", False) else [])]),
         sysctl_lines=[f"{k}={v}" for k, v in g("host.sysctl", {}).items()],
         uu_enabled="1" if g("host.unattended_upgrades", True) else "0",
     )
@@ -320,6 +325,9 @@ def build(cfg, serial):
     if "sshd" in progs:   # SR-04: OpenSSH 10 (Debian 13) logs logins as these, not sshd
         progs += [p for p in ("sshd-session", "sshd-auth") if p not in progs]
     prog = [f'$programname == "{p}"' for p in progs]
+    # SR-08: a unit stopped or failed (defcon service-stopped / service-failed); only these two
+    # forms of systemd's lines, never its per-minute timer chatter
+    prog.append('($programname == "systemd" and (re_match($msg, "^ ?Stopped ") or re_match($msg, ": Failed with result ")))')
     terms = fac + prog
     if not terms:
         raise RenderError("logging.forward: no facilities or programs to forward")
@@ -405,6 +413,63 @@ def build(cfg, serial):
             logmon=C.ct_name(cfg, "logmon"), out_dir=r("defcon.out_dir").rstrip("/"))
         ctx.update(disk_interval=dk["interval"], disk_settings_json=json.dumps(settings, sort_keys=True))
 
+    # ---- 14-integrity: host auditd watches and the nightly AIDE run (security-review.md §2b).
+    # Host only: every container's files are watched through its rootfs path (the lab proof:
+    # a write from inside an unprivileged container is a host audit record). The key names
+    # the tree ("vh-<group>:<where>"), because the record's path is the one the writer saw.
+    if g("integrity.enabled", True):
+        admin = r("host.admin_user")
+        trees = {"host": "/"}
+        trees.update({C.ct_name(cfg, x): f"/var/lib/incus/storage-pools/{pool}/containers/{C.ct_name(cfg, x)}/rootfs"
+                      for x in ["www", "ns", "znc", "logmon", "canary", "honey"] if x in roles or x in ("logmon", "canary")})
+        everywhere = [
+            ("keys", ["/root/.ssh", "/etc/ssh"]),
+            ("accounts", ["/etc/passwd", "/etc/shadow", "/etc/group", "/etc/gshadow"]),
+            ("sudo", ["/etc/sudoers", "/etc/sudoers.d"]),
+            ("pam", ["/etc/pam.d", "/etc/security", "/etc/ld.so.preload"]),
+            ("units", ["/etc/systemd/system"]),
+            ("cron", ["/etc/crontab", "/etc/cron.d", "/etc/cron.hourly", "/etc/cron.daily", "/var/spool/cron"]),
+            ("bin", ["/usr/local/bin", "/usr/local/sbin"]),
+            ("rsyslog", ["/etc/rsyslog.conf", "/etc/rsyslog.d"]),
+            ("pkg", ["/var/lib/dpkg/status"]),      # SR-08: a package installed or removed
+        ]
+        host_keys = [f"/home/{admin}/.ssh"] + ([f"/home/{g('viewers.user')}/.ssh"] if g("viewers.user", "") else []) + \
+            ([f"/var/lib/{g('backup.pull_user', 'vhbackup')}/.ssh"] if g("backup.enabled", False) else [])
+        only = {
+            "host": [("keys", host_keys), ("fw", ["/etc/nftables.conf", "/etc/nftables-isolate.nft", "/etc/wireguard"]),
+                     ("audit", ["/etc/audit"])],
+            C.ct_name(cfg, "logmon"): [("defcon", ["/etc/defcon"])],
+        }
+        if on("ns"):
+            only[C.ct_name(cfg, "ns")] = [("zones", ["/var/lib/bind", "/etc/bind"])]
+        rules, watched = [], {}
+        for where, root in trees.items():
+            pre = "" if root == "/" else root
+            for group, paths in everywhere + only.get(where, []):
+                key = f"vh-{group}:{where}"
+                if len(key) > 31:
+                    raise RenderError(f"audit key {key!r} is longer than 31 characters: shorten the container name")
+                for path in paths:
+                    rules.append(f"-w {pre}{path} -p wa -k {key}")
+                    watched.setdefault(where, []).append(path)
+        aide_lines = []
+        rx = lambda path: re.escape(path).replace("\\/", "/")  # noqa: E731
+        for where, root in trees.items():
+            pre = "" if root == "/" else root
+            for path in watched[where] + ["/usr/bin", "/usr/sbin", "/etc/systemd", "/etc/rsyslog.d"]:
+                kind = "VHP" if path == "/etc/wireguard" else "VH"
+                aide_lines.append(f"{rx(pre + path)}(/|$) {kind}")
+        wgpeers = {p["public_key"]: p["address"] for p in r("wireguard.peers")}
+        ctx.update(wgcheck_settings_json=json.dumps({"interface": wg_if, "peers": wgpeers}, sort_keys=True))
+        isettings = {"trees": trees, "logmon": C.ct_name(cfg, "logmon"), "out_dir": r("defcon.out_dir").rstrip("/"),
+                     "conf": "/etc/aide/vh-aide.conf", "db": "/var/lib/aide/vh-aide.db"}
+        # SR-08: the clock set (clock_settime(CLOCK_REALTIME), settimeofday); adjtimex (the time
+        # daemons' slewing) is not watched
+        rules += ["-a always,exit -F arch=b64 -S clock_settime -F a0=0x0 -k vh-time:host",
+                  "-a always,exit -F arch=b64 -S settimeofday -k vh-time:host"]
+        ctx.update(audit_watch_rules="\n".join(dict.fromkeys(rules)), aide_select_lines="\n".join(dict.fromkeys(aide_lines)),
+                   aide_time=g("integrity.aide_time", "04:30"), aide_settings_json=json.dumps(isettings, sort_keys=True))
+
     # ---- defcon
     d = lambda k: r(f"defcon.{k}")          # noqa: E731
     state_dir = d("state_dir").rstrip("/")
@@ -488,6 +553,7 @@ def build(cfg, serial):
         defcon_host_name=hostname,
         defcon_disk_overdue=g("disk.overdue_minutes", 60) if g("disk.enabled", True) else 0,
         defcon_updates_overdue=g("updates.overdue_hours", 36) if g("updates.enabled", True) else 0,
+        defcon_aide_overdue=g("integrity.overdue_hours", 26) if g("integrity.enabled", True) else 0,
         defcon_memory_max=r("defcon.service.memory_max"), defcon_cpu_quota=r("defcon.service.cpu_quota"),
         defcon_restart_sec=r("defcon.service.restart_sec"),
         dhb_interval=r("defcon.heartbeat.interval"), dhb_on_boot=r("defcon.heartbeat.on_boot"),
@@ -687,10 +753,29 @@ def manifest(cfg, ctx, roles):
         add(h, "/etc/vanityhost/disk.json", "host/etc/vanityhost/disk.json")
         add(h, "/etc/systemd/system/vh-diskcheck.service", "host/etc/systemd/system/vh-diskcheck.service")
         add(h, "/etc/systemd/system/vh-diskcheck.timer", "host/etc/systemd/system/vh-diskcheck.timer")
+    if g("integrity.enabled", True):
+        # 14-integrity: auditd rules and plugin, the audit-line filter, AIDE (security-review.md §2b)
+        add(h, "/etc/audit/rules.d/50-vanityhost.rules", "host/etc/audit/rules.d/50-vanityhost.rules", "0640")
+        add(h, "/etc/audit/plugins.d/syslog.conf", "host/etc/audit/plugins.d/syslog.conf", "0640")
+        add(h, "/etc/rsyslog.d/40-audit.conf", "host/etc/rsyslog.d/40-audit.conf")
+        add(h, "/etc/apt/apt.conf.d/50vh-phase", "host/etc/apt/apt.conf.d/50vh-phase")
+        add(h, "/etc/aide/vh-aide.conf", "host/etc/aide/vh-aide.conf", "0600")
+        add(h, "/etc/vanityhost/aide.json", "host/etc/vanityhost/aide.json")
+        add(h, "/usr/local/sbin/vh-aide", "host/usr/local/sbin/vh-aide", "0755")
+        add(h, "/etc/systemd/system/vh-aide.service", "host/etc/systemd/system/vh-aide.service")
+        add(h, "/etc/systemd/system/vh-aide.timer", "host/etc/systemd/system/vh-aide.timer")
+        # SR-08: Incus lifecycle events and the WireGuard peer check
+        add(h, "/usr/local/sbin/vh-incus-events", "host/usr/local/sbin/vh-incus-events", "0755")
+        add(h, "/etc/systemd/system/vh-incus-events.service", "host/etc/systemd/system/vh-incus-events.service")
+        add(h, "/usr/local/sbin/vh-wgcheck", "host/usr/local/sbin/vh-wgcheck", "0755")
+        add(h, "/etc/vanityhost/wgcheck.json", "host/etc/vanityhost/wgcheck.json", "0600")
+        add(h, "/etc/systemd/system/vh-wgcheck.service", "host/etc/systemd/system/vh-wgcheck.service")
+        add(h, "/etc/systemd/system/vh-wgcheck.timer", "host/etc/systemd/system/vh-wgcheck.timer")
     if g("backup.enabled", False):
         # 11-backup: the nightly export (docs/design/backup.md); its settings in backup.env
         ctx.update(backup_schedule=g("backup.schedule", "02:30"))
         add(h, "/usr/local/sbin/vh-backup-export", "host/usr/local/sbin/vh-backup-export", "0755")
+        add(h, "/usr/local/sbin/vh-backup-serve", "host/usr/local/sbin/vh-backup-serve", "0755")
         add(h, "/etc/systemd/system/vh-backup-export.service", "host/etc/systemd/system/vh-backup-export.service")
         add(h, "/etc/systemd/system/vh-backup-export.timer", "host/etc/systemd/system/vh-backup-export.timer")
     common(h)

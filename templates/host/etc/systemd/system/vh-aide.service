@@ -1,0 +1,10 @@
+[Unit]
+Description=vanityhost: nightly AIDE check of the host and the containers (14-integrity)
+After=vh-ct-update.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/vh-aide --check
+Nice=19
+IOSchedulingClass=idle
+TimeoutStartSec=2h

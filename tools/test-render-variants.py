@@ -173,13 +173,32 @@ def main():
         rc, o = run(["lib/render.py", cfg, out])
         got = updates(out) if rc == 0 else None
         (ok if got == ([], 0) else bad)(f"no-updates: no drop-ins, updates_overdue_hours 0" + ("" if got == ([], 0) else f": got {got} {o.strip()[-200:]}"))
+        # SR-21: the viewer user from the WireGuard network only by default; the setting off
+        # renders it plain
+        def allow(out):
+            for l in open(os.path.join(out, "host/etc/ssh/sshd_config.d/10-hardening.conf")):
+                if l.startswith("AllowUsers "):
+                    return l.split()[1:]
+        got = allow(os.path.join(tmp, "full.out"))
+        (ok if got == ["admin", "viewer@10.20.0.0/24"] else bad)(f"sshd: AllowUsers {got} (viewer from the WireGuard network only)")
+        a = "[host.sshd]                         # 10-hardening.conf\n"
+        if text.count(a) != 1:
+            sys.exit(f"test-render-variants: {a!r} not found exactly once in config.example.toml")
+        cfg, out = os.path.join(tmp, "svc-any.toml"), os.path.join(tmp, "svc-any.out")
+        open(cfg, "w").write(text.replace(a, a + "service_users_wireguard_only = false\n"))
+        rc, o = run(["lib/render.py", cfg, out])
+        got = allow(out) if rc == 0 else o.strip()[-200:]
+        (ok if got == ["admin", "viewer"] else bad)(f"sshd: service_users_wireguard_only = false: AllowUsers {got}")
+        open(cfg, "w").write(text.replace(a, a + 'service_users_wireguard_only = "yes"\n'))
+        rc, o = run(["lib/config.py", "check", cfg])
+        (ok if re.search(r"FAIL\s+config\.host\.sshd\.service_users_wireguard_only", o) else bad)("config check FAILs a non-boolean service_users_wireguard_only")
         for name, off, role in (("no-canary", ("canary",), "canary"), ("no-logmon", ("logmon",), "logmon")):
             cfg, out, rc_c, out_c, rc_r, out_r = render(name, off, tmp)
             msg = f"roles.{role} must be enabled"
             (ok if re.search(rf"FAIL\s+config\.roles\s+{re.escape(msg)}", out_c) else bad)(
                 f"{name}: config.py check FAILs ({msg})")
             (ok if rc_r != 0 and msg in out_r else bad)(f"{name}: render refuses ({msg})")
-    count_ok(31)
+    count_ok(34)
     if FAILED:
         print(f"FAILED: {len(FAILED)}")
         return 1

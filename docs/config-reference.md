@@ -177,7 +177,7 @@ the host, `defcon` in `adm` in logmon. A matching `useradd` is
 [user-added](runbook.md#user-added); `usermod` and `userdel`:
 [user-modified](runbook.md#user-modified), [user-deleted](runbook.md#user-deleted).
 
-`ignore_programs` (defcon ≥ 0.6.0; list; default the six in config.example.toml, each with
+`ignore_programs` (defcon ≥ 0.6.0; list; default the seven in config.example.toml, each with
 its reason): programs that log but carry no security signal. Any other program no rule
 handles raises [unknown-log-program](runbook.md#unknown-log-program) (DEFCON 3, SR-15).
 
@@ -212,10 +212,13 @@ Top-level `schema_version` must be `1` (`config.py check` rejects any other valu
 
 `[host.sshd]` (rendered to `/etc/ssh/sshd_config.d/10-hardening.conf`):
 `password_authentication` (`false`), `kbd_interactive_authentication` (`false`),
-`permit_root_login` (`false`), `x11_forwarding` (`false`), `allow_tcp_forwarding` (`false`).
+`permit_root_login` (`false`), `x11_forwarding` (`false`), `allow_tcp_forwarding` (`false`),
+`service_users_wireguard_only` (`true`: `AllowUsers` admits the viewer user and the backup pull
+user only from the WireGuard network, `user@<[wireguard].address network>`; the admin from
+wherever the firewall lets sshd be reached; SR-21).
 Always written (SR-21): `AllowAgentForwarding no`, `AllowStreamLocalForwarding no` (the Incus
 socket), `PermitTunnel no`, `LogLevel VERBOSE` (key fingerprints in the auth
-log), and `AuthenticationMethods publickey` when both password settings are `false`. `MaxAuthTries` stays at OpenSSH's 6: 01 reloads sshd without a rollback timer, and an agent offering more keys than the limit before the right one would lock the admin out.
+log), and `AuthenticationMethods publickey` when both password settings are `false`. `MaxAuthTries` stays at OpenSSH's 6: 01 reloads sshd without a rollback timer, and an agent offering more keys than the limit before the right one would lock the admin out. (Accepted by the operator 2026-12-04; to tighten it, first give 01-base's sshd reload a rollback timer.)
 
 `[host.sysctl]` (rendered to `/etc/sysctl.d/90-quic.conf`): sysctl key/value pairs;
 defaults set `"net.core.rmem_max" = 7500000` and `"net.core.wmem_max" = 7500000` for
@@ -346,7 +349,7 @@ are mandatory (`config.py check` and `render.py` fail if either is disabled).
 | `[secrets].alerts_file` | path | `"/etc/vanityhost/secrets/defcon.toml"` | Inside `logmon`: defcon secrets (`discord_token`, `discord_channel`, `discord_user`, `ntfy_url`; must not be under `/home`, `/root` or `/run/user`). |
 | `[secrets].znc_config_file` | path | `"/etc/vanityhost/secrets/znc.conf"` | On host (0600): source `znc.conf` pushed to `znc` when its sha256 changes. |
 | `[secrets].honey_creds_file` | path | `"/etc/vanityhost/secrets/honeycreds.json"` | On host (0600): JSON list of `{username, password}` objects for OpenCanary telnet (generated if absent). |
-| `[honey]` | table | `node_id = "sql01"`, `install_dir = "/opt/opencanary"`, `version = "0.9.10"`, `constraints = "roles/honey/constraints.txt"`, `log_file = "/var/log/opencanary.log"`, `cred_usernames = ["admin"]` | Public honeypot OpenCanary settings (venv `install_dir`, `version` and `constraints` are shared with `canary`); `[honey.services.<svc>]` configures enabled modules (see [New keys](#new-keys)). |
+| `[honey]` | table | `node_id = "sql01"`, `install_dir = "/opt/opencanary"`, `version = "0.9.10"`, `constraints = "roles/honey/constraints.txt"`, `log_file = "/var/log/opencanary.log"`, `cred_usernames = ["admin"]` | Public honeypot OpenCanary settings (venv `install_dir`, `version` and `constraints` are shared with `canary`; `constraints` is the venv's exact `pip freeze`, and `requirements.lock` next to it pins every file by sha256: 07 installs with `pip install --require-hashes --no-deps`, regenerate the lock with `python3 -I lib/lockhoney.py` after editing the constraints (SR-23); Twisted is 26.10.0 although OpenCanary 0.9.10 pins 26.4.0 (SR-29)); `[honey.services.<svc>]` configures enabled modules (see [New keys](#new-keys)). |
 | `[canary]` | table | `node_id = "fs01"`, `log_file = "/var/log/opencanary.log"`, `smb_share = "finance"`, `smb_workgroup = "OFFICE"`, `smb_netbios_name = "FILESRV01"`, `smb_server_string = "File Server"`, `decoy_files` | Internal canary OpenCanary and Samba share settings; `[canary.services.<svc>]` must include `smb` and `http` (see [New keys](#new-keys)). |
 | `[preflight]` | table | `min_disk_free_gb = 10`, `warn_disk_free_gb = 20`, `min_ram_mb = 1024`, `warn_ram_mb = 2048`, `warn_clock_skew_s = 5`, `max_clock_skew_s = 60`, `net_timeout_s = 5`, `reachability_urls` | Read-only thresholds for `preflight.sh`. |
 
@@ -363,7 +366,7 @@ check` validates it when `enabled` (absolute paths, the pull user's name, HH:MM,
 | `schedule` | `"HH:MM"` | `"02:30"` | `OnCalendar` of `vh-backup-export.timer` (host time; `RandomizedDelaySec=15min`, `Persistent=true`). |
 | `outbox_dir` | path | `"/var/backups/vanityhost"` | The one current export (`current/`), `root:<pull_user> 0750`. |
 | `recipients_file` | path | `"/etc/vanityhost/backup_recipients"` | age **public** recipients, one per line (the YubiKey's `age1yubikey1…` and the paper key's `age1…`); a secret key in it is refused. |
-| `pull_user` | string | `"vhbackup"` | The puller's user: forced `rrsync -ro outbox_dir`, in sshd's AllowUsers. Not the admin or viewer user, not root. |
+| `pull_user` | string | `"vhbackup"` | The puller's user: forced `vh-backup-serve outbox_dir` (`rrsync -ro`, then a `vh-backup-pull` OK/FAILED line: defcon counts only OK as a pull, SR-11), in sshd's AllowUsers. Not the admin or viewer user, not root. |
 | `pull_authorized_keys_file` | path | `"/etc/vanityhost/backup_authorized_keys"` | Bare public keys (one per line) of the puller(s). Key types: ed25519, ECDSA, security keys (`sk-…`), or RSA of at least 3072 bits (SR-26: a shorter RSA key fails the phase). |
 | `overdue_hours` | number | `36` | No completed pull for this long: `backup-overdue` at DEFCON 3; twice this, DEFCON 2. |
 | `yubikey_plugin_file` | path | `"/usr/local/lib/vanityhost/age-plugin-yubikey-0.5.1"` | The pinned age-plugin-yubikey binary for the host's architecture, placed by you; needed only with a YubiKey recipient (to encrypt). |
@@ -415,6 +418,25 @@ only for known roles).
 | `overdue_minutes` | int | `60` | defcon's `disk_overdue_minutes`: no `vh-disk` line for this long, `disk-check-overdue` DEFCON 3; 3×, DEFCON 2. |
 | `container_warn_mb` | table role = MB | `{}` | Per-role live-size caps: `disk-container` DEFCON 3 at the cap, DEFCON 2 at cap × crit_pct / warn_pct. Empty: measured and reported only. |
 
+## Host config: `[integrity]` (14-integrity)
+
+File watches and the nightly AIDE run ([install.md#14-integrity](install.md#14-integrity),
+[security-review.md §2b](security-review.md)). Every key has a default: a config without
+`[integrity]` gets both. What is watched is not configurable: it follows the roles (every
+enabled container, logmon and canary always) and the users (`[host].admin_user`,
+`[viewers].user`, `[backup].pull_user`). `config.py check` validates it when `enabled`.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `enabled` | bool | `true` | 14-integrity installs auditd's rules (locked until reboot) and vh-aide. `false`: nothing is installed; defcon.toml gets `aide_overdue_hours = 0`. Already installed: the locked rules stay until a reboot; remove the packages by hand. |
+| `aide_time` | `"HH:MM"` | `"04:30"` | `OnCalendar` of `vh-aide.timer` (host time): after the updates (`[updates].schedule`), before the digest. |
+| `overdue_hours` | int ≥ 25 | `26` | defcon's `aide_overdue_hours`: no `vh-aide` line for this long, `aide-overdue` DEFCON 3; 2×, DEFCON 2. |
+
+defcon.toml (rendered by 08-defcon): `aide_overdue_hours` (defcon ≥ 0.7.0). The rules
+`file-changed`, `file-changed-planned`, `audit-locked-change`, `audit-rule-removed`,
+`auditd-stopped`, `aide-diff`, `aide-accepted`, `aide-failed`, `aide-overdue` need
+`host_name` set (lines from any other source are ignored: a container can't forge them).
+
 ## vh-backup (the puller)
 
 File: `--config FILE`, else `~/.config/vh-backup/config.toml`; installed per cluster by
@@ -441,7 +463,8 @@ keys are a config error (exit 2). Setup: [install.md#the-backup-puller-vh-backup
 | `max_pull_mb_hard`, `max_pull_factor`, `max_pull_mb_min` | `20480`, `10`, `100` | The pull cap: never more than `max_pull_factor` × the previous export (at least `max_pull_mb_min`), never more than `max_pull_mb_hard` MB. Checked from the listing before anything is transferred. |
 | `anomaly_files_pct`, `anomaly_size_pct` | `50`, `50` | More than this % of site files removed or replaced, or the site's size down more than this %: `backup-anomaly` (the snapshot is stored anyway, tagged `anomaly`). |
 | `webhook_file`, `ntfy_file` | `""` | Files holding a Discord webhook URL / an ntfy topic URL. |
-| `age_binary` | `"age"` | For `restore --secrets`. |
+| `age_binary` | `"/usr/bin/age"` | For `restore --secrets`. Must be an absolute path (SR-23: no PATH lookup). |
+| `age_plugin_dir` | `"~/.local/bin"` | The only non-system directory age searches for plugins (`age-plugin-yubikey`; tools/install-backup.sh --yubikey puts it there): age runs with PATH = this, /usr/bin, /bin. Empty: system directories only. |
 
 ## vh-digest
 

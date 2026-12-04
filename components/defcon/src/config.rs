@@ -66,6 +66,9 @@ pub struct Config {
     /// updates-check-overdue: no vh-updates line from host_name for this long is DEFCON 3,
     /// twice as long DEFCON 2 (0.5.1). 0 = container updates not installed, no rule.
     pub updates_overdue_hours: u64,
+    /// aide-overdue (0.7.0): no vh-aide line from host_name for this long is DEFCON 3,
+    /// twice as long DEFCON 2 (0 = off: 14-integrity not installed)
+    pub aide_overdue_hours: u64,
 }
 
 #[derive(Deserialize, Clone, Debug, PartialEq)]
@@ -153,6 +156,7 @@ impl Default for Config {
             host_name: String::new(),
             disk_overdue_minutes: 0,
             updates_overdue_hours: 0,
+            aide_overdue_hours: 0,
             privileged_groups: s(&["sudo", "root", "shadow", "adm", "incus", "incus-admin", "lxd", "docker", "disk", "wheel"]),
             attack_paths: s(&[
                 "wp-login", "wp-admin", "xmlrpc.php", "/.env", "/.git", "phpmyadmin", "/cgi-bin",

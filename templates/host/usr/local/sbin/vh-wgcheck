@@ -1,0 +1,74 @@
+#!/usr/bin/python3 -I
+"""vh-wgcheck: the host's WireGuard peers against the config (14-integrity, SR-08).
+
+Runs as root every minute (vh-wgcheck.timer). Settings: /etc/vanityhost/wgcheck.json (the
+interface, every configured peer's public key and address). `wg set` changes nothing on disk
+and logs nothing; this compares `wg show <if> dump` with the config and logs (local6, tag
+vh-wg, forwarded; defcon wg-peer-*):
+  UNEXPECTED peer=<key> allowed=<ips> endpoint=<ip:port>   a peer the config doesn't have
+  CHANGED peer=<key> allowed=<ips> want=<ips>             a configured peer's allowed IPs differ
+  MISSING peer=<key>                                      a configured peer isn't loaded
+  OK peers=<n>                                            all as configured (once an hour)
+A finding is logged when it appears and again every hour while it lasts.
+"""
+import json
+import os
+import subprocess
+import sys
+import time
+
+SETTINGS = "/etc/vanityhost/wgcheck.json"
+STATE = "/run/vh-wgcheck.json"
+
+
+def log(msg):
+    subprocess.run(["logger", "-p", "local6.info", "-t", "vh-wg", "--", msg], check=False)
+
+
+def main():
+    with open(SETTINGS, encoding="utf-8") as f:
+        s = json.load(f)
+    r = subprocess.run(["wg", "show", s["interface"], "dump"], capture_output=True, text=True)
+    if r.returncode != 0:
+        log(f"MISSING peer=all interface={s['interface']} reason=wg-show-failed")
+        return 1
+    loaded = {}
+    for line in r.stdout.splitlines()[1:]:
+        f = line.split("\t")
+        if len(f) >= 4:
+            loaded[f[0]] = (",".join(sorted(f[3].split(","))), f[2])
+    norm = lambda v: ",".join(sorted(x.strip() if "/" in x else x.strip() + "/32" for x in str(v).split(",")))  # noqa: E731
+    want = {k: norm(v) for k, v in s["peers"].items()}
+    found = []
+    for k, (ips, ep) in loaded.items():
+        if k not in want:
+            found.append(f"UNEXPECTED peer={k} allowed={ips} endpoint={ep}")
+        elif ips != want[k]:
+            found.append(f"CHANGED peer={k} allowed={ips} want={want[k]}")
+    found += [f"MISSING peer={k}" for k in want if k not in loaded]
+    try:
+        with open(STATE, encoding="utf-8") as f:
+            st = json.load(f)
+    except (OSError, ValueError):
+        st = {}
+    now = int(time.time())
+    new = {}
+    for m in found:
+        last = st.get(m, 0)
+        if now - last >= 3600:
+            log(m)
+            last = now
+        new[m] = last
+    if not found and now - st.get("_ok", 0) >= 3600:
+        log(f"OK peers={len(loaded)}")
+        new["_ok"] = now
+    elif not found:
+        new["_ok"] = st.get("_ok", 0)
+    with open(STATE + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(new, f)
+    os.replace(STATE + ".tmp", STATE)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

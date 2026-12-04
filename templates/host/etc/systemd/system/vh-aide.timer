@@ -1,0 +1,9 @@
+[Unit]
+Description=vanityhost: nightly AIDE check (after the 03:30 updates, before the digest)
+
+[Timer]
+OnCalendar=*-*-* @@{aide_time}:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

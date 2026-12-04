@@ -1,0 +1,12 @@
+[Unit]
+Description=vanityhost: Incus lifecycle events to syslog (14-integrity)
+After=incus.service
+Wants=incus.service
+
+[Service]
+ExecStart=/usr/local/sbin/vh-incus-events
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

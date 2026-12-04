@@ -1,0 +1,42 @@
+#!/usr/bin/python3 -I
+"""vh-incus-events: Incus lifecycle events to syslog (14-integrity, SR-08).
+
+Runs as root on the host (vh-incus-events.service, restarted if it ends). Reads
+`incus monitor --type=lifecycle --format=json` and logs one line per event: local6, tag
+vh-incus (forwarded to logmon; defcon: incus-change, incus-instance-state, incus-event):
+  EVENT action=<action> source=<api path> user=<requestor> t=<epoch>
+"""
+import json
+import subprocess
+import sys
+import time
+import urllib.parse
+
+
+def q(v):
+    return urllib.parse.quote(str(v), safe="/._-+:@,") or "-"
+
+
+def main():
+    p = subprocess.Popen(["incus", "monitor", "--type=lifecycle", "--format=json"], stdout=subprocess.PIPE, text=True)
+    buf = ""
+    dec = json.JSONDecoder()
+    for chunk in p.stdout:
+        buf += chunk
+        while True:
+            s = buf.lstrip()
+            try:
+                ev, end = dec.raw_decode(s)
+            except ValueError:
+                break
+            buf = s[end:]
+            md = ev.get("metadata") or {}
+            rq = md.get("requestor") or {}
+            user = "/".join(x for x in (rq.get("username"), rq.get("protocol")) if x) or "-"
+            msg = f"EVENT action={q(md.get('action', '?'))} source={q(md.get('source', '?'))} user={q(user)} t={int(time.time())}"
+            subprocess.run(["logger", "-p", "local6.info", "-t", "vh-incus", "--", msg], check=False)
+    return p.wait() or 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

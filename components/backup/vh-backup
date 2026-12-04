@@ -73,7 +73,8 @@ DEFAULTS = {
     "anomaly_size_pct": 50,                # site size down by more than this = backup-anomaly
     "webhook_file": "",                    # a file holding a Discord webhook URL
     "ntfy_file": "",                       # a file holding an ntfy topic URL
-    "age_binary": "age",
+    "age_binary": "/usr/bin/age",
+    "age_plugin_dir": "~/.local/bin",
 }
 RUNBOOK = "docs/runbook.md#"
 
@@ -109,8 +110,13 @@ def load_config(path):
     cfg["staging_dir"] = expand(cfg["staging_dir"]) or os.path.expanduser(f"~/vh-backup/{name}/staging")
     cfg["state_file"] = expand(cfg["state_file"]) or os.path.expanduser(f"~/.local/state/vh-backup/{name}.json")
     for k in ("ssh_key", "known_hosts", "restic_binary", "password_file", "copy_password_file",
-              "copy_env_file", "webhook_file", "ntfy_file"):
+              "copy_env_file", "webhook_file", "ntfy_file", "age_binary", "age_plugin_dir"):
         cfg[k] = expand(cfg[k])
+    # SR-23: age and its plugins by absolute path, never a PATH lookup
+    if not os.path.isabs(cfg["age_binary"]):
+        raise ConfigError(f"age_binary must be an absolute path (it is {cfg['age_binary']!r}; Debian: /usr/bin/age)")
+    if cfg["age_plugin_dir"] and not os.path.isabs(cfg["age_plugin_dir"]):
+        raise ConfigError(f"age_plugin_dir must be an absolute path or empty (it is {cfg['age_plugin_dir']!r})")
     if cfg["repository"] and not re.match(r"^[a-z0-9]+:", cfg["repository"]):
         cfg["repository"] = expand(cfg["repository"])
     if not cfg["repository"]:
@@ -506,8 +512,12 @@ def cmd_restore(cfg, to, snapshot, identities):
             part = rel[len("secrets-"):-len(".age")]
             dest = os.path.join(sec, part)
             os.makedirs(dest, mode=0o700)
+            # age finds plugins (age-plugin-yubikey) on PATH: only age_plugin_dir and the system
+            # directories, so no other directory on the operator's PATH can supply one (SR-23)
+            path = ":".join(p for p in (cfg["age_plugin_dir"], "/usr/bin", "/bin") if p)
             age = subprocess.Popen([cfg["age_binary"], "-d", *sum((["-i", i] for i in identities), []),
-                                    os.path.join(to, rel)], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                                    os.path.join(to, rel)], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   env={**os.environ, "PATH": path})
             tar = subprocess.run(["tar", "-C", dest, "--no-same-owner", "-xf", "-"], stdin=age.stdout,
                                  capture_output=True, text=True)
             age.stdout.close()

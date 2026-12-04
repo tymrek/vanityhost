@@ -26,6 +26,7 @@
 # shellcheck source=tests/lib.sh
 . "$(dirname "$0")/../lib.sh"
 R=$VH_LOGGING_REMOTE_DIR
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)   # the repository: 14-planned runs a phase
 OUT=${VH_COVERAGE_OUT:-/run/vanityhost-coverage.tsv}
 TAG="vc$$"
 U="vcu$$"     # a host user (sudo, su, chpasswd, passwd)
@@ -55,6 +56,11 @@ KEY=$(cut -d' ' -f1,2 "$SSHTMP/k.pub")
 SSHO=(-i "$SSHTMP/k" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10)
 VAK=""
 [[ -n $VIEWER ]] && VAK=$(getent passwd "$VIEWER" | cut -d: -f6)/.ssh/authorized_keys
+# the "untrusted address" logins use the admin user: the viewer is admitted only from the
+# WireGuard network (SR-21); the viewer's own rows come from the host's WireGuard address
+ADMIN=$VH_HOST_ADMIN_USER
+AAK=$(getent passwd "$ADMIN" | cut -d: -f6)/.ssh/authorized_keys
+WGIP=${VH_WIREGUARD_ADDRESS%/*}
 tcp() { # [ROLE] IP PORT: one TCP connection attempt, 4 s, the result ignored (drops are the point)
   if [[ $# -eq 3 ]]; then ct "$1" timeout 4 bash -c "exec 3<>/dev/tcp/$2/$3" >/dev/null 2>&1 || true
   else timeout 4 bash -c "exec 3<>/dev/tcp/$1/$2" >/dev/null 2>&1 || true; fi
@@ -143,13 +149,13 @@ notrun() { # ID DESC WHY: a row this harness can't run here, recorded (a SKIP, n
 mark
 want=0
 # 1a/1b SSH
-if [[ -n $VIEWER && -f $VAK ]]; then
-  row 1a-login host ssh-login-untrusted:1 "Accepted publickey for $VIEWER from $HOSTIP " "host: a real SSH login from an untrusted address" \
-    'save_file "$VAK"; printf "restrict,command=\"/bin/true\" %s\n" "$KEY" >> "$VAK"; ssh "${SSHO[@]}" -b "$HOSTIP" "$VIEWER@$HOSTIP" true; rc=$?; restore_files; [[ $rc -eq 0 ]]'
-  row 1a-badkey host ssh-fail-untrusted:2 "(authenticating user|Failed publickey for) $VIEWER $HOSTIP|user $VIEWER $HOSTIP" "host: a real SSH attempt with a key that isn't authorized" \
-    '! ssh "${SSHO[@]}" -b "$HOSTIP" "$VIEWER@$HOSTIP" true 2>/dev/null'
+if [[ -f $AAK ]]; then
+  row 1a-login host ssh-login-untrusted:1 "Accepted publickey for $ADMIN from $HOSTIP " "host: a real SSH login from an untrusted address (the admin, a throwaway key forced to /bin/true)" \
+    'save_file "$AAK"; printf "restrict,command=\"/bin/true\" %s\n" "$KEY" >> "$AAK"; ssh "${SSHO[@]}" -b "$HOSTIP" "$ADMIN@$HOSTIP" true; rc=$?; restore_files; [[ $rc -eq 0 ]]'
+  row 1a-badkey host ssh-fail-untrusted:2 "(authenticating user|Failed publickey for) $ADMIN $HOSTIP|user $ADMIN $HOSTIP" "host: a real SSH attempt with a key that isn't authorized" \
+    '! ssh "${SSHO[@]}" -b "$HOSTIP" "$ADMIN@$HOSTIP" true 2>/dev/null'
   want=$((want + 2))
-else notrun 1a-login "host SSH login" "no viewer user"; notrun 1a-badkey "host SSH bad key" "no viewer user"; want=$((want + 2)); fi
+else notrun 1a-login "host SSH login" "no authorized_keys for $ADMIN"; notrun 1a-badkey "host SSH bad key" "no authorized_keys for $ADMIN"; want=$((want + 2)); fi
 row 1a-root host ssh-fail-untrusted:2 "root.*$HOSTIP|$HOSTIP.*root" "host: a real SSH attempt as root (PermitRootLogin no, not in AllowUsers)" \
   '! ssh "${SSHO[@]}" -b "$HOSTIP" "root@$HOSTIP" true 2>/dev/null'
 want=$((want + 1))
@@ -182,14 +188,30 @@ row 3c-gpasswd www group-modified:2 "gpasswd.*$U2|$U2.*(sudo|adm)" "www: a real 
 row 3c-groupmod www group-modified:4 "vcg$$|vch$$" "www: a real groupadd + groupmod -n" 'ct www groupadd "vcg$$" && ct www groupmod -n "vch$$" "vcg$$" && ct www groupdel "vch$$"'
 row 3d-userdel www user-deleted:3 "delete user '$U2'" "www: a real userdel" 'ct www userdel "$U2"'
 want=$((want + 5))
-# 4 authorized_keys, 14 sensitive files: nothing logs them (SR-05); the control proves the change
+# 4 authorized_keys, 14 sensitive files (SR-05, 14-integrity): host auditd watches, also on
+# every container's tree; the record's key says which ("vh-<group>:<where>")
 if [[ -n $VIEWER && -f $VAK ]]; then
-  row 4-authkeys host GAP:SR-05 "$TAG" "host: a key appended to an authorized_keys file" \
+  row 4-authkeys host file-changed:2 'key="vh-keys:host"' "host: a key appended to an authorized_keys file" \
     'save_file "$VAK"; printf "%s %s-ak\n" "$KEY" "$TAG" >> "$VAK"' 'grep -q "$TAG-ak" "$VAK" && restore_files'
 else notrun 4-authkeys "authorized_keys append" "no viewer user"; fi
-row 14-sensitive host GAP:SR-05 "vc-sudoers-$TAG|sudoers" "host: a file dropped into /etc/sudoers.d" \
+row 14-sensitive host file-changed:2 'key="vh-sudo:host"' "host: a file dropped into /etc/sudoers.d" \
   'printf "# %s\n" "vc-sudoers-$TAG" > "/etc/sudoers.d/vc$$" && chmod 0440 "/etc/sudoers.d/vc$$"' 'grep -q "vc-sudoers-$TAG" "/etc/sudoers.d/vc$$" && rm -f "/etc/sudoers.d/vc$$"'
-want=$((want + 2))
+row 4-authkeys-www www file-changed:2 'key="vh-keys:www"' "www (inside): a key appended to root's authorized_keys" \
+  'ct www sh -c "mkdir -p /root/.ssh && cp -p /root/.ssh/authorized_keys /root/.ssh/.vc 2>/dev/null; echo \"$KEY vc$$\" >> /root/.ssh/authorized_keys"' \
+  'ct www sh -c "grep -q vc$$ /root/.ssh/authorized_keys && { if [ -f /root/.ssh/.vc ]; then mv -f /root/.ssh/.vc /root/.ssh/authorized_keys; else rm -f /root/.ssh/authorized_keys; fi; }"'
+row 14-rename-www www file-changed:2 'key="vh-sudo:www"' "www (inside): /etc/sudoers.d edited by temp file + rename (sed -i)" \
+  'ct www sh -c "echo \"# vc$$\" > /etc/sudoers.d/vc$$ && sed -i s/vc/vd/ /etc/sudoers.d/vc$$"' 'ct www sh -c "grep -q vd$$ /etc/sudoers.d/vc$$ && rm -f /etc/sudoers.d/vc$$"'
+row 14-chmod-logmon logmon file-changed:2 'key="vh-accounts:logmon"' "logmon (inside): chmod and chown of /etc/passwd" \
+  'ct logmon sh -c "chmod 0644 /etc/passwd && chown root:root /etc/passwd"' 'ct logmon test -f /etc/passwd'
+row 4-authkeys-logmon logmon file-changed:2 'key="vh-keys:logmon"' "logmon (inside): a key file added to /etc/ssh/authorized_keys" \
+  'ct logmon sh -c "echo \"$KEY vc$$\" > /etc/ssh/authorized_keys/vc$$"' 'ct logmon sh -c "grep -q vc$$ /etc/ssh/authorized_keys/vc$$ && rm -f /etc/ssh/authorized_keys/vc$$"'
+row 14-locked host audit-locked-change:2 'type=CONFIG_CHANGE.*res=0' "host: an audit rule deleted while the rules are locked (auditctl -D)" \
+  '! auditctl -D >/dev/null 2>&1' 'auditctl -s | grep -qx "enabled 2"'
+if [[ -n ${VH_COVERAGE_CONFIG:-} ]]; then
+  row 14-planned host file-changed-planned:4 'key="vh-bin:host"|phase=14-integrity' "host: a phase reinstalls a watched file (14-integrity apply, vh-aide removed first)" \
+    'sleep 11; rm -f /usr/local/sbin/vh-aide; sleep 11; "$ROOT/phases/14-integrity.sh" -c "$VH_COVERAGE_CONFIG" apply > "$SSHTMP/p14" 2>&1' 'test -x /usr/local/sbin/vh-aide && grep -q "changed    /usr/local/sbin/vh-aide" "$SSHTMP/p14"'
+else notrun 14-planned "a phase's planned change" "VH_COVERAGE_CONFIG unset"; fi
+want=$((want + 8))
 # 5 firewall
 row 5b-ct-host www internal-blocked:2 "SRC=$WWWIP DST=$VH_BACKNET_HOST_IP .*DPT=22 " "www -> the host's backnet address :22 (dropped by input)" \
   'tcp www "$VH_BACKNET_HOST_IP" 22' 'ct www true'
@@ -224,21 +246,22 @@ want=$((want + 2))
 # 6-11, 17: host and container plumbing (SR-08)
 WGIF=$(wg show interfaces 2>/dev/null | awk '{print $1}')
 PK=$(wg genkey | wg pubkey)
-row 6-wg host GAP:SR-08 "[Ww]ire[Gg]uard|$WGIF: |peer" "host: a real wg set: a peer added and removed" \
-  'wg set "$WGIF" peer "$PK" allowed-ips 10.255.255.250/32 && wg show "$WGIF" peers > "$SSHTMP/wg" && wg set "$WGIF" peer "$PK" remove' 'grep -q "$PK" "$SSHTMP/wg"'
-row 7-systemd www GAP:SR-08 "heartbeat\.timer" "www: a real systemctl stop/start of a timer" 'ct www systemctl stop heartbeat.timer && ct www systemctl start heartbeat.timer'
+PKRE=${PK//[+/=]/.}   # a regex for the key (base64: + / =)
+row 6-wg host wg-peer-unexpected:2 "UNEXPECTED peer=$PKRE " "host: a real wg set: a peer added (kept until vh-wgcheck's next run) and removed" \
+  'wg set "$WGIF" peer "$PK" allowed-ips 10.255.255.250/32 && wg show "$WGIF" peers > "$SSHTMP/wg"; for i in $(seq 40); do journalctl -t vh-wg --since "-3min" -o cat 2>/dev/null | grep -q "peer=$PK" && break; sleep 2; done; wg set "$WGIF" peer "$PK" remove' 'grep -q "$PK" "$SSHTMP/wg"'
+row 7-systemd www service-stopped:2 "Stopped heartbeat\.timer" "www: a real systemctl stop/start of a timer" 'ct www systemctl stop heartbeat.timer && ct www systemctl start heartbeat.timer'
 printf 'Package: vc-cov\nVersion: 1.0\nArchitecture: all\nMaintainer: lab <lab@example.invalid>\nDescription: coverage\n' > "$SSHTMP/control"
 mkdir -p "$SSHTMP/deb/DEBIAN" && cp "$SSHTMP/control" "$SSHTMP/deb/DEBIAN/" && dpkg-deb --root-owner-group -b "$SSHTMP/deb" "$SSHTMP/vc-cov.deb" >/dev/null
-row 8-dpkg www GAP:SR-08 "vc-cov" "www: a real dpkg -i and -r of a package" \
+row 8-dpkg www file-changed:2 'key="vh-pkg:www"' "www: a real dpkg -i and -r of a package (dpkg's status file, watched)" \
   'incus file push -q "$SSHTMP/vc-cov.deb" "$(ctname www)/root/vc-cov.deb" && ct www dpkg -i /root/vc-cov.deb >/dev/null && ct www dpkg -r vc-cov >/dev/null' \
   'ct www grep -q "remove vc-cov" /var/log/dpkg.log'
-row 9-incus host GAP:SR-08 "user\.vc|$TAG" "host: a real incus config set/unset on www" \
+row 9-incus host incus-change:2 "action=instance-updated source=/1.0/instances/$(ctname www) " "host: a real incus config set/unset on www" \
   'incus config set "$(ctname www)" user.vc="$TAG" && incus config get "$(ctname www)" user.vc > "$SSHTMP/inc" && incus config unset "$(ctname www)" user.vc' 'grep -qx "$TAG" "$SSHTMP/inc"'
-row 10-cron www GAP:SR-08 "vc$$" "www: a file dropped into /etc/cron.d" \
+row 10-cron www file-changed:2 'key="vh-cron:www"' "www: a file dropped into /etc/cron.d" \
   'ct www sh -c "mkdir -p /etc/cron.d && echo \"# vc$$\" > /etc/cron.d/vc$$"' 'ct www sh -c "grep -q vc$$ /etc/cron.d/vc$$ && rm -f /etc/cron.d/vc$$"'
-row 11-segfault host GAP:SR-08 "segfault at|vc-segv-$TAG" "host: a real segfault (python3 dereferencing NULL)" \
+row 11-segfault host process-crashed:3 "python3\[[0-9]+\]: segfault at" "host: a real segfault (python3 dereferencing NULL)" \
   'python3 -I -c "import ctypes, sys; sys.argv[0]=\"vc-segv-$TAG\"; ctypes.string_at(0)" 2>/dev/null; true' 'true'
-row 17-clock host GAP:SR-08 "Time has been changed|clock" "host: a real clock set (to the same second)" 'date -s "@$(date +%s)" > "$SSHTMP/clk"' 'test -s "$SSHTMP/clk"'
+row 17-clock host clock-set:2 'key="vh-time:host"' "host: a real clock set (to the same second)" 'date -s "@$(date +%s)" > "$SSHTMP/clk"' 'test -s "$SSHTMP/clk"'
 want=$((want + 7))
 # 12, 13 decoys
 body="username=$TAG&password=x"
@@ -253,11 +276,11 @@ want=$((want + 3))
 notrun 15a-backup "backup export and pull" "covered by lab/test-backup.sh and redteam S2 (needs 11-backup)"
 if [[ -n $VIEWER && -f $VAK ]]; then
   row 15c-vhview host vh-view-refused:2 "vh-view.*nosuch$$|nosuch$$" "host: a real refused viewer request (ssh viewer nosuch...)" \
-    'save_file "$VAK"; printf "restrict,command=\"/usr/local/bin/vh-view\" %s\n" "$KEY" >> "$VAK"; ssh "${SSHO[@]}" -b "$HOSTIP" "$VIEWER@$HOSTIP" "nosuch$$" >/dev/null 2>&1; restore_files; true'
+    'save_file "$VAK"; printf "restrict,command=\"/usr/local/bin/vh-view\" %s\n" "$KEY" >> "$VAK"; ssh "${SSHO[@]}" -b "$WGIP" "$VIEWER@$WGIP" "nosuch$$" >/dev/null 2>&1; restore_files; true'
 else notrun 15c-vhview "vh-view refusal" "no viewer user"; fi
 want=$((want + 2))
 # 16 defcon stopped: what notices inside the repo? (SR-10)
-row 16-defcon-stop logmon GAP:SR-10 "Stopped defcon|defcon\.service: Deactivated|Stopping defcon" "logmon: defcon stopped for 70 s" \
+row 16-defcon-stop logmon service-stopped:2 "Stopped defcon|defcon\.service: Deactivated|Stopping defcon" "logmon: defcon stopped for 70 s (scored when defcon is back: its saved tail position; a defcon that stays down is still the dead-man's, SR-10)" \
   'ct logmon systemctl stop defcon && sleep 70 && ct logmon grep -qx "defcon=inactive" "${VH_DEFCON_OUT_DIR:-/var/spool/logmon/defcon}/heartbeat"; hb=$?; ct logmon systemctl start defcon; echo "$hb" > "$SSHTMP/hb"; true'
 sed -i "\$s/\$/ (defcon-heartbeat reported inactive: $( [[ $(cat "$SSHTMP/hb" 2>/dev/null) == 0 ]] && echo yes || echo 'not found in the heartbeat file'))/" "$OUT"
 want=$((want + 1))
@@ -274,7 +297,18 @@ c = ssl.create_default_context(); c.check_hostname = False; c.verify_mode = ssl.
 s = c.wrap_socket(socket.create_connection((sys.argv[1], 6697), timeout=8))
 s.sendall(b\"PASS vc:wrong\r\nNICK vc\r\nUSER $TAG 0 * :vc\r\n\"); time.sleep(3)
 print(s.recv(4096)[:200])" "$ZNCIP" > "$SSHTMP/znc" 2>&1; true' 'grep -qiE "incorrect|password|auth|denied|ERROR" "$SSHTMP/znc"'
-notrun 19b-stale "dnscheck: a stale secondary" "needs a stale lab secondary (SR-13)"
+# SR-13: a REAL stale secondary for the real dnscheck: one of the zone's NS names pointed (in
+# /etc/hosts, for this row) at a local SOA server answering one serial behind the primary
+NS1=""; PSER=""
+if on ns && [[ -x /usr/local/bin/dnscheck ]]; then
+  NS1=$(dig +short +time=3 @"$NSIP" "$VH_SITE_DOMAIN" NS 2>/dev/null | head -n 1 | sed 's/\.$//')
+  PSER=$(dig +short +time=3 @"$NSIP" "$VH_SITE_DOMAIN" SOA 2>/dev/null | awk '{print $3}')
+fi
+if [[ -n $NS1 && $PSER =~ ^[0-9]+$ ]]; then
+  row 19b-stale host dns-secondary-stale:3 "STALE zone=$VH_SITE_DOMAIN server=$NS1 serial=$((PSER - 1)) " "host: the real dnscheck --syslog against a stale secondary ($NS1 -> a local SOA server one serial behind)" \
+    'save_file /etc/hosts; echo "127.0.0.77 $NS1" >> /etc/hosts; python3 -I "$ROOT/tests/coverage/stale-secondary.py" 127.0.0.77 "$VH_SITE_DOMAIN" $((PSER - 1)) 15 > "$SSHTMP/stale" 2>&1 & sleep 1; /usr/local/bin/dnscheck --syslog; restore_files; wait' \
+    'grep -q ready "$SSHTMP/stale"'
+else notrun 19b-stale "dnscheck: a stale secondary" "ns not enabled, or no NS/SOA answer from ns"; fi
 notrun 19d-disk "disk alerts" "covered by lab/test-defcon-050.sh case 3 (real loopback fill)"
 want=$((want + 4))
 # ext rows: the events lab/test-coverage.sh made from crash
@@ -291,6 +325,20 @@ else
 fi
 want=$((want + 6))
 # --- containment checks (not log rows) ------------------------------------------------------
+# SR-21: the viewer is admitted only from the WireGuard network. The same authorized key:
+# refused from the uplink address, accepted from the host's WireGuard address (the control).
+if [[ -n $VIEWER && -f $VAK && ${VH_HOST_SSHD_SERVICE_USERS_WIREGUARD_ONLY:-1} == 1 ]]; then
+  save_file "$VAK"; printf 'restrict,command="/bin/true" %s\n' "$KEY" >> "$VAK"
+  ssh "${SSHO[@]}" -b "$WGIP" "$VIEWER@$WGIP" true >/dev/null 2>&1; rc_wg=$?
+  ssh "${SSHO[@]}" -b "$HOSTIP" "$VIEWER@$HOSTIP" true >/dev/null 2>&1; rc_up=$?
+  restore_files
+  if [[ $rc_wg -ne 0 ]]; then bad "21-viewer-wg: the viewer's key failed from the WireGuard address too: nothing proven (control)"
+  else ok "21-viewer-wg: the viewer logs in from the WireGuard address (control)"; fi
+  [[ $rc_up -ne 0 ]] && ok "21-viewer-uplink: the same key is refused from the uplink address (AllowUsers $VIEWER@<WireGuard network>)" ||
+    bad "21-viewer-uplink: the viewer logged in from the uplink address (SR-21)"
+else notrun 21-viewer-wg "viewer from WireGuard" "no viewer user, or service_users_wireguard_only = false"
+  notrun 21-viewer-uplink "viewer from the uplink" "no viewer user, or service_users_wireguard_only = false"; fi
+want=$((want + 2))
 # SR-17: the pull user reads the summaries, not the alerts file, and is in its own group only
 if ct logmon id spool >/dev/null 2>&1; then
   ct logmon runuser -u spool -- test -r "${VH_DEFCON_OUT_DIR:-/var/spool/logmon/defcon}/heartbeat" &&

@@ -1,0 +1,12 @@
+#!/bin/sh
+# vh-backup-serve OUTBOX: the backup pull user's forced command (11-backup; SR-11). rrsync -ro
+# OUTBOX as before, then one line with rrsync's own exit status (authpriv, tag
+# vh-backup-pull, forwarded to logmon): defcon counts a pull (backup-pull, resetting
+# backup-overdue) only on OK, and a failed transfer is backup-pull-failed (DEFCON 3), not a
+# completed pull because the SSH session closed cleanly.
+[ $# -eq 1 ] || { echo "usage: vh-backup-serve OUTBOX" >&2; exit 2; }
+/usr/bin/rrsync -ro "$1"
+rc=$?
+if [ "$rc" -eq 0 ]; then w=OK; else w=FAILED; fi
+logger -p authpriv.info -t vh-backup-pull -- "$w user=$(id -un) from=${SSH_CLIENT%% *} rc=$rc" 2>/dev/null
+exit "$rc"

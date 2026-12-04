@@ -14,8 +14,9 @@
 #           Provisioning on a dynamic address (the firewall keys on its fixed one).
 #   honey   (roles.honey) on [honeynet].bridge at [roles.honey].honeynet_ip. OpenCanary
 #           [honey].version in a Python 3.13 venv at [honey].install_dir, installed with
-#           `pip install -c <[honey].constraints> opencanary==<version>` and verified
-#           against that file (see oc_venv). opencanary.conf with telnet.honeycreds from
+#           `pip install --require-hashes --no-deps -r requirements.lock` (the lock next to
+#           [honey].constraints: every file sha256-pinned, lib/lockhoney.py; SR-23) and the
+#           venv's `pip freeze` verified against the constraints (see oc_venv). opencanary.conf with telnet.honeycreds from
 #           [secrets].honey_creds_file (created with a random password if absent; never
 #           printed), 0600. The honeynet has no egress, so only while packages must be
 #           installed the container's eth0 is moved to the backnet (OpenCanary stopped),
@@ -199,9 +200,12 @@ oc_python() { # NAME: the venv's interpreter is Python 3.13
   ct_x "$1" "$VH_HONEY_INSTALL_DIR/bin/python" -c 'import sys; sys.exit(sys.version_info[:2] != (3, 13))' 2>/dev/null
 }
 
-# Production's OpenCanary environment, exactly. The constraints file is production's
-# `pip freeze` from 2026-12-01 (opencanary 0.9.10, Python 3.13). Upgrades: install and
-# test a new freeze in the lab, then replace roles/honey/constraints.txt.
+# The OpenCanary environment. The constraints file is production's `pip freeze` from
+# 2026-12-01 (opencanary 0.9.10, Python 3.13) with two changes (2026-12-04, SR-29): Twisted
+# 26.10.0 (26.4.0 has unauthenticated DoS CVEs; OpenCanary pins ==26.4.0, so the hashed
+# --no-deps install overrides that pin on purpose) and zope.interface 8.7 (Twisted 26.10
+# needs >= 8). Upgrades: edit constraints.txt, regenerate the lock (python3 -I
+# lib/lockhoney.py), install and test in the lab.
 # pip's download cache holds the packages' descriptions ("Thinkst Canary"): readable by
 # anyone with a shell in the decoy. Installs use --no-cache-dir; an old cache is removed.
 no_pip_cache() { # NAME
@@ -219,9 +223,20 @@ oc_venv() { # NAME
   ct_x "$c" rm -rf "$dir"
   ct_x "$c" python3.13 -m venv "$dir" || fail "$c: python3.13 -m venv $dir"
   incus file push -q --uid 0 --gid 0 --mode 0644 "$CONSTRAINTS" "$c$dir/constraints.txt" || fail "$c: push constraints.txt"
-  ct_x "$c" sh -c "cd '$dir' && '$dir/bin/pip' install -q --no-cache-dir -c constraints.txt 'opencanary==$VH_HONEY_VERSION'" ||
-    fail "$c: pip install -c constraints.txt opencanary==$VH_HONEY_VERSION failed"
-  changed "$c: OpenCanary $VH_HONEY_VERSION installed in $dir (Python 3.13, constraints $VH_HONEY_CONSTRAINTS)"
+  # SR-23: every file sha256-pinned (requirements.lock, lib/lockhoney.py), no resolver
+  # (--no-deps: OpenCanary's own twisted== pin can't pull another Twisted in, SR-29).
+  # setuptools first and alone, then the rest without build isolation: the sdist-only
+  # packages build with that hash-checked setuptools, nothing fetched unchecked.
+  awk '/^[A-Za-z]/ {keep = ($0 ~ /^setuptools==/)} keep' "$LOCK" > "$WORK/build.lock"
+  grep -q '^setuptools==' "$WORK/build.lock" || fail "$LOCK has no setuptools entry"
+  incus file push -q --uid 0 --gid 0 --mode 0644 "$WORK/build.lock" "$c$dir/build.lock" || fail "$c: push build.lock"
+  incus file push -q --uid 0 --gid 0 --mode 0644 "$LOCK" "$c$dir/requirements.lock" || fail "$c: push requirements.lock"
+  ct_x "$c" sh -c "cd '$dir' && '$dir/bin/pip' install -q --no-cache-dir --require-hashes --no-deps -r build.lock" ||
+    fail "$c: pip install --require-hashes setuptools (build.lock) failed"
+  ct_x "$c" sh -c "cd '$dir' && '$dir/bin/pip' install -q --no-cache-dir --require-hashes --no-deps --no-build-isolation -r requirements.lock" ||
+    fail "$c: pip install --require-hashes -r requirements.lock failed (a file whose sha256 isn't in the lock is refused)"
+  ct_x "$c" "$dir/bin/pip" check >/dev/null 2>&1 || say "$c: pip check reports conflicts (expected: opencanary pins twisted==26.4.0; the lock's Twisted is chosen on purpose, SR-29)"
+  changed "$c: OpenCanary $VH_HONEY_VERSION installed in $dir (Python 3.13, $(grep -c '^[A-Za-z]' "$LOCK") hash-pinned packages, $VH_HONEY_CONSTRAINTS)"
 }
 
 # opencanary.conf with the honeycreds filled in from the secrets file (never printed)
@@ -258,6 +273,10 @@ oc_constraints() {
   [[ -f $CONSTRAINTS ]] || fail "[honey].constraints: $CONSTRAINTS not found"
   grep -qix "opencanary==$VH_HONEY_VERSION" "$CONSTRAINTS" ||
     fail "[honey].version $VH_HONEY_VERSION is not the opencanary line in $VH_HONEY_CONSTRAINTS"
+  LOCK=$(dirname -- "$CONSTRAINTS")/requirements.lock
+  [[ -f $LOCK ]] || fail "no $LOCK next to the constraints: python3 -I lib/lockhoney.py (SR-23)"
+  python3 -I "$ROOT/lib/lockhoney.py" --check "$CONSTRAINTS" "$LOCK" ||
+    fail "$LOCK doesn't match $VH_HONEY_CONSTRAINTS: regenerate it (python3 -I lib/lockhoney.py)"
 }
 
 # NAME PORT...: wait until OpenCanary in NAME listens on every PORT (up to 30 s)

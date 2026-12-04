@@ -28,6 +28,14 @@ changed() { N_CHANGED=$((N_CHANGED + 1)); printf '%s  changed    %s\n' "$PHASE" 
 unchanged() { N_UNCHANGED=$((N_UNCHANGED + 1)); printf '%s  unchanged  %s\n' "$PHASE" "$*"; }
 fail() { printf '%s  FAIL       %s\n' "$PHASE" "$*" >&2; exit 1; }
 
+WINDOW_OPEN=0
+_phase_exit() {
+  local rc=$?
+  rm -rf "$WORK"
+  [[ $WINDOW_OPEN -eq 1 ]] && logger -p authpriv.notice -t vh-phase -- "END phase=$PHASE action=$ACTION pid=$$ rc=$rc t=$(date +%s)" 2>/dev/null
+  return $rc
+}
+
 phase_init() {
   CONFIG=./config.toml
   ACTION=apply
@@ -45,7 +53,17 @@ phase_init() {
   env=$(python3 -I -B "$ROOT/lib/config.py" env "$CONFIG") || exit 2
   eval "$env"
   WORK=$(mktemp -d)
-  trap 'rm -rf "$WORK"' EXIT
+  trap _phase_exit EXIT
+  # A change window for defcon (14-integrity): a watched-file write between START and END is
+  # file-changed-planned (DEFCON 4), not file-changed (2). Read-only actions open none; a
+  # phase that only looks (10-selftest) sets PHASE_WINDOW=0 before sourcing this file.
+  case $ACTION in
+    status|check|verify|show|diff|plan|dry-run|redteam|coverage|help) ;;
+    *) if [[ ${PHASE_WINDOW:-1} == 1 ]]; then
+         logger -p authpriv.notice -t vh-phase -- "START phase=$PHASE action=$ACTION pid=$$ t=$(date +%s)" 2>/dev/null || true
+         WINDOW_OPEN=1
+       fi ;;
+  esac
   RENDER=$WORK/render
   python3 -I -B "$ROOT/lib/render.py" "$CONFIG" "$RENDER" >/dev/null || fail "lib/render.py failed"
   say "config $CONFIG, host $VH_HOST_HOSTNAME${ACTION:+, action $ACTION}"
@@ -128,6 +146,12 @@ phase_done() {
     { grep -vE "^$PHASE " "$STATE_FILE" 2>/dev/null || true; echo "$line"; } | sort > "$STATE_FILE.tmp"
     mv -f "$STATE_FILE.tmp" "$STATE_FILE"
     changed "$STATE_FILE: $line"
+  fi
+  # 14-integrity: what this phase changed on purpose becomes AIDE's new baseline (logged
+  # ACCEPTED reason=phase:<phase>, one BASELINE line: defcon aide-accepted, DEFCON 4)
+  if [[ $N_CHANGED -gt 0 && $WINDOW_OPEN -eq 1 && -x /usr/local/sbin/vh-aide && -f /var/lib/aide/vh-aide.db ]]; then
+    if /usr/local/sbin/vh-aide --accept "$PHASE"; then say "AIDE re-baselined (vh-aide --accept $PHASE)"
+    else say "WARNING: vh-aide --accept $PHASE failed: tonight's AIDE run pages these changes"; fi
   fi
   say "done: $N_CHANGED changed, $N_UNCHANGED unchanged"
 }

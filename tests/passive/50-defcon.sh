@@ -31,7 +31,10 @@ fi
 # SR-15, the rename guard: every program that logged into logmon in the last 24 h is handled
 # by a defcon rule or in ignore_programs (else defcon raises unknown-log-program)
 known=$(ct logmon runuser -u defcon -- /usr/local/bin/defcon --config /etc/defcon/defcon.toml --programs 2>/dev/null | awk '{print $2}')
-progs=$(ct logmon find "$VH_LOGGING_REMOTE_DIR" -mindepth 2 -maxdepth 2 -name '*.log' -mmin -1440 -printf '%f\n' 2>/dev/null | sed 's/\.log$//' | sort -u)
+# file names are program names, except the honeypot's quarantine file honey/untrusted.log,
+# whose lines carry the program honey-untrusted (10-receive.conf's Quarantine template)
+progs=$(ct logmon find "$VH_LOGGING_REMOTE_DIR" -mindepth 2 -maxdepth 2 -name '*.log' -mmin -1440 -printf '%P\n' 2>/dev/null |
+  sed 's|^honey/untrusted\.log$|honey/honey-untrusted.log|; s|^.*/||; s/\.log$//' | sort -u)
 if [[ $(wc -l <<<"$known") -lt 10 ]]; then bad "defcon --programs gave $(grep -c . <<<"$known") names (a defcon < 0.6.0?): the rename guard can't be checked"
 elif [[ -z $progs ]]; then bad "no program logged into $VH_LOGGING_REMOTE_DIR in 24 h: nothing to check"
 else

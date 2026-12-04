@@ -40,7 +40,8 @@ anomaly_size_pct = 50                   # site size down > this %: backup-anomal
 
 webhook_file = ""                       # a file holding a Discord webhook URL (0600)
 ntfy_file = ""                          # a file holding an ntfy topic URL (0600)
-age_binary = "age"                      # restore --secrets only (Debian: apt install age)
+age_binary = "/usr/bin/age"             # restore --secrets only (Debian: apt install age); absolute (SR-23)
+age_plugin_dir = "~/.local/bin"         # the only non-system directory age looks for plugins in (age-plugin-yubikey)
 
 # The pinned restic, per architecture (sha256 of the binary): vh-backup refuses any other.
 restic_binary = "~/.local/lib/vh-backup/restic"

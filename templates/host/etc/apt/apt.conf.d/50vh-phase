@@ -1,0 +1,5 @@
+// vanityhost 14-integrity: every dpkg run on the host is a change window for defcon (a
+// watched file a package writes is file-changed-planned, DEFCON 4); the nightly AIDE run
+// accepts what dpkg verifies.
+DPkg::Pre-Invoke { "logger -p authpriv.notice -t vh-phase -- START phase=dpkg action=apt t=$(date +%s) || true"; };
+DPkg::Post-Invoke { "logger -p authpriv.notice -t vh-phase -- END phase=dpkg action=apt rc=0 t=$(date +%s) || true"; };

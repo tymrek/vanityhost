@@ -25,7 +25,7 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 VHB = os.path.join(HERE, "vh-backup")
 FAILED = []
 N_CHECKS = [0]
-EXPECTED_CHECKS = 27   # a run with another number of checks is a FAIL
+EXPECTED_CHECKS = 28   # a run with another number of checks is a FAIL
 
 
 def check(cond, msg):
@@ -151,6 +151,8 @@ def main():
         check(r.returncode == 2 and "repository is required" in r.stderr, "no repository: config error (exit 2)")
         r = run(write_cfg("bothpw", password_command="echo x"))
         check(r.returncode == 2 and "exactly one of password_command" in r.stderr, "password_command and password_file both: config error")
+        r = run(write_cfg("relage", age_binary="age"))
+        check(r.returncode == 2 and "age_binary must be an absolute path" in r.stderr, "age_binary by PATH lookup: config error (SR-23)")
         os.chmod(pw, 0o644)
         r = run(write_cfg("main"), "init")
         os.chmod(pw, 0o600)
