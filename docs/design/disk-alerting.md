@@ -1,12 +1,12 @@
 # Design: host and container disk alerting
 
-Status: **draft for review** (design only, no code yet). Queue item "Host and per-container
-disk alerting".
+Status: **approved 2026-12-03** with the correction and decisions in §9; implementation
+deferred to Claude Code. Queue item "Host and per-container disk alerting".
 
 Goal: alert on host and per-container disk and inode usage (DEFCON 3 at warning, default
 80%; DEFCON 2 at critical, default 90%, or when projected fill date is under 7 days),
 avoiding false alarms during the initial Incus `dir`-storage snapshot ramp, with runbook
-anchors, clear-on-recovery behaviour, and a digest trend line.
+anchors, forgery-guarded clear-on-recovery behaviour, and a digest trend line.
 
 ---
 
@@ -24,42 +24,45 @@ Extending `defcon-heartbeat` inside `logmon` is the wrong place to build disk al
   per-container usage for `www`, `ns`, `canary`, `znc` or `honey`, and cannot see separate
   host mountpoints (e.g. a dedicated `/var` or `/var/lib/incus` partition).
 - Keeping disk measurement on the **host** matches `dnscheck` and `vh-ct-update`
-  (`docs/design/container-updates.md`): one host-side timer (`/usr/local/sbin/vh-diskcheck`
-  via `vh-diskcheck.timer`, every `15min`), zero files added inside containers (preserving
+  (`docs/design/container-updates.md`): installed by dedicated phase **`phases/13-disk.sh`**
+  (decision 1), one host-side timer (`/usr/local/sbin/vh-diskcheck` via
+  `vh-diskcheck.timer`, every `15min`), zero files added inside containers (preserving
   neutrality), and uniform coverage of every container even if a container is stopped.
 - `defcon-heartbeat`'s `disk_pct` and `remote_logs_mb` stay untouched for backwards
   compatibility with `clusterwatch` and `logmon-deadman`.
 
 ---
 
-## 2. What `vh-diskcheck` measures
+## 2. What `vh-diskcheck` measures (split `df` / `du` cadence)
 
-On every run (default every `15min`), `/usr/local/sbin/vh-diskcheck` runs as root on the
-host and collects:
+`/usr/local/sbin/vh-diskcheck` runs as root on the host every `[disk].interval` (`15min`,
+decision 6):
 
-1. **Host filesystems (bytes and inodes):**
+1. **Host filesystems — every `15min` (`df`, instant):**
    Inspect `/` and the filesystem backing `/var/lib/incus/storage-pools/<pool>` (plus any
    paths in `[disk].extra_mounts`), deduplicated by mountpoint (`df -PB1` and `df -Pi`):
    - `bytes_total`, `bytes_used`, `bytes_avail`, `bytes_pct`
    - `inodes_total`, `inodes_used`, `inodes_avail`, `inodes_pct`
-2. **Per-container live usage and snapshot pool usage (`dir` storage pool):**
-   Because `[incus].storage_pool` uses the `dir` driver (`05-incus`), the host can measure
+2. **Per-container live usage and snapshot pool usage — hourly under `ionice -c3` (decision 6):**
+   Because `[incus].storage_pool` uses the `dir` driver (`05-incus`), the host measures
    each container directly on disk without `incus exec`:
    - **Live rootfs bytes and file/inode count** per enabled role from
      `/var/lib/incus/storage-pools/<pool>/containers/<ct_name>/` (mapped back to role name
      for logging and digest).
    - **Snapshot pool bytes and snapshot count `k(role)`** per container from
-     `/var/lib/incus/storage-pools/<pool>/containers-snapshots/<ct_name>/`, distinguishing
-     scheduled snapshots from unexpiring manual snapshots if needed.
-   - Note: `du -sbx` / directory traversal on `dir` storage is fast for small vanityhost
-     containers (~250–600 MB each) and runs under `nice -n 19 ionice -c 3` so it never
-     contends with `www` or `ns`. If a container later gains a dedicated filesystem or
-     custom volume (M2), `df` on that mountpoint covers its independent quota too.
+     `/var/lib/incus/storage-pools/<pool>/containers-snapshots/<ct_name>/`.
+   - Runs at most once per `[disk].du_interval` (default `"1h"`, or immediately on first
+     run / when snapshot count changes) under `nice -n 19 ionice -c 3` to avoid I/O
+     contention on spinning disks. Results are cached in
+     `/var/lib/vanityhost/disk-du-cache.json` and reused by the 15-minute `df` runs in
+     between.
+   - If a container later gains a dedicated filesystem or custom volume (M2), `df` on that
+     mountpoint covers its independent quota too.
 3. **History log on the host:**
    Append one JSON line per run to `/var/lib/vanityhost/disk-history.jsonl` (`0640
-   root:root`), pruned to `max(30d, 2 * trend_window_days)` so the history file itself
-   stays under a few megabytes. Each record stores timestamp, per-mount `bytes_used`,
-   `bytes_total`, `inodes_used`, `inodes_total`, `snap_bytes` (total snapshot pool),
+   root:root`), pruned to `max(30d, 2 * trend_window_days)` so the history file stays under
+   a few megabytes. Each record stores timestamp, per-mount `bytes_used`, `bytes_total`,
+   `inodes_used`, `inodes_total`, `snap_bytes` (total snapshot pool),
    `live_bytes = bytes_used - snap_bytes`, and per-role live + snapshot bytes.
 
 ---
@@ -79,7 +82,8 @@ and `[incus].snapshot_expiry` (e.g. `@daily` + `7d` → `K = 7`; `@hourly` + `24
 `K = 24`). At time `t`, for the filesystem holding the Incus storage pool:
 
 1. **Separate live usage `L(t)` from snapshot pool usage `S(t)`:**
-   - `S(t)` = total bytes currently in `containers-snapshots/` on that filesystem.
+   - `S(t)` = total bytes currently in `containers-snapshots/` on that filesystem (from the
+     hourly `ionice -c3` `du` cache).
    - `L(t) = U(t) - S(t)` = all non-snapshot bytes (host OS, live containers, `logmon`'s
      `/var/log/remote`, backup outbox, scratch files).
 2. **Compute the steady-state snapshot ceiling `S_steady(t)`:**
@@ -91,9 +95,11 @@ and `[incus].snapshot_expiry` (e.g. `@daily` + `7d` → `K = 7`; `@hourly` + `24
      `S(t) > S_steady(t)`) are never undercounted, while a fresh host on day 1 already
      reserves its day-7 snapshot footprint.
    - Effective remaining headroom: `free_eff(t) = bytes_total - (L(t) + S_reserved(t))`.
-   - (If `L(t) + S_reserved(t)` already exceeds `warn_pct` or `crit_pct` on day 1, emit a
-     dedicated steady-state warning `disk-steady-state` — or report it clearly in the digest —
-     so an undersized disk is caught immediately without a bogus "days to full" alarm.)
+   - **Day-1 steady-state warning (decision 2):** if `(L(t) + S_reserved(t)) / bytes_total
+     >= warn_pct` on day 1 (even while actual `bytes_pct < warn_pct`), `vh-diskcheck` emits
+     `WARN metric=steady_state` → **DEFCON 3 `disk-steady-state`**. `preflight.sh` and
+     `10-selftest` warn on the same projected steady-state exceedance so an undersized disk
+     is flagged immediately rather than on day 6.
 3. **Project `days_to_full` from non-snapshot growth `r_live`, never from the ramp of `S(t)`:**
    - Compute `r_live` (bytes/day) on `L(t)` using two windows:
      - **Sustained trend window:** `[disk].trend_window_days` (default `14` days, clamped to
@@ -121,23 +127,25 @@ and `[incus].snapshot_expiry` (e.g. `@daily` + `7d` → `K = 7`; `@hourly` + `24
 
 ---
 
-## 4. Log lines, `defcon` rules and alert clearing
+## 4. Log lines, `defcon` rules and forgery-guarded alert clearing
 
-`vh-diskcheck` emits single-line structured records to syslog (`local6`, tag `vh-disk`),
-forwarded to `logmon` by the host's existing `50-forward.conf` into
-`/var/log/remote/<hostname>/vh-disk.log`:
+Each `vh-diskcheck` run generates a run identifier `run=<epoch>` and emits single-line
+structured records to syslog (`local6`, tag `vh-disk`), forwarded to `logmon` by the host's
+existing `50-forward.conf` into `/var/log/remote/<hostname>/vh-disk.log`. Measurement lines
+(`MEAS` / `OK`) are always emitted **before** any `CLEAR` line in the same run:
 
 ```text
-OK    target=/ bytes_pct=34 inodes_pct=8 free_mb=24100 snap_mb=3200 snap_steady_mb=3500 days_to_full=inf
-WARN  target=/ metric=bytes pct=82 threshold=80 free_mb=6800
-CRIT  target=/ metric=bytes pct=91 threshold=90 free_mb=3100
-WARN  target=/ metric=inodes pct=81 threshold=80
-CRIT  target=/ metric=inodes pct=92 threshold=90
-CRIT  target=/ metric=projected days_to_full=4 threshold_days=7 rate_mb_day=950 free_eff_mb=3800
-WARN  target=logmon metric=container_bytes mb=4300 limit_mb=4096
-CLEAR target=/ metric=bytes pct=35
-CLEAR target=/ metric=inodes pct=9
-CLEAR target=/ metric=projected days_to_full=inf
+MEAS  run=1796335200 target=/ bytes_pct=34 inodes_pct=8 free_mb=24100 snap_mb=3200 snap_steady_mb=3500 steady_pct=36 days_to_full=inf
+WARN  run=1796335200 target=/ metric=bytes pct=82 threshold=80 free_mb=6800
+CRIT  run=1796335200 target=/ metric=bytes pct=91 threshold=90 free_mb=3100
+WARN  run=1796335200 target=/ metric=inodes pct=81 threshold=80
+CRIT  run=1796335200 target=/ metric=inodes pct=92 threshold=90
+CRIT  run=1796335200 target=/ metric=projected days_to_full=4 threshold_days=7 rate_mb_day=950 free_eff_mb=3800
+WARN  run=1796335200 target=/ metric=steady_state pct=84 threshold=80 snap_steady_mb=9200
+WARN  run=1796335200 target=logmon metric=container_bytes mb=4300 limit_mb=4096
+CLEAR run=1796335200 target=/ metric=bytes pct=35
+CLEAR run=1796335200 target=/ metric=inodes pct=9
+CLEAR run=1796335200 target=/ metric=projected days_to_full=inf
 ```
 
 ### `defcon` rules (`components/defcon/src/rules.rs`)
@@ -145,39 +153,54 @@ CLEAR target=/ metric=projected days_to_full=inf
 Add a `"vh-disk"` match arm (same pattern as `"dnscheck"` and `"vh-updates"`). `engine.rs`
 appends `docs/runbook.md#<rule>` automatically.
 
-| Rule | Trigger (`vh-disk` line) | DEFCON level | Key | Runbook anchor |
+| Rule | Trigger (`vh-disk` line from host) | DEFCON level | Key | Runbook anchor |
 |---|---|---|---|---|
 | `disk-space` | `WARN`/`CRIT` with `metric=bytes` | **3** at `warn_pct` (80%); **2** at `crit_pct` (90%) | `<target>` (e.g. `/`) | `docs/runbook.md#disk-space` |
 | `disk-inodes` | `WARN`/`CRIT` with `metric=inodes` | **3** at `inode_warn_pct` (80%); **2** at `inode_crit_pct` (90%) | `<target>` | `docs/runbook.md#disk-inodes` |
 | `disk-projected` | `CRIT` with `metric=projected` (`days_to_full < projected_crit_days`) | **2** | `<target>` | `docs/runbook.md#disk-projected` |
+| `disk-steady-state` | `WARN` with `metric=steady_state` (`(L + S_reserved) / total >= warn_pct`, decision 2) | **3** | `<target>` | `docs/runbook.md#disk-steady-state` |
 | `disk-container` | `WARN`/`CRIT` with `metric=container_bytes` (when per-role cap is set) | **3** warn / **2** crit | `<role>` | `docs/runbook.md#disk-container` |
-| `disk-check-overdue` | No `vh-disk` line received by `defcon` for `> 1` h (when `[disk].enabled = true`) | **3** at 1 h; **2** at 3 h | `""` | `docs/runbook.md#disk-check-overdue` |
+| `disk-check-overdue` | No `vh-disk` line received by `defcon` from the host for `> 1` h (when `[disk].enabled = true`) | **3** at 1 h; **2** at 3 h | `""` | `docs/runbook.md#disk-check-overdue` |
 
-### How an alert clears (hysteresis + `defcon` recovery path)
+### How an alert clears (required correction + forgery guard)
 
 Today `components/defcon/src/engine.rs` only closes open DEFCON 2 incidents on a Discord ✅
-reaction. For condition-based resource alerts (`disk-space`, `disk-inodes`,
-`disk-projected`, `disk-container`), cleaning up the disk must clear the alert
-automatically without requiring manual dismissal (and without flapping near the threshold):
+reaction. For condition-based `disk-*` alerts, cleaning up disk space closes **only that
+`disk-*` incident**, subject to strict hysteresis and forgery checks:
 
 1. **Hysteresis in `vh-diskcheck`:** persist active alert state in
    `/var/lib/vanityhost/disk-state.json`. Once a `(target, metric)` alerts:
-   - `bytes` / `inodes` clears only when usage drops to `<= warn_pct - clear_hysteresis_pct`
-     (default `75%`).
+   - `bytes`, `inodes` and `steady_state` clear only when usage drops to
+     `<= warn_pct - clear_hysteresis_pct` (default `75%`).
    - `projected` clears only when `days_to_full >= projected_clear_days` (default `14` days,
      or `inf`).
-   - On transition from alerting → healthy, `vh-diskcheck` emits `CLEAR target=<t>
-     metric=<m> ...` once.
-2. **Condition-clear handling in `components/defcon/src/engine.rs`:**
-   - Add an optional `clear` event (strictly limited to condition-based rules like `disk-*`;
-     **never** enabled for security/intrusion rules such as `canary-hit`,
-     `ssh-login-untrusted` or `user-added`, which always require explicit operator ✅).
-   - On receiving `CLEAR` for `(rule, key)`:
-     - Remove any open incident in `self.incidents` and any pending entry in `self.batch`
-       for `(rule, key)`.
-     - Remove `(rule, key)` from `self.suppressed` and `self.counted` so a fresh fill
-       immediately afterwards pages again without waiting out `suppress_hours`.
-     - Recompute `/var/lib/defcon/level` via `write_level(now)`.
+   - On transition from alerting → healthy, `vh-diskcheck` emits `CLEAR run=<id> target=<t>
+     metric=<m> ...` once, **after** that run's `MEAS` line.
+2. **Forgery guard in `components/defcon/src/rules.rs` (required):** `defcon` accepts a
+   `CLEAR` line **only** when all three conditions hold:
+   - **(a) Host source only:** `l.host` must equal the host's own `srchost.json` name
+     (`[host].hostname`, configured explicitly in `defcon.toml` as `host_name` — authenticated
+     by sender source IP on `logmon`, never from any container). A `CLEAR` arriving from a
+     container source is **ignored** and logged (`defcon: ignored forged CLEAR from <host>:
+     ...`).
+   - **(b) `disk-*` rules only:** the clear path accepts only `disk-space`, `disk-inodes`,
+     `disk-projected`, `disk-steady-state`, and `disk-container` — **never** any security
+     rule (`canary-hit`, `ssh-login-untrusted`, `user-added`, etc., which always require
+     explicit operator ✅).
+   - **(c) Coupled to a fresh `MEAS` in the same run:** `rules.rs` caches the latest
+     host-sourced `MEAS` `(run_id, target, bytes_pct, inodes_pct, steady_pct, days_to_full,
+     seen_at)` and accepts a `CLEAR` only if `run_id` matches a fresh `MEAS` for that
+     `target` received within the last 60 seconds in the same run. A stray `CLEAR` without
+     a matching fresh `MEAS` is ignored and logged.
+3. **Level recomputation in `components/defcon/src/engine.rs` (required):**
+   - A `CLEAR` **never** sets `/var/lib/defcon/level` to `5`.
+   - On accepting a verified `CLEAR` for `(rule, key)`:
+     - Remove **only** `(rule, key)` from `self.incidents`, `self.batch`, `self.suppressed`,
+       and `self.counted` (so a fresh fill immediately afterwards pages again).
+     - **Recompute** `/var/lib/defcon/level` from all remaining open incidents (security
+       incidents included) and active DEFCON 3 state via `write_level(now)`. If a DEFCON 1
+       or DEFCON 2 security incident is still open, `/var/lib/defcon/level` remains at `1`
+       or `2` — a disk clean-up can never lower a level held by a security incident.
      - Journal `defcon: cleared <rule> <key>: <text>` and post a non-pinging `🟢 recovered:`
        line to Discord (no ntfy wake-up).
 
@@ -217,7 +240,7 @@ Entries to add when implemented (matching the anchors emitted by `defcon`):
   logrotate (`[logging.receive_rotate]` / `[logging.local]`), stale manual Incus snapshots
   (`incus snapshot list <c>`), or a stuck backup outbox (`/var/backups/vanityhost`). Once
   usage drops below `warn_pct - clear_hysteresis_pct`, the next `vh-diskcheck` clears the
-  alert.
+  `disk-space` alert.
 - **`#disk-inodes`:** run `df -i` and locate the directory holding excessive small files
   (e.g. mail/spool/temp/cache inside a container rootfs under
   `/var/lib/incus/storage-pools/<pool>/containers/<c>/rootfs`). Clean up and verify `df -i`
@@ -226,6 +249,10 @@ Entries to add when implemented (matching the anchors emitted by `defcon`):
   `/var/lib/vanityhost/disk-state.json` and `journalctl -t vh-disk -n 20` to see which
   container or host path is growing (`r_live` / `r_fast`), stop the runaway writer (log
   flood, runaway upload, unpruned cache), and confirm `days_to_full` recovers.
+- **`#disk-steady-state`:** projected steady-state snapshot retention (`[incus].snapshot_schedule`
+  × `[incus].snapshot_expiry`) plus current live usage exceeds `[disk].warn_pct`. Either
+  shorten `[incus].snapshot_expiry`, trim container disk usage (verify log caps), or
+  provision a larger disk before the snapshot ramp fills it.
 - **`#disk-container`:** inspect the named container's filesystem (`du -xhd 2` inside its
   rootfs), verify its journald/logrotate caps (`10-selftest` `40-logging`), and remove
   unexpected growth before it multiplies across daily snapshots.
@@ -235,13 +262,14 @@ Entries to add when implemented (matching the anchors emitted by `defcon`):
 
 ---
 
-## 7. Proposed config keys (new `[disk]` section)
+## 7. Config keys (new `[disk]` section)
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `[disk].enabled` | bool | `true` | Install `vh-diskcheck`, `vh-diskcheck.timer`, and `disk.json` export. |
-| `[disk].interval` | systemd time | `"15min"` | `OnUnitActiveSec` of `vh-diskcheck.timer`. |
-| `[disk].warn_pct` | int | `80` | Filesystem byte usage % → `disk-space` (DEFCON 3). |
+| `[disk].enabled` | bool | `true` | Installed by `phases/13-disk.sh`: `vh-diskcheck`, `vh-diskcheck.timer`, and `disk.json` export. |
+| `[disk].interval` | systemd time | `"15min"` | `OnUnitActiveSec` of `vh-diskcheck.timer` (`df` cadence). |
+| `[disk].du_interval` | systemd time | `"1h"` | Minimum interval between hourly `ionice -c3` per-container `du` walks (cached between runs, decision 6). |
+| `[disk].warn_pct` | int | `80` | Filesystem byte usage % → `disk-space` (DEFCON 3); also steady-state threshold for `disk-steady-state` (DEFCON 3). |
 | `[disk].crit_pct` | int | `90` | Filesystem byte usage % → `disk-space` (DEFCON 2). |
 | `[disk].clear_hysteresis_pct` | int | `5` | Must drop this many percentage points below `warn_pct` / `inode_warn_pct` to emit `CLEAR`. |
 | `[disk].inode_warn_pct` | int | `80` | Filesystem inode usage % → `disk-inodes` (DEFCON 3). |
@@ -251,7 +279,7 @@ Entries to add when implemented (matching the anchors emitted by `defcon`):
 | `[disk].trend_window_days` | int | `14` | Sustained live-usage trend window (clamped to `>= 2 * snapshot_expiry`). |
 | `[disk].fast_fill_min_mb` | int | `256` | Minimum net live growth over 1 h before the fast-fill projection may fire (avoids apt/logrotate noise). |
 | `[disk].extra_mounts` | list of paths | `[]` | Additional host mountpoints to check besides `/` and the Incus storage pool mount. |
-| `[disk].container_warn_mb` | table | `{}` | Optional per-role live size warning caps in MB (e.g. `logmon = 8192`); empty = report only, no per-container cap alert. |
+| `[disk].container_warn_mb` | table | `{}` | Optional per-role live size warning caps in MB (e.g. `logmon = 8192`); default `{}` = report only (decision 4). |
 
 `lib/config.py check` additions:
 
@@ -268,83 +296,101 @@ Follows `docs/developer.md#tests-never-pass-by-not-looking`: uses `lab/testlib.s
 (`case_begin` / `case_end`, `mark` / `expect N`, `nonempty`, `finish`) so zero checks or a
 swallowed error is always a `FAIL`.
 
-1. **Install, neutrality and idempotency (from snapshot `10-selftest`):**
-   - Apply the phase; assert `vh-diskcheck.timer` is enabled and active on the host,
-     `vh-diskcheck` runs cleanly and writes `disk-history.jsonl`, `disk-state.json`, and
-     `logmon`'s `[defcon].out_dir/disk.json`.
+1. **Install, neutrality, `/` measurement and idempotency (`phases/13-disk.sh`, from snapshot `10-selftest`):**
+   - Apply `phases/13-disk.sh`; assert `vh-diskcheck.timer` is enabled and active on the
+     host, `vh-diskcheck` writes `disk-history.jsonl`, `disk-state.json`,
+     `disk-du-cache.json`, and `logmon`'s `[defcon].out_dir/disk.json`.
+   - Assert `/` itself is measured accurately in `disk.json` (matches `df -PB1 /` and
+     `df -Pi /`, decision 5).
    - Assert `70-fingerprint` passes (zero new files inside containers).
    - Verify `config.py check` FAILs invalid thresholds (`warn_pct >= crit_pct`,
      `projected_clear_days <= projected_crit_days`).
    - Second apply run: `0 changed`, no units restarted (`lab/idempotency-check.sh`).
-2. **Byte thresholds and clear (acceptance case; `defcon` in `--dry-run`):**
-   - Use a small loopback ext4 filesystem (e.g. 200 MB mounted at `/mnt/vh-disk-test`,
-     added to `[disk].extra_mounts`) — or scratch file on `/` if preferred — so filling to
-     85% and 92% is fast, deterministic, and cannot starve Incus/rsyslog on the VM's root
-     disk (also test `/` directly with a bounded `fallocate` if the lab VM has predictable
-     free space; see §9).
-   - **Positive control (baseline):** `vh-diskcheck` logs `OK target=...`, `defcon` level
-     is `5`.
+2. **Byte thresholds, hysteresis and clear on loopback mount (acceptance case; `defcon` in `--dry-run`, decision 5):**
+   - Mount a 200 MB loopback ext4 image at `/mnt/vh-disk-test` and list it in
+     `[disk].extra_mounts` (safe, deterministic, never starves the VM's root filesystem).
+   - **Positive control (baseline):** `vh-diskcheck` logs `MEAS ... target=/mnt/vh-disk-test`,
+     `defcon` level is `5`.
    - Allocate scratch file to ~83% (`> 80%`, `< 90%`), run `vh-diskcheck`: assert `WARN
-     target=... metric=bytes` in `vh-disk.log`, and `defcon` raises **DEFCON 3**
-     `disk-space` with `docs/runbook.md#disk-space`.
-   - Extend scratch file to ~92% (`> 90%`), run `vh-diskcheck`: assert `CRIT target=...
+     ... target=/mnt/vh-disk-test metric=bytes` in `vh-disk.log`, and `defcon` raises
+     **DEFCON 3** `disk-space` with `docs/runbook.md#disk-space`.
+   - Extend scratch file to ~92% (`> 90%`), run `vh-diskcheck`: assert `CRIT ...
      metric=bytes`, and `defcon` escalates to **DEFCON 2** `disk-space` with
      `/var/lib/defcon/level == 2`.
-   - Shrink scratch file to ~78% (below 80% but above `75%` clear threshold): assert
-     **no** `CLEAR` yet (hysteresis negative control!).
-   - Delete scratch file (drops well below 75%), run `vh-diskcheck`: assert `CLEAR
-     target=... metric=bytes`, `defcon` logs `cleared disk-space`, `/var/lib/defcon/level`
-     returns to `5` (and re-filling to 92% pages again immediately, proving suppression was
-     cleared).
-3. **Inode thresholds and clear:**
-   - Mount a small loopback ext4 image with a fixed low inode count (e.g. `mkfs.ext4 -N
-     4096`) in `extra_mounts`.
+   - Shrink scratch file to ~78% (below 80% but above `75%` clear threshold): assert **no**
+     `CLEAR` yet (hysteresis negative control).
+   - Delete scratch file (drops well below 75%), run `vh-diskcheck`: assert `CLEAR ...
+     metric=bytes`, `defcon` logs `cleared disk-space`, `/var/lib/defcon/level` returns to
+     `5`, and re-filling to 92% pages again immediately (suppression cleared).
+3. **Inode thresholds and clear (loopback mount, decision 5):**
+   - Mount a small loopback ext4 image with a low fixed inode count (`mkfs.ext4 -N 4096`)
+     in `extra_mounts`.
    - Create empty files past 82% inodes → assert DEFCON 3 `disk-inodes`
      (`docs/runbook.md#disk-inodes`).
    - Create more files past 92% inodes → assert DEFCON 2 `disk-inodes`.
    - Delete files → assert `CLEAR` and level returns to `5`.
-4. **Snapshot-ramp negative control and fast-fill projection positive control:**
+4. **CLEAR forgery guard and open-security-incident preservation (required correction):**
+   - **Forged `CLEAR` from a container:** while `disk-space` is open at DEFCON 2 on the
+     loopback mount, send a forged `vh-disk` `MEAS` + `CLEAR` from a container (e.g.
+     `incus exec <www> -- logger -p local6.info -t vh-disk "CLEAR run=... target=/mnt/vh-disk-test metric=bytes pct=10"`):
+     - Positive control: verify the line arrived on `logmon` under `www/vh-disk.log`.
+     - Assert `defcon` **ignores** the forged `CLEAR`, journals an ignored-forged-CLEAR
+       line, and leaves `disk-space` open with `/var/lib/defcon/level == 2`.
+   - **Stray `CLEAR` from the host without a matching fresh `MEAS`:** emit a `CLEAR` from
+     the host with an unmatched `run=` ID → assert `defcon` ignores and logs it.
+   - **Disk `CLEAR` while a security incident is open:** inject a security incident (e.g.
+     DEFCON 1 `canary-hit` or DEFCON 2 `user-added` in `defcon --dry-run`) while
+     `disk-space` is also open at DEFCON 2; delete the scratch file and run `vh-diskcheck`
+     so a legitimate `CLEAR` arrives → assert `disk-space` is cleared in `defcon`'s
+     journal, **and `/var/lib/defcon/level` stays unchanged** at the security incident's
+     level (`1` or `2`, NEVER `5`).
+5. **Snapshot-ramp negative control, day-1 steady-state warning and fast-fill projection:**
    - Seed `disk-history.jsonl` with 6 days of simulated daily `+1.4%/day` growth in
      `snap_bytes` while `live_bytes` stays flat (`snapshot_expiry = 7d`), run
      `vh-diskcheck`:
-     - Positive control: verify `vh-disk.log` received `OK` with `days_to_full=inf`.
-     - Negative control: verify **zero** `disk-projected` alerts in `defcon`.
-   - Append/write real live growth exceeding `fast_fill_min_mb` so `days_to_full < 7` while
-     `bytes_pct` stays `< 70%`, run `vh-diskcheck`: assert **DEFCON 2** `disk-projected`
-     with `docs/runbook.md#disk-projected`.
-   - Clean up scratch file and re-run → assert `CLEAR` and level returns to `5`.
-5. **Per-container measurement and digest trend line (`vh-digest` + `test_digest.py`):**
+     - Positive control: `vh-disk.log` receives `MEAS` with `days_to_full=inf`.
+     - Negative control: **zero** `disk-projected` alerts in `defcon`.
+   - Configure a fixture where `L + S_reserved >= warn_pct` while actual `bytes_pct <
+     warn_pct`: assert **DEFCON 3 `disk-steady-state`** (`docs/runbook.md#disk-steady-state`)
+     and `preflight.sh` / `10-selftest` warning (decision 2).
+   - Write real live growth exceeding `fast_fill_min_mb` so `days_to_full < 7` while
+     `bytes_pct < 70%`, run `vh-diskcheck`: assert **DEFCON 2 `disk-projected`** with
+     `docs/runbook.md#disk-projected`; remove scratch file and re-run → assert `CLEAR`.
+6. **Per-container measurement, `du` cache and digest trend line (`vh-digest` + `test_digest.py`):**
    - Assert `disk.json` on `logmon` includes every enabled role (`expect N`) with positive
-     live byte counts and snapshot pool counts.
+     live byte counts and snapshot pool counts, and that a second `vh-diskcheck` run within
+     `du_interval` reuses `disk-du-cache.json` without re-walking `du`.
    - Pull over the lab tunnel with `vh-digest --dry-run`: assert `numbers_block` contains
-     the `disk:` trend line (including `snaps`, `inodes`, `fill:`) and `roles` line.
+     the `disk:` trend line (`snaps`, `inodes`, `fill:`) and `roles` line.
    - Backdate `disk.json` (> 2 h) → assert `vh-digest` prints `disk: STALE`.
    - Extend `components/digest/test_digest.py` (`count_ok`) for `disk.json` parsing, stale
      detection, and `llm_payload()` numeric-only guarantee.
 
 ---
 
-## 9. Open questions for review
+## 9. Decisions and corrections (2026-12-03)
 
-1. **Phase placement:** Install `vh-diskcheck` and its timer from a dedicated phase (e.g.
-   `phases/13-disk.sh`), or fold it into `phases/09-viewers.sh` / `phases/08-defcon.sh`
-   (alongside `dnscheck.timer` or `defcon-heartbeat`)?
-2. **Steady-state over-threshold on day 1:** If a small disk starts at 50% live usage and
-   7 daily snapshots reserve another 35% (`U_steady = 85% > warn_pct`), should that fire a
-   DEFCON 3 warning (`disk-steady-state`) immediately on day 1, or only show in the digest
-   until actual disk usage crosses 80%?
-3. **Clearing DEFCON 3 vs. DEFCON 2 in `defcon`:** Confirm that `CLEAR` should close open
-   DEFCON 2 `disk-*` incidents automatically (posting a non-pinging `🟢 recovered:` line in
-   Discord and returning `/var/lib/defcon/level` to 5), while keeping all security rules
-   strictly operator-✅-only.
-4. **Per-container caps (`container_warn_mb`):** Keep optional (default `{}` = measure and
-   report per-container sizes in `disk.json`/digest, alert on filesystem-level thresholds),
-   or ship default per-role caps out of the box?
-5. **Lab test target for Case 2:** Test byte thresholds on `/` directly (using `fallocate`
-   cleaned up in an `EXIT` trap, matching the literal queue item) or on a loopback mount in
-   `extra_mounts` (safer for the VM's root filesystem, with a separate check that `/` is
-   measured accurately)?
-6. **`du` cadence vs. `df` cadence:** Running `df` every 15 minutes is instant; walking
-   every container rootfs + 7 snapshots with `du` every 15 minutes is fast on SSDs but may
-   cause noticeable I/O on old spinning disks. Should `df` run every `15min` and
-   per-container `du` run hourly (reusing cached per-container breakdown between hours)?
+**Required corrections:**
+
+- **Never hard-set `/var/lib/defcon/level` to 5 on `CLEAR`:** `CLEAR` removes only the
+  matching `disk-*` `(rule, key)` incident and then recomputes `/var/lib/defcon/level` from
+  all remaining open incidents (security incidents included). A disk clean-up can never
+  lower a level held by an open security incident.
+- **Forgery guard on `CLEAR`:** `defcon` accepts `CLEAR` only (a) from the host's own
+  source-IP-authenticated log source (never from a container), (b) for `disk-*` rules, and
+  (c) coupled to a fresh `vh-diskcheck` `MEAS` line in the same run (`run=<id>`). Forged or
+  stray `CLEAR` lines are ignored and logged, verified by lab case 4.
+
+**Decisions:**
+
+1. **Phase:** dedicated **`phases/13-disk.sh`**.
+2. **Day-1 steady-state warning:** yes — **DEFCON 3 `disk-steady-state`**
+   (`docs/runbook.md#disk-steady-state`) when projected steady-state usage exceeds
+   `warn_pct`; `preflight.sh` and `10-selftest` warn too.
+3. **Auto-clear:** yes, with the level-recomputation and forgery-guard corrections above.
+4. **Per-container caps:** `[disk].container_warn_mb` stays optional, default `{}` (measure
+   and report per-container sizes; no cap alerts unless configured).
+5. **Lab fill target:** loopback ext4 mount in `[disk].extra_mounts` for byte and inode
+   fill tests, plus a separate check that `/` itself is measured accurately.
+6. **Measurement cadence:** `df` every `15min`; per-container `du` hourly under
+   `ionice -c3` and cached between runs (`[disk].du_interval = "1h"`).
