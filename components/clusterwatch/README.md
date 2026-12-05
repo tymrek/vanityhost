@@ -105,6 +105,10 @@ CRT — no Visual C++ Redistributable required).
   checked`).
 - **Clipboard:** Uses standard Windows Ctrl+C / Copy buttons through `egui`. X11
   PRIMARY selection is disabled on Windows.
+- **Renderer:** Uses `eframe`'s `wgpu` renderer on Direct3D 12 (falling back to
+  Microsoft's built-in WARP software rasteriser on VMs, Remote Desktop, and
+  basic display drivers where Windows' GDI OpenGL is only 1.1). Linux keeps
+  `glow`.
 - **URL open:** Right-click *Open …* delegates through `eframe`/`webbrowser` to
   the Windows default browser (`AssocQueryStringW`), never `xdg-open`.
 - **Heartbeat pull:** Disabled on Windows. On vanityhost, `logmon`'s `spool`

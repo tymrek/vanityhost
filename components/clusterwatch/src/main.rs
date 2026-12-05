@@ -1496,15 +1496,102 @@ fn print_help() {
     );
 }
 
-fn main() -> eframe::Result<()> {
+#[cfg(windows)]
+fn native_options(title: &str) -> eframe::NativeOptions {
+    use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
+    use eframe::wgpu;
+
+    let mut setup = WgpuSetupCreateNew::default();
+    // Prefer Direct3D 12 on Windows: works on hardware GPUs and automatically falls back to
+    // Microsoft's built-in WARP software rasteriser on VMs, RDP, and basic display drivers
+    // (where Windows' GDI OpenGL is only 1.1 and glow cannot start).
+    setup.instance_descriptor.backends =
+        wgpu::Backends::from_env().unwrap_or(wgpu::Backends::DX12);
+    setup.native_adapter_selector = Some(Arc::new(|adapters, surface| {
+        let mut compatible: Vec<&wgpu::Adapter> = adapters
+            .iter()
+            .filter(|a| surface.is_none_or(|s| a.is_surface_supported(s)))
+            .collect();
+        compatible.sort_by_key(|a| match a.get_info().device_type {
+            wgpu::DeviceType::DiscreteGpu => 0,
+            wgpu::DeviceType::IntegratedGpu => 1,
+            wgpu::DeviceType::VirtualGpu => 2,
+            wgpu::DeviceType::Cpu => 3, // Microsoft Basic Render Driver (WARP)
+            wgpu::DeviceType::Other => 4,
+        });
+        compatible.first().map(|a| (*a).clone()).ok_or_else(|| {
+            if adapters.is_empty() {
+                "no Direct3D 12 graphics adapters found (including Microsoft WARP)".to_string()
+            } else {
+                let names: Vec<String> = adapters
+                    .iter()
+                    .map(|a| {
+                        let i = a.get_info();
+                        format!("{} ({:?}, {:?})", i.name, i.device_type, i.backend)
+                    })
+                    .collect();
+                format!(
+                    "none of the available graphics adapters support this window: {}",
+                    names.join("; ")
+                )
+            }
+        })
+    }));
+    setup.device_descriptor = Arc::new(|adapter| wgpu::DeviceDescriptor {
+        label: Some("clusterwatch wgpu device"),
+        required_features: wgpu::Features::default(),
+        required_limits: wgpu::Limits::downlevel_webgl2_defaults()
+            .using_resolution(adapter.limits()),
+        memory_hints: wgpu::MemoryHints::MemoryUsage,
+    });
+
+    eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1250.0, 780.0])
+            .with_title(title),
+        renderer: eframe::Renderer::Wgpu,
+        wgpu_options: WgpuConfiguration {
+            wgpu_setup: WgpuSetup::CreateNew(setup),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+#[cfg(not(windows))]
+fn native_options(title: &str) -> eframe::NativeOptions {
+    eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1250.0, 780.0])
+            .with_title(title),
+        ..Default::default()
+    }
+}
+
+fn format_gui_error(detail: &str, is_windows: bool) -> String {
+    if is_windows {
+        format!(
+            "clusterwatch: could not initialise the graphics window (Direct3D 12 / WARP):\n  \
+             {detail}\n\n\
+             What to try:\n  \
+               - Update your Windows display drivers (or install Windows Updates).\n  \
+               - In a virtual machine, enable 3D acceleration or make sure Direct3D 12 / Microsoft Basic Render Driver (WARP) is available.\n  \
+               - To test your SSH connection without opening a window, run: clusterwatch.exe --check 10"
+        )
+    } else {
+        format!("clusterwatch: {detail}")
+    }
+}
+
+fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().skip(1).any(|a| a == "-h" || a == "--help") {
         print_help();
-        return Ok(());
+        return;
     }
     if args.iter().skip(1).any(|a| a == "-V" || a == "--version") {
         println!("clusterwatch {}", env!("CARGO_PKG_VERSION"));
-        return Ok(());
+        return;
     }
     let (config, path) = match load_config() {
         Ok(c) => c,
@@ -1520,18 +1607,19 @@ fn main() -> eframe::Result<()> {
         eprintln!("clusterwatch --check: config {path}, {secs} s");
         std::process::exit(run_check(secs));
     }
-    let opts = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([1250.0, 780.0]).with_title(&title),
-        ..Default::default()
-    };
-    eframe::run_native("clusterwatch", opts, Box::new(|cc| Ok(Box::new(App::new(cc)))))
+    let opts = native_options(&title);
+    if let Err(e) = eframe::run_native("clusterwatch", opts, Box::new(|cc| Ok(Box::new(App::new(cc))))) {
+        eprintln!("{}", format_gui_error(&e.to_string(), cfg!(windows)));
+        std::process::exit(1);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
         default_config_path_for, expand_path_for, find_ips, find_urls, format_copy_note,
-        locate_windows_ssh, parse_sc_query_running, valid_wg_name, windows_ssh_candidates,
+        format_gui_error, locate_windows_ssh, parse_sc_query_running, valid_wg_name,
+        windows_ssh_candidates,
     };
     use std::path::{Path, PathBuf};
 
@@ -1672,5 +1760,15 @@ SERVICE_NAME: WireGuardTunnel$vanityhost
             format_copy_note("hello", "copied", Some(false)),
             "copied: hello (PRIMARY unavailable)"
         );
+    }
+
+    #[test]
+    fn gui_error_message_is_actionable_on_windows() {
+        let msg = format_gui_error("NoSuitableAdapterFound", true);
+        assert!(msg.contains("Direct3D 12 / WARP"));
+        assert!(msg.contains("display drivers"));
+        assert!(msg.contains("3D acceleration"));
+        assert!(msg.contains("--check 10"));
+        assert_eq!(format_gui_error("boom", false), "clusterwatch: boom");
     }
 }
