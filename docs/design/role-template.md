@@ -1,6 +1,6 @@
 # Design: role template and `manifest.toml`
 
-Status: **draft (2026-12-04)** — design only, awaiting operator review before implementation.
+Status: **decisions recorded (2026-12-04)** — design only; operator answers to §7 are recorded in §8 and folded into §1–§6 below.
 
 Goal: define a declarative role manifest (`roles/<role>/manifest.toml`), a compliant skeleton (`roles/_template/`), and a scaffolder (`tools/new-role NAME`) so every new container role (`ircbot`, `tarpit`, form handler, `gitsite`, `wp-private`, `panel`, …) starts compliant with vanityhost's role developer rules by construction rather than from memory. Because `manifest.toml` defines what a role is, it also serves as the module interface for the queued "roles as self-contained modules" architecture.
 
@@ -38,10 +38,13 @@ Every role lives in `roles/<role>/manifest.toml`. Unknown keys at any level are 
 | `phase` | `str` | `"07-roles"` | One of `"06-logmon"` (bootstrap receiver only) or `"07-roles"`. |
 | `after` | `list[str]` | `[]` | Role names that must be installed before this one within the same phase (cycle-checked; `"logmon"` is always implicit for `07-roles`). |
 
-### 1.2 `[container]` — container OS, packages, units, and limits
+### 1.2 `[container]` (single-container) or `[[containers]]` (multi-container) — OS, packages, units, and limits
+
+Single-container roles (the default) declare `[container]`. Multi-container roles (Decision #3) declare `[[containers]]` (`>= 2` entries) in the same `manifest.toml` and omit `[container]` (mutually exclusive). When `[[containers]]` is used, each entry adds a required `suffix` (`^[a-z0-9]{1,12}$`, forming container `<role_name>-<suffix>` or a neutral sibling name from `tools/new-config`), holds its own `image`, `packages`, `verify_units`, `mask_units`, `limits`, `neutral_allow_words`, and may override per-container `network`, `accounts`, `database`, `nesting`, `artefacts`, `secrets`, and `sandbox` sub-tables.
 
 | Field | Type | Default | Validation |
 |---|---|---|---|
+| `suffix` *(only in `[[containers]]`)* | `str` | *(required in `[[containers]]`)* | `^[a-z0-9]{1,12}$`, unique within the role. |
 | `image` | `str` | `""` | Empty inherits `[incus].image` (`images:debian/13`). If set, must match `^[a-z0-9._-]+:[a-z0-9./_-]+$`. |
 | `packages` | `list[str]` | `[]` | Debian package names installed via `ct_pkg` (`--no-install-recommends`). Each matches `^[a-z0-9][a-z0-9+.-]+$`. |
 | `verify_units` | `list[str]` | `[]` | Systemd units enabled/started by `07-roles` and checked active by `vh-ct-update` and `10-selftest` (e.g. `["named.service"]`). `rsyslog.service` and `heartbeat.timer` are added automatically when `[logging].forward` / `[logging].heartbeat` are `true`. |
@@ -55,16 +58,17 @@ Every role lives in `roles/<role>/manifest.toml`. Unknown keys at any level are 
 
 | Field | Type | Default | Validation |
 |---|---|---|---|
-| `bridges` | `list[table]` | `[{ role = "backnet", device = "eth0", ip_key = "backnet_ip" }]` | Each entry: `role` (`"backnet"` \| `"honeynet"` \| `"private:<label>"`), `device` (`^eth[0-9]$`), `ip_key` (key under `[roles.<r>]`), `nat` (optional bool override; `honeynet` is hard-locked `false`). A `"private:<label>"` bridge is **refused** unless the role defines `>= 2` containers (multi-container role). |
+| `private_bridges` | `list[table]` | `[]` | Role-private bridges for multi-container roles only (`>= 2` entries in `[[containers]]`; refused on single-container roles): `{ label, cidr_key, host_ip_key, nat = false }`. `label` matches `^[a-z][a-z0-9]{1,11}$`. `lib/config.py` checks CIDR non-overlap against `backnet`, `honeynet`, `wireguard`, and `uplink`. |
+| `bridges` | `list[table]` | `[{ role = "backnet", device = "eth0", ip_key = "backnet_ip" }]` | Each entry: `role` (`"backnet"` \| `"honeynet"` \| `"private:<label>"`), `device` (`^eth[0-9]$`), `ip_key` (key under `[roles.<r>]`), `nat` (optional bool override; `honeynet` is hard-locked `false`). A `"private:<label>"` bridge must be declared in `network.private_bridges` and is **refused** on single-container roles. |
 | `ports.listen` | `list[table]` | `[]` | Every listening socket inside the container: `{ proto = "tcp"\|"udp", port = int\|0, port_key = "", bind = "backnet"\|"honeynet"\|"loopback"\|"any", optional = false }`. Exactly one of `port` (`1..65535`) or `port_key` (dotted key in `config.toml`, e.g. `"roles.znc.port"`, or `"honey.services"`) must be set. |
 | `ports.public` | `list[table]` | `[]` | Inbound DNAT + Incus network forward on `[roles.<r>].public_ip`: `{ proto = "tcp"\|"udp", port = int\|0, port_key = "", source = "any"\|"config:<dotted>", snat = false, ping_limit_key = "" }`. If non-empty, `[roles.<r>].public_ip` is required in `config.toml`. `snat = true` adds an `ip edge_nat` postrouting SNAT rule (`ip saddr $<ROLE> oifname $PUBIF snat to $IP_<ROLE>`). |
 | `ports.wireguard` | `list[table]` | `[]` | Inbound from `[wireguard].interface`: `{ proto = "tcp"\|"udp"\|"any", port = int\|0, port_key = "", toggle_key = "" }` (e.g. `znc` uses `toggle_key = "wireguard.forward.znc"`). |
 | `ports.backnet` | `list[table]` | `[]` | Same-bridge accepts in `bridge isolate`: `{ proto = "tcp"\|"udp"\|"any", port = int\|0, port_key = "", from = ["any"] }` (`from` items are `"any"` or `"role:<name>"`). |
 | `egress.mode` | `str` | `"restricted"` | One of `"none"` (DHCP + `logmon:514` only), `"restricted"` (default-drop with explicit `egress.allow` list), `"internet"` (full IPv4 egress via `backnet` NAT, matching legacy `www`/`ns`/`znc`/`logmon`). |
-| `egress.deny_private` | `bool` | `true` *(when `restricted`)* | When `true`, `inet edge forward` inserts an explicit drop+log rule for RFC1918 (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), CGNAT (`100.64.0.0/10`), link-local (`169.254.0.0/16`), loopback (`127.0.0.0/8`), multicast (`224.0.0.0/4`), and `[uplink].block` **before** any `egress.allow` rule. |
+| `egress.deny_private` | `bool` | `true` *(when `restricted`)* | When `true`, `inet edge forward` inserts an explicit drop+log rule for RFC1918 (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), CGNAT (`100.64.0.0/10`), link-local (`169.254.0.0/16`), loopback (`127.0.0.0/8`), multicast (`224.0.0.0/4`), and `[uplink].block` **before** any `egress.allow` rule. Pairs with `backnet`'s `dnsmasq` `stop-dns-rebind` (Decision #6) and any application-level post-resolution check for three-layer SSRF defense in depth. |
 | `egress.allow_dns_host` | `bool` | `true` *(backnet)* / `false` *(honeynet/none)* | Whether the container may query host `dnsmasq` (`53/tcp+udp` on its bridge). Must be `false` on `honeynet` (`SR-16`). |
-| `egress.log_prefix` | `str` | `"FWD-DROP: "` | One of `"FWD-DROP: "`, `"CANARY-OUT: "`, `"HONEY-OUT: "`. |
-| `egress.input_log_prefix` | `str` | `"FWD-DROP: "` | Prefix for dropped container-to-host packets (`"HONEY-IN: "` for `honey`, `"CANARY-OUT: "` for `canary`, `"FWD-DROP: "` otherwise). |
+| `egress.log_prefix` | `str` | `"FWD-DROP: "` | One of `"FWD-DROP: "`, `"CANARY-OUT: "`, `"HONEY-OUT: "`, `"BOT-OUT: "` (or another registered `defcon` kernel prefix). |
+| `egress.input_log_prefix` | `str` | `"FWD-DROP: "` | Prefix for dropped container-to-host packets (`"HONEY-IN: "` for `honey`, `"CANARY-OUT: "` for `canary`, `"BOT-OUT: "` for `ircbot`, `"FWD-DROP: "` otherwise). |
 | `egress.stale_tcp_silent` | `bool` | `false` | When `true`, drops non-SYN TCP replies before egress logging (used by `honey` and `canary`). |
 | `egress.allow` | `list[table]` | `[]` | Allowed outbound destinations when `mode == "restricted"`: `{ proto = "tcp"\|"udp", ports = [int], dest = "internet"\|"cidr:<cidr>"\|"role:<r>"\|"config:<dotted>", note = str }`. Required non-empty when `mode == "restricted"`; forbidden when `mode == "none"`. Note: `"role:<r>"` generates a `bridge isolate` rule if same bridge, or `inet edge forward` if cross-bridge. |
 
@@ -96,7 +100,7 @@ Only accounts created by vanityhost itself are listed (matching `docs/design/exp
 | `logging.heartbeat` | `bool` | `true` | Install `heartbeat.service`/`.timer` and add role to `[defcon.expect_hosts]` (`false` only for `logmon`). |
 | `logging.quarantine` | `bool` | `false` | When `true`, `10-receive.conf` quarantines any program from this role not in `quarantine_allow` into `<role>/honey-untrusted.log` (or `<role>/untrusted.log`). |
 | `logging.quarantine_allow` | `list[str]` | `[]` | Required non-empty when `quarantine = true` (e.g. `["opencanary", "heartbeat"]`). |
-| `logging.programs` | `list[table]` | `[]` | Every program name this role emits into `logmon`: `{ name, facility, forward_by_name = false, disposition = "handled"\|"ignored", rule_ids = [], reason = "" }`. Validation: `name` matches `^[a-zA-Z0-9._()/-]+$`; if `disposition == "handled"`, `rule_ids` must be non-empty and match `[[defcon_rules]]` or core `defcon` rules; if `disposition == "ignored"`, `reason` must be non-empty (≥ 10 chars) and `rule_ids` empty. |
+| `logging.programs` | `list[table]` | `[]` | Every program name this role emits into `logmon`: `{ name, facility, forward_by_name = false, disposition = "handled"\|"ignored", rule_ids = [], reason = "" }`. Validation: `name` matches `^[a-zA-Z0-9._()/-]+$`; if `disposition == "handled"`, `rule_ids` must be non-empty and match `[[defcon_rules]]` or core `defcon` rules; if `disposition == "ignored"`, `reason` must be non-empty (≥ 10 chars), `rule_ids` must be empty, and `lib/render.py` emits it as a role-scoped `"<role>:<name>"` entry in `defcon.toml`'s `ignore_programs` (Decision #5). |
 | `logging.imfiles` | `list[table]` | `[]` | File-to-syslog inputs rendered to `/etc/rsyslog.d/40-<tag>.conf`: `{ path = ""\|"config:<dotted>", tag, facility = "local6" }`. `tag` must also appear in `logging.programs`. |
 | `defcon_rules[].id` | `str` | *(required)* | `^[a-z][a-z0-9-]{2,40}$` (e.g. `"ircbot-ssrf-blocked"`). |
 | `defcon_rules[].levels` | `list[int]` | *(required)* | Subset of `[1, 2, 3, 4, 5]`, non-empty. |
@@ -112,7 +116,7 @@ Only accounts created by vanityhost itself are listed (matching `docs/design/exp
 | `engine` | `str` | `""` | Empty when `mode == "none"`; `"sqlite3"` when `mode == "sqlite"`; `"postgresql"` or `"mariadb"` when `mode == "socket-server"`. |
 | `path` | `str` | `""` | Absolute path inside container (SQLite DB file or server data directory). Required when `mode != "none"`. |
 | `socket` | `str` | `""` | Absolute Unix domain socket path inside container (e.g. `"/run/postgresql/.s.PGSQL.5432"`). Required when `mode == "socket-server"`; must be empty otherwise. |
-| `dump_command` | `str` | `""` | Non-interactive command run inside the container via `incus exec` to stream a consistent dump to stdout (e.g. `["sqlite3", "/var/lib/ircbot/bot.db", ".backup /dev/stdout"]` or `["runuser", "-u", "postgres", "--", "pg_dumpall"]`). Required when `mode != "none"` and `[backup].enabled != false`. |
+| `dump_command` | `list[str]` | `[]` | Non-interactive command run inside the container via `incus exec` to stream a consistent dump to stdout (e.g. `["sqlite3", "-readonly", "/var/lib/ircbot/bot.db", ".dump"]` or `["runuser", "-u", "postgres", "--", "pg_dumpall"]`). Required when `mode != "none"` and `[backup].enabled != false`. |
 
 Hard invariant (not configurable): TCP database listeners on any non-loopback address (and any TCP listener for `socket-server`) are forbidden and fail `10-selftest`.
 
@@ -124,7 +128,7 @@ Hard invariant (not configurable): TCP database listeners on any non-loopback ad
 | `runtime` | `str` | `""` | Required when `enabled = true`: `"podman"` or `"docker"`. |
 | `log_driver` | `str` | `"journald"` | Must be `"journald"` when `enabled = true` (any other value is refused so nested logs always flow through journald → rsyslog → `logmon`). |
 | `network_mode` | `str` | `"host"` | `"host"` (required when `network.ports.public` is non-empty or real client source IPs matter) or `"bridge"`. |
-| `images` | `list[table]` | `[]` | Required non-empty when `enabled = true`. Each entry: `{ name, ref, pinned_date = "YYYY-MM-DD" }`. `ref` **must** match `^[^:@\s]+(?::[^@\s]+)?@sha256:[0-9a-f]{64}$` (digest-pinned; bare tags are refused). |
+| `images` | `list[table]` | `[]` | Required non-empty when `enabled = true`. Each entry: `{ name, ref, pinned_date = "YYYY-MM-DD" }`. `ref` **must** match `^[^:@\s]+(?::[^@\s]+)?@sha256:[0-9a-f]{64}$` (digest-pinned; bare tags are refused). `pinned_date` is required (`YYYY-MM-DD`, feeds `vh-digest` pin-age line and `pin-stale` DEFCON 3 rule per Decision #7). |
 
 ### 1.8 `[[artefacts]]` — pinned non-`apt` artefacts
 
@@ -137,7 +141,7 @@ Hard invariant (not configurable): TCP database listeners on any non-loopback ad
 | `host_source_key` | `str` | `""` | Optional dotted `config.toml` key for a pre-staged host file (e.g. `"defcon.binary_file"`). |
 | `constraints_file` | `str` | `""` | Repo-relative constraints file (required when `kind == "venv-constraints"`, e.g. `"roles/honey/constraints.txt"`). |
 | `sha256` | `table[str, str]` | `{}` | Map of architecture (`"x86_64"`, `"aarch64"`) → 64-char lowercase hex SHA-256 (or `"config:<dotted>"` when pinned in `config.toml`). Required for `"binary"` and `"tarball"`. |
-| `pinned_date` | `str` | `""` | Optional `YYYY-MM-DD` date the pin was last reviewed. |
+| `pinned_date` | `str` | *(required)* | Required `YYYY-MM-DD` date the pin was last updated/reviewed (Decision #7: feeds `vh-digest` per-pin age line and triggers DEFCON 3 `pin-stale` when older than `[updates].pin_stale_days`, default `180`). |
 
 ### 1.9 `[[secrets]]` — secret store references (names only)
 
@@ -152,19 +156,24 @@ Hard invariant (not configurable): TCP database listeners on any non-loopback ad
 | `format` | `str` | `"raw"` | `"toml"` \| `"json"` \| `"env"` \| `"raw"` (syntax-checked before pushing when non-`raw`, without printing contents). |
 | `required` | `bool` | `true` | If `true`, `07-roles` fails when the host secret file is missing; if `false`, creates a `0600` placeholder (e.g. `defcon.toml` alerts). |
 
-### 1.10 `[backup]`, `[updates]`, `[sandbox]`, `[config_schema]`, `[selftest]`, `[docs]`
+### 1.10 `[backup]`, `[updates]`, `[sandbox]`, `[[viewers]]`, `[config_schema]`, `[selftest]`, `[docs]`
 
 | Section / Field | Type | Default | Validation |
 |---|---|---|---|
 | `backup.enabled` | `bool` | `true` | Set `false` only for stateless decoys (`honey`, `canary`) that carry no irreplaceable state. |
 | `backup.paths` | `list[table]` | `[]` | `{ path, mode = "plain"\|"sealed", preserve_meta = false, optional = false }`. `path` is absolute (may use `config:<dotted>` or `@@{domain}`). `plain` exports to `<export>/<role>/`; `sealed` pipes through `age -R recipients` to `secrets-<role>.age`. Declared `[[secrets]]` are sealed automatically unless `backup_exclude = true`. |
 | `backup.db_dump` | `table` | `{}` | `{ filename, mode = "sealed"\|"plain" }`. Required when `[database].mode != "none"` and `backup.enabled == true`; invokes `[database].dump_command`. |
-| `updates.apt_strategy` | `str` | `"auto"` | `"auto"` (upgraded nightly by `vh-ct-update`), `"manual-refresh"` (`07-roles refresh-<role>`), or `"rebuild-only"` (count pending only, never given egress). Must not be `"auto"` when `network.egress.mode == "none"`. |
+| `updates.apt_strategy` | `str` | `"auto"` | `"auto"` (upgraded nightly by `vh-ct-update`), `"manual-refresh"` (`07-roles refresh-<role>`), or `"rebuild-only"` (count pending only, never given egress). Must not be `"auto"` when `network.egress.mode == "none"`. **Decision #1 (fail closed):** when `network.egress.mode == "restricted"` and `updates.apt_strategy == "auto"`, `lib/config.py check` refuses the config unless `egress.allow` permits TCP `80`/`443` to `"internet"`, OR `[updates].apt_proxy` is set; otherwise the role must use `apt_strategy = "manual-refresh"` (or `"rebuild-only"`). |
 | `updates.order` | `str` | `"normal"` | `"normal"` or `"last"` (`"last"` reserved for `logmon`). |
 | `updates.non_apt_routine` | `str` | `""` | Documented/checked routine for non-`apt` artefacts (`""`, `"verify-pin"`, `"verify-freeze"`, `"verify-digest"`, or `"script:roles/<r>/hooks/update-non-apt.sh"`). Required non-empty whenever `[[artefacts]]` or `[nesting].images` is non-empty. |
 | `updates.post_verify` | `list[table]` | `[]` | Extra health checks after upgrade: `{ kind = "version-prefix"\|"command", cmd = [...], expect_prefix = "" }` (e.g. `caddy version` starts with `2.6.`). |
 | `sandbox.systemd_profile` | `str` | `"strict"` | `"strict"` (custom daemon with hardened unit), `"package-unit"` (Debian package's own unit), or `"nested-runtime"`. |
 | `sandbox.apparmor_profile` | `str` | `""` | Optional repo-relative path under `roles/<r>/templates/etc/apparmor.d/`. |
+| `viewers[].name` | `str` | *(required if `[[viewers]]` present)* | Optional host-side read-only viewer script installed in `/usr/local/bin/<name>` by `09-viewers` and registered in `vh-view` + `/etc/sudoers.d/viewers` (Decision #4). Matches `^[a-z][a-z0-9-]{1,24}$`, unique across all roles. |
+| `viewers[].template` | `str` | *(required)* | Repo-relative path under `roles/<r>/templates/host/usr/local/bin/<name>`. Must exist. |
+| `viewers[].arg_mode` | `str` | `"lines"` | Fixed fail-closed enum for `vh-view`'s argument validator: `"none"` (no args, e.g. `dnscheck`), `"lines"` (`[-n N]`, e.g. `honeylog`), `"lines-wide"` (`[-w] [-n N]`, e.g. `weblog`), `"count"` (`[N]`, e.g. `attackcheck`). Arbitrary shell patterns are forbidden. |
+| `viewers[].timer_unit` | `str` | `""` | Optional host systemd timer unit (e.g. `"dnscheck.timer"`) whose `.service` and `.timer` templates live under `roles/<r>/templates/host/etc/systemd/system/` and are enabled automatically by `09-viewers`. |
+| `viewers[].summary` | `str` | *(required)* | One-line description of what the viewer displays (≤ 120 chars). |
 | `config_schema.role_keys` | `table` | `{}` | Additional keys under `[roles.<r>]` beyond the standard `enabled`, `name`, `limits_*`: `{ type = "str"\|"int"\|"bool"\|"ipv4"\|"port"\|"list[int]"\|"list[str]", required = false, default = ..., neutral_visible = false }`. |
 | `config_schema.section` | `str` | `""` | Optional dedicated top-level TOML table name (e.g. `"dns"`, `"site"`, `"ircbot"`). |
 | `config_schema.keys` | `table` | `{}` | Schema for keys inside `[<section>]`, same key descriptor shape as `role_keys`. |
@@ -194,7 +203,9 @@ A read-only Python module (stdlib `tomllib` only, matching `lib/config.py`) prov
 | `PUBLIC_ROLES = ("www", "ns", "honey")` (`lib/config.py:31`) | `[r.name for r in roles if r.network.ports.public]`. |
 | Per-role checks (`config.py:328-364`) | Generic schema validator over `config_schema.role_keys` and `config_schema.keys` (types, required keys, IP-in-CIDR, port uniqueness, absolute secret paths), plus optional role-specific validator callback for domain-specific rules (e.g. `canary` must have `smb` + `http`). |
 | `visible(cfg, roles)` (`config.py:510-525`) | Collects every config key marked `neutral_visible = true` across all enabled roles so `tools/new-config` neutrality checks automatically cover new roles. |
-| Bridge overlap check (`config.py:276-297`) | Automatically includes any `private:<label>` bridge CIDR declared by an enabled multi-container role. |
+| Bridge overlap check (`config.py:276-297`) | Automatically includes any `network.private_bridges` CIDR declared by an enabled multi-container (`[[containers]]`) role. |
+| Restricted-egress `apt` guard (Decision #1) | Refuses any enabled role with `network.egress.mode == "restricted"` and `updates.apt_strategy == "auto"` whose `egress.allow` does not include TCP `80`/`443` to `"internet"`, unless `[updates].apt_proxy` is set; directs the operator to configure `[updates].apt_proxy` or switch the role to `apt_strategy = "manual-refresh"`. |
+| Pin staleness threshold (Decision #7) | Validates `[updates].pin_stale_days` (int, default `180`, `0` disables) and verifies every `[[artefacts]]` and `[[nesting.images]]` entry carries a valid `pinned_date` (`YYYY-MM-DD`). |
 
 `lib/config.py env` continues to emit the exact same `VH_*` shell variables so phases stay backwards compatible.
 
@@ -202,21 +213,22 @@ A read-only Python module (stdlib `tomllib` only, matching `lib/config.py`) prov
 
 | Output | How `lib/render.py` consumes `manifest.toml` |
 |---|---|
-| **Template resolution** | Searches `roles/<role>/templates/<rel>` first, then falls back to `templates/<role>/<rel>` (keeps migration incremental). `neutralise()` exempts `container.neutral_allow_words` for that role instead of hard-coding `("honey", "canary")`. |
-| **`/etc/nftables.conf`** | 1. Defines `IP_<ROLE>` for each enabled role with `ports.public`, and `<ROLE>` for each role's bridge IP.<br>2. **`inet edge input`:** emits per-role container-to-host rules from `egress.allow_dns_host` and `egress.input_log_prefix` (`CANARY-OUT:`, `HONEY-IN:`, `FWD-DROP:`).<br>3. **`inet edge forward`:** emits DNAT accepts from `ports.public`, WireGuard accepts from `ports.wireguard`, and per-role egress blocks from `egress.mode`:<br>&nbsp;&nbsp;• `none`: optional stale-TCP silent drop, then log `egress.log_prefix` + drop (dual-stack).<br>&nbsp;&nbsp;• `restricted`: if `deny_private = true`, drop+log packets from `$<ROLE>` to `@private_and_internal` (RFC1918, CGNAT, link-local, loopback, multicast, `[uplink].block`); then accept only `egress.allow` (`meta nfproto ipv4` + proto/ports/dest); then log `egress.log_prefix` + drop (dual-stack).<br>&nbsp;&nbsp;• `internet`: existing backnet `meta nfproto ipv4 accept`.<br>4. **`ip edge_nat`:** emits SNAT rules for `ports.public` entries with `snat = true`. |
-| **`/etc/nftables-isolate.nft`** | Emits same-bridge accept rules from `ports.backnet` (e.g. `logmon:514/tcp`, `canary:any`) and any `egress.allow` with `dest = "role:<other>"` on the same bridge. If a multi-container role uses `private:<label>`, adds an explicit isolation chain for that bridge too. |
-| **`/etc/defcon/defcon.toml`** | • `[[expected_accounts]]`: generated from `[[accounts]]` of all enabled roles (+ host accounts `viewer`, `vhbackup`).<br>• `[[expected_groups]]`: generated from `[[groups]]` (when `group` is privileged).<br>• `ignore_programs`: merges base host ignores + every enabled role's `logging.programs` with `disposition == "ignored"` (host-scoped once `defcon` adds `SR-33` support).<br>• `[expect_hosts]`: every enabled role with `logging.heartbeat == true`. |
-| **`50-forward.conf` / `20-local.conf`** | Adds every enabled role's `logging.programs` with `forward_by_name == true` (e.g. `znc`, `ircbot`) to the `programs` match list. |
-| **`srchost.json` / `10-receive.conf`** | `srchost.json` maps every enabled role's bridge IP to its fixed role `name`; `10-receive.conf` emits a quarantine block for any role with `logging.quarantine == true`. |
+| **Template resolution (Decision #2)** | Per-role templates live exclusively under `roles/<role>/templates/`; shared host/common/parts/updates templates stay under `templates/`. During migration (Steps 1–6), `lib/render.py` searches `roles/<role>/templates/<rel>` first and falls back to `templates/<role>/<rel>` until Step 7 removes the legacy directories. `neutralise()` exempts `container.neutral_allow_words` for that role instead of hard-coding `("honey", "canary")`. |
+| **`/etc/nftables.conf`** | 1. Defines `IP_<ROLE>` for each enabled role with `ports.public`, and `<ROLE>` (or `<ROLE>_<SUFFIX>` for `[[containers]]`) for each container's bridge IP.<br>2. **`inet edge input`:** emits per-role container-to-host rules from `egress.allow_dns_host` and `egress.input_log_prefix` (`CANARY-OUT:`, `HONEY-IN:`, `BOT-OUT:`, `FWD-DROP:`).<br>3. **`inet edge forward`:** emits DNAT accepts from `ports.public`, WireGuard accepts from `ports.wireguard`, and per-role egress blocks from `egress.mode`:<br>&nbsp;&nbsp;• `none`: optional stale-TCP silent drop, then log `egress.log_prefix` + drop (dual-stack).<br>&nbsp;&nbsp;• `restricted`: if `deny_private = true`, drop+log packets from `$<ROLE>` to `@private_and_internal` (RFC1918, CGNAT, link-local, loopback, multicast, `[uplink].block`); then accept only `egress.allow` (`meta nfproto ipv4` + proto/ports/dest); then log `egress.log_prefix` + drop (dual-stack).<br>&nbsp;&nbsp;• `internet`: existing backnet `meta nfproto ipv4 accept`.<br>4. **`ip edge_nat`:** emits SNAT rules for `ports.public` entries with `snat = true`. |
+| **`/etc/nftables-isolate.nft`** | Emits same-bridge accept rules from `ports.backnet` (e.g. `logmon:514/tcp`, `canary:any`) and any `egress.allow` with `dest = "role:<other>"` on the same bridge. If a multi-container role declares `network.private_bridges`, adds an explicit isolation chain for each `private:<label>` bridge too. |
+| **`/etc/defcon/defcon.toml`** | • `[[expected_accounts]]`: generated from `[[accounts]]` of all enabled roles (+ host accounts `viewer`, `vhbackup`).<br>• `[[expected_groups]]`: generated from `[[groups]]` (when `group` is privileged).<br>• `ignore_programs` (Decision #5): keeps shared OS-wide baseline ignores bare (`runuser`, `systemd-logind`, `(systemd)`, `(sd-pam)`, `unix_chkpwd`, `CRON`), and emits every enabled role's `logging.programs` with `disposition == "ignored"` in role-scoped `"<role>:<program>"` form (e.g. `"honey:honey-untrusted"`, `"canary:polkitd"`), requiring `defcon >= 0.8.0` (see Decision #5 for alignment with `origin/v0.1` `defcon 0.7.0`).<br>• `[expect_hosts]`: every enabled role (and each container in `[[containers]]`) with `logging.heartbeat == true`. |
+| **`50-forward.conf` / `20-local.conf`** | Adds every enabled role's `logging.programs` with `forward_by_name == true` (e.g. `znc`, `ircbot`, `ircbot-fetch`) to the `programs` match list. |
+| **`srchost.json` / `10-receive.conf`** | `srchost.json` maps every enabled container's bridge IP to its fixed role `name` (or `<role>-<suffix>` for `[[containers]]`); `10-receive.conf` emits a quarantine block for any role with `logging.quarantine == true`. |
+| **Host viewers (`vh-view`, `sudoers.d/viewers`) (Decision #4)** | Renders each enabled role's `[[viewers]]` templates from `roles/<role>/templates/host/` to `/usr/local/bin/<name>` (and optional `timer_unit` `.service`/`.timer` files), populates `@@{viewer_names}`, generates the `case $name` argument-validation branches in `vh-view` from `arg_mode`, and emits matching entries in `/etc/sudoers.d/viewers`. |
 | **`/etc/vanityhost/backup-roles.json`** | Rendered spec consumed by `vh-backup-export` listing each enabled role's `plain` paths, `sealed` paths, `[[secrets]]` paths, `preserve_meta`, and `db_dump` command—replacing hard-coded `CT_WWW`/`CT_NS`/`CT_ZNC`/`CT_LOGMON` logic. |
-| **`/etc/vanityhost/ct-update.json`** | `auto` = enabled roles with `updates.apt_strategy == "auto"` (`updates.order == "last"` placed last); `decoys` = `"manual-refresh"` / `"rebuild-only"`; `verify` = `container.verify_units` + `updates.post_verify`; `non_apt` = `updates.non_apt_routine` + pinned `artefacts`/`nesting.images`. |
-| **`/etc/vanityhost/disk.json`** | `containers` map generated from all enabled roles. |
+| **`/etc/vanityhost/ct-update.json`** | `auto` = enabled roles with `updates.apt_strategy == "auto"` (`updates.order == "last"` placed last); `decoys` = `"manual-refresh"` / `"rebuild-only"`; `verify` = `container.verify_units` + `updates.post_verify`; `non_apt` = `updates.non_apt_routine` + pinned `artefacts`/`nesting.images` (with `pinned_date`) and `pin_stale_days` (default `180`, Decision #7). |
+| **`/etc/vanityhost/disk.json`** | `containers` map generated from all enabled roles (including every entry in `[[containers]]`). |
 
 ### 2.4 Phases
 
-- **`phases/05-incus.sh`:** Creates `backnet`, `honeynet` (when any enabled role binds `honeynet`), and any `private:<label>` bridge declared by an enabled multi-container role. Never enables `security.nesting` on the `default` profile.
+- **`phases/05-incus.sh`:** Creates `backnet`, `honeynet` (when any enabled role binds `honeynet`), and any `private:<label>` bridge declared in `network.private_bridges` by an enabled multi-container role. Configures `backnet`'s `dnsmasq` with `raw.dnsmasq` containing `stop-dns-rebind` and `rebind-domain-ok=/@@{domain}/` (Decision #6, defense in depth against DNS rebinding). Never enables `security.nesting` on the `default` profile.
 - **`phases/06-logmon.sh`:** Stays a dedicated bootstrap phase so central logging is running before any other container starts; consumes `roles/logmon/manifest.toml`.
-- **`phases/07-roles.sh`:** Runs a single generic driver `install_role <role>` for every enabled role with `phase == "07-roles"` (in `after` dependency order):
+- **`phases/07-roles.sh`:** Runs a single generic driver `install_role <role>` for every enabled role with `phase == "07-roles"` (in `after` dependency order; iterating over each entry in `[[containers]]` when multi-container):
   1. `ct_ensure` with `[container].image` (or `[incus].image`) and `[network].bridges`.
   2. Nesting enforcement: if `[nesting].enabled == true`, sets `security.nesting=true` on that container only; if `false`, explicitly ensures `security.nesting` is unset/`false`.
   3. `ct_limits` from `[container].limits` (overridden by `[roles.<r>].limits_*`).
@@ -228,7 +240,8 @@ A read-only Python module (stdlib `tomllib` only, matching `lib/config.py`) prov
   9. Installs all rendered files for `<role>` from `$RENDER/MANIFEST.tsv`; loads optional AppArmor profile; masks `[container].mask_units`; enables/starts `[container].verify_units`.
   10. Optional `roles/<role>/hooks/configure.sh` (custom post-install steps such as `ns` zone serial + `rndc`, `znc` `.registry`) and `updates.post_verify`.
   11. Applies Incus network forwards from `[network.ports.public]`.
-- **`phases/11-backup.sh` & `phases/12-updates.sh`:** Read rendered `backup-roles.json` and `ct-update.json` directly—adding a new role requires zero edits to backup or update phases.
+- **`phases/09-viewers.sh` (Decision #4):** Installs every host viewer script rendered from enabled roles' `[[viewers]]`, enables any declared `timer_unit`, installs the manifest-generated `vh-view` dispatcher, and validates `/etc/sudoers.d/viewers` with `visudo -cf`.
+- **`phases/11-backup.sh` & `phases/12-updates.sh`:** Read rendered `backup-roles.json` and `ct-update.json` directly—adding a new role requires zero edits to backup or update phases. In addition to Debian security updates, `vh-ct-update` evaluates every pin's `pinned_date` age against `[updates].pin_stale_days` (default `180`, Decision #7), emits `PIN-STALE` / `PIN-OK` on `local6` tag `vh-updates` (matched by `defcon` rule `pin-stale` at DEFCON 3, runbook anchor `docs/runbook.md#pin-stale`), and writes a `pins` array into `updates.json` so `vh-digest` prints one pin-age line per `[[artefacts]]`/`[[nesting.images]]` entry.
 
 ### 2.5 `10-selftest` — auto-generated manifest checks (`tests/passive/65-roles.sh`)
 
@@ -243,17 +256,26 @@ For every enabled role, `tests/passive/65-roles.sh` reads the manifest (rendered
    - Every required `network.ports.listen` port is listening on the expected bind scope (`ss -Hltn`/`ss -Hlun`).
    - No unexpected non-loopback TCP/UDP port is listening inside the container (catches accidental `0.0.0.0` binds).
    - Host Incus network forwards match `network.ports.public`.
-4. **Programs known (`SR-15`) and accounts expected:**
-   - Every `logging.programs[].name` appears in `defcon --programs` with the matching disposition (`handled` vs `ignored`).
+4. **Programs known (`SR-15` / `SR-33`) and accounts expected:**
+   - Every `logging.programs[].name` appears in `defcon --programs` with the matching disposition (`handled <prog>` or role-scoped `ignored <role>:<prog>`).
    - Every `[[accounts]]` entry exists in the container with matching `home` and `shell`, and appears in `defcon.toml`'s `[[expected_accounts]]`.
 5. **Units, limits, and sandbox:**
    - `verify_units` active, `mask_units` masked, `limits.*` match Incus config.
    - When `sandbox.systemd_profile == "strict"`, verifies `systemctl show` reports `NoNewPrivileges=yes` and `ProtectSystem=strict` for the role's primary service.
 6. **Role-specific passive script:** Runs `roles/<role>/tests/passive.sh` if declared.
 
+### 2.6 `tools/security-gate.sh` — manifest and hook guardrails (Decision #8)
+
+`tools/security-gate.sh` adds three fail-closed checks covering every role under `roles/*/`:
+1. **`lib/roles.py check`:** Validates every role manifest, cross-field invariant, `pinned_date` format, and doc/runbook anchor.
+2. **`shellcheck` on hooks and tests:** Runs `shellcheck` on every `roles/*/hooks/*.sh` and `roles/*/tests/*.sh` (missing `shellcheck` is a `FAIL`, matching `security-gate.sh`'s no-skip rule).
+3. **No unpinned downloads in hooks:** Scans `roles/*/hooks/*.sh` and fails on any `curl`, `wget`, or `pip`/`pip3 install` invocation that lacks explicit pin verification (`sha256sum -c` for `curl`/`wget`, or `--require-hashes` + `--no-deps` for `pip install`).
+
 ---
 
 ## 3. Skeleton directory: `roles/_template/`
+
+Per-role templates live inside `roles/<role>/templates/` (including optional host-side viewer templates under `roles/<role>/templates/host/`); shared templates (`templates/host/`, `templates/common/`, `templates/_parts/`, `templates/updates/`) remain in `templates/` (Decision #2).
 
 ```text
 roles/_template/
@@ -453,7 +475,7 @@ summary        = "Repeated SASL/NickServ authentication failures on upstream IRC
 mode         = "sqlite"
 engine       = "sqlite3"
 path         = "/var/lib/ircbot/bot.db"
-dump_command = ["sqlite3", "/var/lib/ircbot/bot.db", ".backup /dev/stdout"]
+dump_command = ["sqlite3", "-readonly", "/var/lib/ircbot/bot.db", ".dump"]
 
 [nesting]
 enabled = false
@@ -518,7 +540,7 @@ config_ref_section = "ircbot"
 cheatsheet_section = "ircbot"
 ```
 
-**Rendered `inet edge forward` snippet for `ircbot`** (showing the two-layer private-address guard: app rejects private IPs AND logs `ircbot-ssrf-blocked`, while host `nftables` drops any bypass attempt and logs `FWD-DROP:` → DEFCON 2 `internal-blocked`):
+**Three-layer private-address guard for `ircbot` (Decision #6):** (1) `backnet`'s `dnsmasq` runs `stop-dns-rebind` (with `rebind-domain-ok=/@@{domain}/`), (2) `ircbot-fetch` checks every resolved IP and every redirect hop before connecting and logs `ircbot-fetch-refused`, and (3) host `nftables` `inet edge forward` drops any bypass attempt with `deny_private = true` (see `docs/design/ircbot.md` for the full two-process design):
 
 ```nft
     # role ircbot: restricted egress with private-address guard
@@ -644,6 +666,13 @@ non_apt_routine = ""
 [sandbox]
 systemd_profile = "package-unit"            # Debian bind9 ships its own named.service
 
+[[viewers]]
+name       = "dnscheck"
+template   = "roles/ns/templates/host/usr/local/bin/dnscheck"
+arg_mode   = "none"
+timer_unit = "dnscheck.timer"
+summary    = "Compare primary SOA serial against published secondaries and named/port-53 health"
+
 [config_schema]
 section = "dns"
 [config_schema.role_keys]
@@ -686,7 +715,7 @@ Custom logic that stays in `roles/ns/hooks/configure.sh` (rather than cluttering
 
 | Step | Scope | What it proves | Golden-diff guard |
 |---|---|---|---|
-| **0. Framework** | Add `lib/roles.py`, `roles/_template/`, `tools/new-role`, `tests/passive/65-roles.sh`, and `lib/roles.py check` in `tools/security-gate.sh`. Keep all 6 existing roles hard-coded. | Schema validation, scaffolder, and new-role creation work end-to-end without touching production renders. | Byte-for-byte identical (`0` changed files). |
+| **0. Framework** | Add `lib/roles.py`, `roles/_template/`, `tools/new-role`, `tests/passive/65-roles.sh`, `defcon 0.8.0` (`role:program` `ignore_programs`, `logmon`-scoped `own()`, `pin-stale` rule), `backnet` `stop-dns-rebind`, `vh-ct-update` + `vh-digest` pin-age tracking, and `lib/roles.py check` + hook `shellcheck`/pin-guard in `tools/security-gate.sh`. Keep all 6 existing roles hard-coded. | Schema validation, scaffolder, guardrails, and new-role creation work end-to-end without touching production renders. | Byte-for-byte identical (`0` changed files) for existing roles; new checks green. |
 | **1. `znc`** | Add `roles/znc/{manifest.toml,templates/,hooks/configure.sh}`. Move `znc` account, WireGuard port `6697`, `forward_by_name`, sealed backup, and `adminlog` hook into the manifest/hook. | Proves single-bridge service, `[[accounts]]` → `expected_accounts`, WireGuard forward, `forward_by_name`, secret push, and `hooks/configure.sh`. | `golden-diff.py` 0 new diffs; `19c-znc` green. |
 | **2. `ns`** | Add `roles/ns/{manifest.toml,templates/,hooks/configure.sh,tests/passive.sh}`. | Proves public DNAT + `@dns_secondaries` source set, SNAT (`ip edge_nat`), `local5` program, plain backup, and `rndc` hook. | `golden-diff.py` 0 new diffs; `60-services` + `19b-axfr` green. |
 | **3. `www`** | Add `roles/www/{manifest.toml,templates/,hooks/configure.sh,tests/passive.sh}`. | Proves multi-port TCP/UDP public forwards, `ping_limit_per_sec`, `imfile` (`40-caddy.conf`), mixed plain+sealed backup (`web_root` + `site-meta.tsv` + Caddy data), and `updates.post_verify` (`caddy version 2.6.*`). | `golden-diff.py` 0 new diffs; `19a-*` + `19-symlink-www` green. |
@@ -699,13 +728,28 @@ Custom logic that stays in `roles/ns/hooks/configure.sh` (rather than cluttering
 
 ---
 
-## 7. Open questions
+## 7. Open questions *(answered in §8)*
 
-1. **Restricted egress vs. nightly `apt` security updates:** When a new role uses `egress.mode = "restricted"` and does *not* allow TCP `80`/`443` to `internet` (e.g. an internal-only or IRC-only role), how should `12-updates` upgrade its Debian packages? Options: (a) require `[updates].apt_proxy` (already supported by `12-updates`) and fail `lib/config.py check` if `apt_strategy = "auto"` without `80`/`443` or `apt_proxy`; or (b) default non-HTTP restricted roles to `apt_strategy = "manual-refresh"`. *(Recommend (a): fail closed with an explicit message pointing to `apt_proxy` or `manual-refresh`.)*
-2. **Template directory ownership (`roles/<r>/templates/` vs. `templates/<r>/`):** Keeping per-role templates inside `roles/<r>/templates/` makes each role genuinely self-contained (one directory to add/review/remove), while shared templates (`templates/host/`, `templates/common/`, `templates/_parts/`, `templates/updates/`) stay in `templates/`. Confirm this split is preferred over keeping all templates under `templates/`.
-3. **Multi-container roles (`[[containers]]` vs. sibling roles):** When a future role needs two containers on a `private:<label>` bridge, should it be one `roles/<role>/manifest.toml` with a `[[containers]]` array (defaulting to a single container when omitted) or two separate role manifests sharing a bridge name? *(Recommend `[[containers]]` inside one manifest so a role stays one atomic entry in `[roles.<name>]`, backups, and `10-selftest`.)*
-4. **Host-side viewers in the manifest:** Should `manifest.toml` also declare optional host-side viewer scripts (like `weblog` for `www`, `honeylog` for `honey`, `dnscheck` for `ns`) so `09-viewers` and `vh-view` register them automatically, or keep host viewers separate until a new role actually needs one?
-5. **Host-scoped `ignore_programs` in `defcon` (`SR-33`):** The manifest declares `logging.programs` per role, whereas `defcon 0.6.0` currently takes a flat global `ignore_programs` list. Should `defcon 0.7.0` add `role:program` scoping first so `lib/render.py` emits role-scoped ignores instead of widening the global ignore list? *(Recommend yes.)*
-6. **DNS rebinding defense in depth for URL-fetching roles (`ircbot`):** Host `nftables` `deny_private = true` blocks packets to RFC1918/internal/link-local IPs even if an attacker returns a private `A` record, and IPv6 egress is already dropped (`SR-18`). Should `backnet`'s `dnsmasq` also set `stop-dns-rebind` (with `rebind-domain-ok` for `[site].domain`), or rely on the app's IP check + host `nftables` drop?
-7. **Non-`apt` update staleness alerts (pinned binaries & OCI digests):** `vh-ct-update` tracks Debian package age automatically, but pinned binaries (`[[artefacts]]`) and OCI digests (`[[nesting.images]]`) are updated by hand. Should `vh-ct-update` alert when `pinned_date` exceeds a threshold, or leave non-`apt` currency to manual review / `tools/security-gate.sh`?
-8. **Hook script guardrails:** Should `tools/security-gate.sh` run `shellcheck` on every `roles/*/hooks/*.sh` and `roles/*/tests/*.sh`, and forbid `curl`/`wget`/`pip install` without pin verification inside hooks? *(Recommend yes.)*
+1. **Restricted egress vs. nightly `apt` security updates:** When a new role uses `egress.mode = "restricted"` and does *not* allow TCP `80`/`443` to `internet` (e.g. an internal-only or IRC-only role), how should `12-updates` upgrade its Debian packages? Options: (a) require `[updates].apt_proxy` (already supported by `12-updates`) and fail `lib/config.py check` if `apt_strategy = "auto"` without `80`/`443` or `apt_proxy`; or (b) default non-HTTP restricted roles to `apt_strategy = "manual-refresh"`.
+2. **Template directory ownership (`roles/<r>/templates/` vs. `templates/<r>/`):** Keeping per-role templates inside `roles/<r>/templates/` vs. keeping all templates under `templates/`.
+3. **Multi-container roles (`[[containers]]` vs. sibling roles):** One `roles/<role>/manifest.toml` with `[[containers]]` vs. separate sibling role manifests.
+4. **Host-side viewers in the manifest:** Whether `manifest.toml` should declare optional host-side viewer scripts for `09-viewers` / `vh-view`.
+5. **Host-scoped `ignore_programs` in `defcon` (`SR-33`):** Whether `defcon` should add `role:program` scoping and `lib/render.py` emit role-scoped ignores.
+6. **DNS rebinding defense in depth for URL-fetching roles (`ircbot`):** Whether `backnet`'s `dnsmasq` should also set `stop-dns-rebind` (with `rebind-domain-ok` for `[site].domain`).
+7. **Non-`apt` update staleness alerts (pinned binaries & OCI digests):** Whether `vh-ct-update` / `vh-digest` should report and alert on `pinned_date` age.
+8. **Hook script guardrails:** Whether `tools/security-gate.sh` should run `shellcheck` on role hooks/tests and forbid unpinned `curl`/`wget`/`pip install` in hooks.
+
+---
+
+## 8. Decisions (2026-12-04)
+
+Operator rulings answering §7.1–§7.8 (folded into §1–§6 above):
+
+1. **Restricted egress vs. `apt` security updates → (a) fail closed.** `lib/config.py check` refuses any enabled role with `network.egress.mode = "restricted"` and `updates.apt_strategy = "auto"` that does not allow TCP `80`/`443` to `"internet"`, unless `[updates].apt_proxy` is set or the role switches to `updates.apt_strategy = "manual-refresh"` (or `"rebuild-only"`). *(Updated: §1.10, §2.2.)*
+2. **Template directory ownership → per-role in `roles/<r>/templates/`, shared in `templates/`.** Each role owns its templates under `roles/<r>/templates/` (including optional host-side viewers under `roles/<r>/templates/host/`); shared templates (`templates/host/`, `templates/common/`, `templates/_parts/`, `templates/updates/`) stay in `templates/`. Legacy `templates/<r>/` paths remain as fallback only during migration Steps 1–6. *(Updated: §2.3, §3.)*
+3. **Multi-container roles → single manifest with `[[containers]]`.** One `roles/<r>/manifest.toml` defines `[[containers]]` (`>= 2` entries, mutually exclusive with `[container]`) and declares any `private:<label>` bridge in `[network].private_bridges`; when `[[containers]]` is omitted, the role is a single container described by `[container]`. *(Updated: §1.2, §1.3, §2.2–§2.4.)*
+4. **Host-side viewers in the manifest → yes (`[[viewers]]`).** Roles may declare optional host-side viewer scripts in `[[viewers]]` with a fixed fail-closed `arg_mode` enum (`none` | `lines` | `lines-wide` | `count`) and optional `timer_unit`. `lib/render.py` generates `vh-view` and `/etc/sudoers.d/viewers` from enabled roles' manifests, and `09-viewers` installs the scripts and timers automatically. *(Updated: §1.10, §2.3, §2.4, §5.2.)*
+5. **Role-scoped `ignore_programs` (`role:program`) → yes, aligned with `origin/v0.1`.** Checked `origin/v0.1` (`7f073ce`, `defcon 0.7.0`): `components/defcon/src/config.rs` (`ignore_programs: Vec<String>`) and `rules.rs:905` still match bare program names globally (8 defaults in `lib/render.py:106`: `runuser`, `systemd-logind`, `(systemd)`, `(sd-pam)`, `unix_chkpwd`, `honey-untrusted`, `CRON`, `polkitd`), and `rules::own()` (`rules.rs:66`) still matches `prog == "defcon"` from any host — `SR-33` is not yet implemented on `origin/v0.1`. Therefore `defcon 0.8.0` will add `"role:program"` matching in `ignore_programs` (keeping bare `"program"` entries valid for host-wide OS chatter) and scope `own()` to `host == "logmon"`, and `lib/render.py` will emit `"<role>:<program>"` for every manifest `logging.programs` entry with `disposition = "ignored"` (e.g. `"honey:honey-untrusted"`, `"canary:polkitd"`). *(Updated: §1.5, §2.3, §2.5, §6.)*
+6. **DNS rebinding defense in depth → all three layers.** `05-incus` sets `raw.dnsmasq` on `backnet` with `stop-dns-rebind` and `rebind-domain-ok=/@@{domain}/`, **plus** URL-fetching applications enforce post-resolution private-IP checks on initial lookup and every redirect hop, **plus** host `nftables` enforces `deny_private = true` drops before any `egress.allow` accept. *(Updated: §1.3, §2.4, §5.1.)*
+7. **Pin age tracking and staleness alerts → digest line + DEFCON 3 at > 180 days.** `pinned_date` (`YYYY-MM-DD`) is required on every `[[artefacts]]` and `[[nesting.images]]` entry. `vh-ct-update` computes pin age on the host clock against `[updates].pin_stale_days` (default `180`, `0` disables), logs `PIN-STALE` on `vh-updates` (matched by `defcon` rule `pin-stale`, DEFCON 3, anchor `docs/runbook.md#pin-stale`), and writes pin ages into `updates.json` so `vh-digest` displays a line per pin with its age. *(Updated: §1.7, §1.8, §2.2–§2.4, §6.)*
+8. **Hook script guardrails in `tools/security-gate.sh` → yes.** `security-gate.sh` runs `lib/roles.py check`, runs `shellcheck` on every `roles/*/hooks/*.sh` and `roles/*/tests/*.sh`, and fails on any `curl`, `wget`, or `pip install` in hooks that lacks explicit pin verification (`sha256sum -c` / `--require-hashes --no-deps`). *(Updated: §2.6, §6.)*
