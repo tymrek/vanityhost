@@ -12,6 +12,7 @@
 use eframe::egui::{self, text::LayoutJob, Color32, FontId, RichText, TextFormat};
 use std::collections::{BTreeSet, VecDeque};
 use std::io::{BufRead, BufReader, Read};
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
@@ -52,14 +53,32 @@ struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Config {
-            title: "clusterwatch · example.com".into(),
-            ssh_host: "viewer@10.20.0.1".into(),
-            ssh_args: Vec::new(),
-            wg_interface: "wg0".into(),
-            wg_unit: "wg-quick@wg0".into(),
-            heartbeat_remote: "logmon@10.10.10.224:defcon/heartbeat".into(),
-            heartbeat_key: "~/.ssh/logmon_ed25519".into(),
+        #[cfg(not(windows))]
+        {
+            Config {
+                title: "clusterwatch · example.com".into(),
+                ssh_host: "viewer@10.20.0.1".into(),
+                ssh_args: Vec::new(),
+                wg_interface: "wg0".into(),
+                wg_unit: "wg-quick@wg0".into(),
+                heartbeat_remote: "logmon@10.10.10.224:defcon/heartbeat".into(),
+                heartbeat_key: "~/.ssh/logmon_ed25519".into(),
+            }
+        }
+        // Windows (customer console): WireGuard tunnel names match the imported .conf filename
+        // (rarely "wg0"), tunnels are managed in the WireGuard app (never auto-started), and
+        // customers connect only as the restricted viewer user (no logmon rsync heartbeat).
+        #[cfg(windows)]
+        {
+            Config {
+                title: "clusterwatch · example.com".into(),
+                ssh_host: "viewer@10.20.0.1".into(),
+                ssh_args: Vec::new(),
+                wg_interface: String::new(),
+                wg_unit: String::new(),
+                heartbeat_remote: String::new(),
+                heartbeat_key: String::new(),
+            }
         }
     }
 }
@@ -70,23 +89,77 @@ fn cfg() -> &'static Config {
     CFG.get().expect("config is loaded in main")
 }
 
+/// Expand leading `~`, `~/`, `~\`, and (on Windows) `%USERPROFILE%` / `%APPDATA%` in paths and
+/// `IdentityFile=` / `UserKnownHostsFile=` ssh `-o` arguments.
+fn expand_path_for(p: &str, home: &str, appdata: Option<&str>, is_windows: bool) -> String {
+    for prefix in ["IdentityFile=", "UserKnownHostsFile="] {
+        if let Some(val) = p.strip_prefix(prefix) {
+            let expanded = expand_path_for(val, home, appdata, is_windows);
+            return format!("{prefix}{expanded}");
+        }
+    }
+    let home = home.trim_end_matches(['/', '\\']);
+    if p == "~" {
+        return home.to_string();
+    }
+    if let Some(rest) = p.strip_prefix("~/").or_else(|| if is_windows { p.strip_prefix("~\\") } else { None }) {
+        if is_windows {
+            let rest = rest.replace('/', "\\");
+            return format!("{home}\\{rest}");
+        }
+        return format!("{home}/{rest}");
+    }
+    if is_windows {
+        let mut out = p.to_string();
+        if out.contains("%USERPROFILE%") {
+            out = out.replace("%USERPROFILE%", home);
+        }
+        if let Some(ad) = appdata.filter(|s| !s.is_empty()) {
+            let ad = ad.trim_end_matches(['/', '\\']);
+            if out.contains("%APPDATA%") {
+                out = out.replace("%APPDATA%", ad);
+            }
+        }
+        return out;
+    }
+    p.to_string()
+}
+
 fn expand(p: &str) -> String {
-    match p.strip_prefix("~/") {
-        Some(rest) => format!("{}/{rest}", home()),
-        None => p.to_string(),
+    let appdata = std::env::var("APPDATA").ok();
+    expand_path_for(p, &home(), appdata.as_deref(), cfg!(windows))
+}
+
+fn default_config_path_for(is_windows: bool, appdata: Option<&str>, xdg: Option<&str>, home: &str) -> String {
+    if is_windows {
+        let base = match appdata.filter(|s| !s.is_empty()) {
+            Some(ad) => ad.trim_end_matches(['/', '\\']).to_string(),
+            None => format!("{}\\AppData\\Roaming", home.trim_end_matches(['/', '\\'])),
+        };
+        format!("{base}\\clusterwatch\\config.toml")
+    } else {
+        let base = match xdg.filter(|s| !s.is_empty()) {
+            Some(x) => x.to_string(),
+            None => format!("{home}/.config"),
+        };
+        format!("{base}/clusterwatch/config.toml")
     }
 }
 
-/// `--config FILE`, else $XDG_CONFIG_HOME (or ~/.config)/clusterwatch/config.toml.
+fn default_config_path() -> String {
+    let appdata = std::env::var("APPDATA").ok();
+    let xdg = std::env::var("XDG_CONFIG_HOME").ok();
+    default_config_path_for(cfg!(windows), appdata.as_deref(), xdg.as_deref(), &home())
+}
+
+/// `--config FILE`, else `%APPDATA%\clusterwatch\config.toml` on Windows or
+/// `$XDG_CONFIG_HOME` (or `~/.config`)/clusterwatch/config.toml on Linux.
 /// A missing file is an error: clusterwatch never guesses where to connect.
 fn load_config() -> Result<(Config, String), String> {
     let args: Vec<String> = std::env::args().collect();
     let path = match args.iter().position(|a| a == "--config") {
         Some(i) => args.get(i + 1).cloned().ok_or("--config needs a file")?,
-        None => {
-            let base = std::env::var("XDG_CONFIG_HOME").unwrap_or_else(|_| format!("{}/.config", home()));
-            format!("{base}/clusterwatch/config.toml")
-        }
+        None => default_config_path(),
     };
     let text = std::fs::read_to_string(&path)
         .map_err(|e| format!("{path}: {e}\ncopy clusterwatch.example.toml there and set your values"))?;
@@ -153,7 +226,9 @@ struct App {
     dark: bool,
     wg_msg: String,
     /// Kept alive for the whole run: on X11 the process itself serves the
-    /// PRIMARY selection, so the handle must outlive the copy.
+    /// PRIMARY selection, so the handle must outlive the copy. Disabled on Windows
+    /// (PRIMARY selection is X11-only; standard clipboard uses egui's built-in handler).
+    #[cfg(target_os = "linux")]
     primary: Option<arboard::Clipboard>,
     copy_note: String,
     /// Mouse sweep across lines: the line the button went down on, and whether the sweep
@@ -162,27 +237,100 @@ struct App {
     drag_multi: bool,
     /// X convention: whatever is selected is the PRIMARY selection, no Ctrl+C needed.
     /// A text selection inside one line is fetched by injecting a Copy event next frame.
+    #[cfg(target_os = "linux")]
     auto_primary_next: bool,
 }
 
 fn home() -> String {
-    std::env::var("HOME").unwrap_or_else(|_| ".".into())
+    #[cfg(windows)]
+    {
+        if let Ok(u) = std::env::var("USERPROFILE") {
+            if !u.is_empty() {
+                return u;
+            }
+        }
+        if let Ok(h) = std::env::var("HOME") {
+            if !h.is_empty() {
+                return h;
+            }
+        }
+        if let (Ok(d), Ok(p)) = (std::env::var("HOMEDRIVE"), std::env::var("HOMEPATH")) {
+            if !d.is_empty() || !p.is_empty() {
+                return format!("{d}{p}");
+            }
+        }
+        ".".into()
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::var("HOME").unwrap_or_else(|_| ".".into())
+    }
+}
+
+/// Hide child console windows on Windows so background `ssh.exe` / `sc.exe` calls never flash
+/// black terminal windows while the GUI is open.
+#[cfg(windows)]
+fn hide_console(cmd: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    cmd.creation_flags(CREATE_NO_WINDOW);
+}
+
+#[cfg(not(windows))]
+fn hide_console(_cmd: &mut Command) {}
+
+/// Tunnel name sanity check for WireGuard for Windows (`WireGuardTunnel$<name>`).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn valid_wg_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 32
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+/// Parse `sc.exe query WireGuardTunnel$<name>` output: true when the STATE line says RUNNING.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn parse_sc_query_running(stdout: &str) -> bool {
+    stdout.lines().any(|line| {
+        let trimmed = line.trim();
+        trimmed.starts_with("STATE") && trimmed.contains("RUNNING")
+    })
 }
 
 fn wg_up() -> bool {
     if cfg().wg_interface.is_empty() {
         return true;
     }
-    Command::new("ip")
-        .args(["link", "show", &cfg().wg_interface])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+    #[cfg(windows)]
+    {
+        let name = &cfg().wg_interface;
+        if !valid_wg_name(name) {
+            return false;
+        }
+        let sysroot = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+        let sc = format!(r"{}\System32\sc.exe", sysroot.trim_end_matches(['\\', '/']));
+        let service = format!("WireGuardTunnel${name}");
+        let mut cmd = Command::new(&sc);
+        cmd.args(["query", &service]).stdin(Stdio::null());
+        hide_console(&mut cmd);
+        cmd.output()
+            .map(|o| o.status.success() && parse_sc_query_running(&String::from_utf8_lossy(&o.stdout)))
+            .unwrap_or(false)
+    }
+    #[cfg(not(windows))]
+    {
+        Command::new("ip")
+            .args(["link", "show", &cfg().wg_interface])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
 }
 
-/// Uses polkit: no prompt with the clusterwatch polkit rule, else the desktop asks for a password.
+/// Uses polkit on Linux: no prompt with the clusterwatch polkit rule, else the desktop asks for a
+/// password. On Windows, never attempts to start or elevate a WireGuard tunnel.
+#[cfg(not(windows))]
 fn start_wg() -> String {
     if cfg().wg_unit.is_empty() {
         return String::new();
@@ -194,26 +342,89 @@ fn start_wg() -> String {
     }
 }
 
-fn ssh_cmd(remote: &[String]) -> Command {
+/// Ordered candidate locations for Windows' built-in OpenSSH client (`ssh.exe`), followed by
+/// entries on `PATH`. Pure helper so it is unit-tested on Linux.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn windows_ssh_candidates(system_root: Option<&str>, path_env: Option<&str>) -> Vec<PathBuf> {
+    let root = system_root
+        .filter(|s| !s.is_empty())
+        .unwrap_or(r"C:\Windows")
+        .trim_end_matches(['\\', '/']);
+    let mut out = vec![
+        PathBuf::from(format!(r"{root}\System32\OpenSSH\ssh.exe")),
+        PathBuf::from(format!(r"{root}\Sysnative\OpenSSH\ssh.exe")),
+    ];
+    if let Some(path) = path_env {
+        for raw in path.split(';') {
+            let dir = raw.trim().trim_matches('"').trim_end_matches(['\\', '/']);
+            if dir.is_empty() {
+                continue;
+            }
+            let cand = PathBuf::from(format!(r"{dir}\ssh.exe"));
+            if !out.iter().any(|p| p.to_string_lossy().eq_ignore_ascii_case(&cand.to_string_lossy())) {
+                out.push(cand);
+            }
+        }
+    }
+    out
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn locate_windows_ssh<F: Fn(&Path) -> bool>(
+    system_root: Option<&str>,
+    path_env: Option<&str>,
+    exists: F,
+) -> Result<PathBuf, String> {
+    let candidates = windows_ssh_candidates(system_root, path_env);
+    for cand in &candidates {
+        if exists(cand) {
+            return Ok(cand.clone());
+        }
+    }
+    let primary = &candidates[0];
+    Err(format!(
+        "Windows OpenSSH client not found (checked {} and PATH). Install 'OpenSSH Client' in Windows Settings -> System -> Optional features.",
+        primary.display()
+    ))
+}
+
+fn ssh_binary() -> Result<PathBuf, String> {
+    #[cfg(windows)]
+    {
+        let sysroot = std::env::var("SystemRoot").ok();
+        let path_env = std::env::var("PATH").ok();
+        locate_windows_ssh(sysroot.as_deref(), path_env.as_deref(), |p| p.is_file())
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(PathBuf::from("ssh"))
+    }
+}
+
+fn ssh_cmd(remote: &[String]) -> Result<Command, String> {
     ssh_cmd_with(remote, &[])
 }
 
 /// One word for the shell rsync -e hands the ssh command line to (SR-24: a key path with a
-/// space or a leading '-' can't break or inject).
+/// space or a leading '-' can't break or inject). Linux/Unix only: Windows never shells out.
+#[cfg(not(windows))]
 fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
 /// ssh to `ssh_host`; `extra` are ssh options placed before the configured ssh_args.
-fn ssh_cmd_with(remote: &[String], extra: &[&str]) -> Command {
-    let mut c = Command::new("ssh");
+/// Passed directly as OS argv (never through `sh -c` or `cmd /c`).
+fn ssh_cmd_with(remote: &[String], extra: &[&str]) -> Result<Command, String> {
+    let bin = ssh_binary()?;
+    let mut c = Command::new(bin);
     // SR-24: StrictHostKeyChecking=yes on the command line beats an accept-new in ~/.ssh/config
     c.args(["-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"]);
     c.args(extra);
     c.args(&cfg().ssh_args);
     c.arg(&cfg().ssh_host);
     c.args(remote);
-    c
+    hide_console(&mut c);
+    Ok(c)
 }
 
 fn spawn_stream(remote: Vec<String>, tx: mpsc::Sender<Msg>, children: Arc<Mutex<Vec<Child>>>, ctx: egui::Context) {
@@ -228,11 +439,21 @@ fn spawn_stream(remote: Vec<String>, tx: mpsc::Sender<Msg>, children: Arc<Mutex<
             }
             let mut args = remote.clone();
             args.extend(["-n".to_string(), if first { "200" } else { "20" }.to_string()]);
-            let child = ssh_cmd(&args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
+            let mut cmd = match ssh_cmd(&args) {
+                Ok(c) => c,
+                Err(e) => {
+                    let _ = tx.send(Msg::Status(e));
+                    ctx.request_repaint();
+                    thread::sleep(Duration::from_secs(30));
+                    continue;
+                }
+            };
+            let child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
             let mut child = match child {
                 Ok(c) => c,
                 Err(e) => {
                     let _ = tx.send(Msg::Status(format!("cannot run ssh: {e}")));
+                    ctx.request_repaint();
                     thread::sleep(Duration::from_secs(30));
                     continue;
                 }
@@ -259,7 +480,15 @@ fn spawn_stream(remote: Vec<String>, tx: mpsc::Sender<Msg>, children: Arc<Mutex<
                 }
             }
             let reason = e.lines().last().unwrap_or("connection closed").to_string();
-            let hint = if reason.contains("Permission denied") { " (ssh key not loaded? run ssh-add)" } else { "" };
+            let hint = if reason.contains("Permission denied") {
+                if cfg!(windows) {
+                    " (ssh key missing or not loaded? check ssh_args / ssh-add)"
+                } else {
+                    " (ssh key not loaded? run ssh-add)"
+                }
+            } else {
+                ""
+            };
             let _ = tx.send(Msg::Status(format!("disconnected: {reason}{hint}; retrying in 10 s")));
             ctx.request_repaint();
             first = false;
@@ -275,18 +504,23 @@ fn spawn_every(remote: Vec<String>, secs: u64, tx: mpsc::Sender<Msg>, ctx: egui:
         } else {
             let _ = tx.send(Msg::Status("running…".into()));
             ctx.request_repaint();
-            match ssh_cmd(&remote).stdin(Stdio::null()).output() {
-                Ok(o) if o.status.success() => {
-                    let lines = String::from_utf8_lossy(&o.stdout).lines().map(String::from).collect();
-                    let _ = tx.send(Msg::Replace(lines));
-                    let _ = tx.send(Msg::Status(format!("updated, refreshes every {secs} s")));
-                }
-                Ok(o) => {
-                    let e = String::from_utf8_lossy(&o.stderr);
-                    let _ = tx.send(Msg::Status(format!("failed: {}", e.lines().last().unwrap_or("?"))));
-                }
+            match ssh_cmd(&remote) {
+                Ok(mut cmd) => match cmd.stdin(Stdio::null()).output() {
+                    Ok(o) if o.status.success() => {
+                        let lines = String::from_utf8_lossy(&o.stdout).lines().map(String::from).collect();
+                        let _ = tx.send(Msg::Replace(lines));
+                        let _ = tx.send(Msg::Status(format!("updated, refreshes every {secs} s")));
+                    }
+                    Ok(o) => {
+                        let e = String::from_utf8_lossy(&o.stderr);
+                        let _ = tx.send(Msg::Status(format!("failed: {}", e.lines().last().unwrap_or("?"))));
+                    }
+                    Err(e) => {
+                        let _ = tx.send(Msg::Status(format!("cannot run ssh: {e}")));
+                    }
+                },
                 Err(e) => {
-                    let _ = tx.send(Msg::Status(format!("cannot run ssh: {e}")));
+                    let _ = tx.send(Msg::Status(e));
                 }
             }
         }
@@ -299,36 +533,48 @@ fn spawn_health(h: Arc<Mutex<Health>>, ctx: egui::Context) {
     thread::spawn(move || loop {
         let up = wg_up();
         let mut new = Health { wg_up: up, ..Default::default() };
-        if cfg().heartbeat_remote.is_empty() {
-            new.note = "no heartbeat_remote configured".into();
-        } else if up {
-            let dst = std::env::temp_dir().join(format!("clusterwatch-hb-{}", std::process::id()));
-            let key = &cfg().heartbeat_key;
-            let ok = Command::new("rsync")
-                .args(["--timeout=20", "-e", &format!("ssh -i {} -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=10", sh_quote(key)), &cfg().heartbeat_remote])
-                .arg(&dst)
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false);
-            if ok {
-                if let Ok(t) = std::fs::read_to_string(&dst) {
-                    for l in t.lines() {
-                        match l.split_once('=') {
-                            Some(("level", v)) => new.level = v.trim().parse().ok(),
-                            Some(("defcon", v)) => new.defcon = v.trim().into(),
-                            Some(("disk_pct", v)) => new.disk = format!("{}%", v.trim()),
-                            Some(("ts", v)) => {
-                                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-                                new.hb_age = v.trim().parse::<u64>().ok().map(|t| now.saturating_sub(t));
+        #[cfg(windows)]
+        {
+            // logmon's spool account uses forced `rrsync -ro` (phases/08-defcon.sh), which only
+            // speaks the rsync protocol; native Windows has no rsync and customer installs connect
+            // only as the restricted viewer user. Report a clear status line instead of shelling out.
+            if !cfg().heartbeat_remote.is_empty() {
+                new.note = "heartbeat unavailable on Windows (requires rsync)".into();
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            if cfg().heartbeat_remote.is_empty() {
+                new.note = "no heartbeat_remote configured".into();
+            } else if up {
+                let dst = std::env::temp_dir().join(format!("clusterwatch-hb-{}", std::process::id()));
+                let key = &cfg().heartbeat_key;
+                let ok = Command::new("rsync")
+                    .args(["--timeout=20", "-e", &format!("ssh -i {} -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=10", sh_quote(key)), &cfg().heartbeat_remote])
+                    .arg(&dst)
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false);
+                if ok {
+                    if let Ok(t) = std::fs::read_to_string(&dst) {
+                        for l in t.lines() {
+                            match l.split_once('=') {
+                                Some(("level", v)) => new.level = v.trim().parse().ok(),
+                                Some(("defcon", v)) => new.defcon = v.trim().into(),
+                                Some(("disk_pct", v)) => new.disk = format!("{}%", v.trim()),
+                                Some(("ts", v)) => {
+                                    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+                                    new.hb_age = v.trim().parse::<u64>().ok().map(|t| now.saturating_sub(t));
+                                }
+                                _ => {}
                             }
-                            _ => {}
                         }
                     }
+                } else {
+                    new.note = "heartbeat unreachable".into();
                 }
-            } else {
-                new.note = "heartbeat unreachable".into();
             }
         }
         *h.lock().unwrap() = new;
@@ -530,10 +776,10 @@ impl App {
         ctx.set_theme(egui::Theme::Dark);
         let children = Arc::new(Mutex::new(Vec::new()));
         let health = Arc::new(Mutex::new(Health::default()));
-        let mut wg_msg = String::new();
-        if !wg_up() {
-            wg_msg = start_wg();
-        }
+        #[cfg(not(windows))]
+        let wg_msg = if !wg_up() { start_wg() } else { String::new() };
+        #[cfg(windows)]
+        let wg_msg = String::new();
         let tabs = TABS
             .into_iter()
             .map(|(title, cmd, kind)| {
@@ -548,14 +794,26 @@ impl App {
             .collect();
         spawn_health(health.clone(), ctx);
         let sel = std::env::args().skip_while(|a| a != "--tab").nth(1).and_then(|n| n.parse::<usize>().ok()).unwrap_or(0).min(5);
-        App { tabs, sel, health, children, dark: true, wg_msg, primary: arboard::Clipboard::new().ok(), copy_note: String::new(), drag_from: None, drag_multi: false, auto_primary_next: false }
+        App {
+            tabs,
+            sel,
+            health,
+            children,
+            dark: true,
+            wg_msg,
+            #[cfg(target_os = "linux")]
+            primary: arboard::Clipboard::new().ok(),
+            copy_note: String::new(),
+            drag_from: None,
+            drag_multi: false,
+            #[cfg(target_os = "linux")]
+            auto_primary_next: false,
+        }
     }
 
-    /// Copy to CLIPBOARD (Ctrl+V) through egui and to PRIMARY (middle-click) through arboard.
-    /// Whatever egui put on CLIPBOARD this frame (our buttons or a text selection's
-    /// Ctrl+C) is mirrored to PRIMARY, so middle-click paste gets it too.
-    /// `auto`: this frame's copy came from a mouse selection, not from the user asking to
-    /// copy. It goes to PRIMARY only and is taken back off CLIPBOARD, as X apps do.
+    /// Copy to CLIPBOARD (Ctrl+V) through egui and, on Linux/X11 only, mirror to PRIMARY
+    /// (middle-click) through arboard. On Windows PRIMARY does not exist and is disabled.
+    /// `auto`: on X11, this frame's copy came from a mouse selection (goes to PRIMARY only).
     fn mirror_to_primary(&mut self, ctx: &egui::Context, auto: bool) {
         let copied = ctx.output(|o| {
             o.commands.iter().rev().find_map(|c| match c {
@@ -564,32 +822,29 @@ impl App {
             })
         });
         let Some(text) = copied else { return };
-        if auto {
-            ctx.output_mut(|o| o.commands.retain(|c| !matches!(c, egui::OutputCommand::CopyText(_))));
-        }
-        let ok = self.set_primary(&text);
-        self.note(&text, if auto { "selected (middle-click pastes)" } else { "copied" }, ok);
-    }
-
-    fn set_primary(&mut self, text: &str) -> bool {
         #[cfg(target_os = "linux")]
         {
-            use arboard::{LinuxClipboardKind, SetExtLinux};
-            self.primary.as_mut().map(|c| c.set().clipboard(LinuxClipboardKind::Primary).text(text.to_string()).is_ok()).unwrap_or(false)
+            if auto {
+                ctx.output_mut(|o| o.commands.retain(|c| !matches!(c, egui::OutputCommand::CopyText(_))));
+            }
+            let ok = self.set_primary(&text);
+            self.note(&text, if auto { "selected (middle-click pastes)" } else { "copied" }, Some(ok));
         }
         #[cfg(not(target_os = "linux"))]
         {
-            let _ = text;
-            false
+            let _ = auto;
+            self.note(&text, "copied", None);
         }
     }
 
-    fn note(&mut self, text: &str, what: &str, primary_ok: bool) {
-        let n = text.lines().count();
-        let shown: String = text.chars().take(60).collect::<String>().replace('\n', " ⏎ ");
-        let more = if text.chars().count() > 60 { "…" } else { "" };
-        let lines = if n > 1 { format!(" ({n} lines)") } else { String::new() };
-        self.copy_note = format!("{what}{lines}: {shown}{more}{}", if primary_ok { "" } else { " (PRIMARY unavailable)" });
+    #[cfg(target_os = "linux")]
+    fn set_primary(&mut self, text: &str) -> bool {
+        use arboard::{LinuxClipboardKind, SetExtLinux};
+        self.primary.as_mut().map(|c| c.set().clipboard(LinuxClipboardKind::Primary).text(text.to_string()).is_ok()).unwrap_or(false)
+    }
+
+    fn note(&mut self, text: &str, what: &str, primary_status: Option<bool>) {
+        self.copy_note = format_copy_note(text, what, primary_status);
     }
 
     fn drain(&mut self) {
@@ -632,14 +887,32 @@ impl App {
     }
 }
 
+fn format_copy_note(text: &str, what: &str, primary_status: Option<bool>) -> String {
+    let n = text.lines().count();
+    let shown: String = text.chars().take(60).collect::<String>().replace('\n', " ⏎ ");
+    let more = if text.chars().count() > 60 { "…" } else { "" };
+    let lines = if n > 1 { format!(" ({n} lines)") } else { String::new() };
+    let suffix = match primary_status {
+        Some(false) => " (PRIMARY unavailable)",
+        _ => "",
+    };
+    format!("{what}{lines}: {shown}{more}{suffix}")
+}
+
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain();
-        // Fetch last frame's in-line text selection for PRIMARY (see auto_primary_next).
-        let auto = std::mem::take(&mut self.auto_primary_next);
-        if auto {
-            ctx.input_mut(|i| i.events.push(egui::Event::Copy));
-        }
+        // Fetch last frame's in-line text selection for PRIMARY on Linux/X11.
+        #[cfg(target_os = "linux")]
+        let auto = {
+            let a = std::mem::take(&mut self.auto_primary_next);
+            if a {
+                ctx.input_mut(|i| i.events.push(egui::Event::Copy));
+            }
+            a
+        };
+        #[cfg(not(target_os = "linux"))]
+        let auto = false;
         ctx.request_repaint_after(Duration::from_millis(500));
         let base = if self.dark { Color32::from_gray(215) } else { Color32::from_gray(30) };
 
@@ -666,38 +939,59 @@ impl eframe::App for App {
         egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
             let h = self.health.lock().unwrap().clone();
             ui.horizontal(|ui| {
-                if h.wg_up {
-                    ui.label(RichText::new("WireGuard: up").color(Color32::from_rgb(120, 220, 120)));
-                } else {
-                    ui.label(RichText::new("WireGuard: DOWN").color(Color32::from_rgb(255, 110, 110)));
-                    if ui.button("Start WireGuard").clicked() {
-                        self.wg_msg = start_wg();
+                #[cfg(windows)]
+                {
+                    if cfg().wg_interface.is_empty() {
+                        ui.label("WireGuard: not checked");
+                    } else if h.wg_up {
+                        ui.label(RichText::new("WireGuard: up").color(Color32::from_rgb(120, 220, 120)));
+                    } else {
+                        ui.label(
+                            RichText::new(format!("WireGuard: DOWN (activate '{}' in WireGuard app)", cfg().wg_interface))
+                                .color(Color32::from_rgb(255, 110, 110)),
+                        );
                     }
                 }
-                ui.separator();
-                match h.level {
-                    Some(l) => {
-                        let c = match l {
-                            1 => Color32::from_rgb(255, 80, 80),
-                            2 => Color32::from_rgb(255, 150, 50),
-                            3 => Color32::from_rgb(240, 200, 80),
-                            _ => Color32::from_rgb(120, 220, 120),
-                        };
-                        ui.label(RichText::new(format!("DEFCON {l}")).strong().color(c));
-                    }
-                    None => {
-                        ui.label("DEFCON ?");
+                #[cfg(not(windows))]
+                {
+                    if h.wg_up {
+                        ui.label(RichText::new("WireGuard: up").color(Color32::from_rgb(120, 220, 120)));
+                    } else {
+                        ui.label(RichText::new("WireGuard: DOWN").color(Color32::from_rgb(255, 110, 110)));
+                        if ui.button("Start WireGuard").clicked() {
+                            self.wg_msg = start_wg();
+                        }
                     }
                 }
-                if !h.defcon.is_empty() && h.defcon != "active" {
-                    ui.label(RichText::new(format!("defcon {}", h.defcon)).color(Color32::from_rgb(255, 110, 110)));
-                }
-                ui.separator();
-                ui.label(format!("disk {}", if h.disk.is_empty() { "?" } else { &h.disk }));
-                if let Some(a) = h.hb_age {
+                if !cfg!(windows) || !cfg().heartbeat_remote.is_empty() {
                     ui.separator();
-                    let txt = format!("heartbeat {a} s ago");
-                    ui.label(if a > 900 { RichText::new(txt).color(Color32::from_rgb(255, 150, 50)) } else { RichText::new(txt) });
+                    match h.level {
+                        Some(l) => {
+                            let c = match l {
+                                1 => Color32::from_rgb(255, 80, 80),
+                                2 => Color32::from_rgb(255, 150, 50),
+                                3 => Color32::from_rgb(240, 200, 80),
+                                _ => Color32::from_rgb(120, 220, 120),
+                            };
+                            ui.label(RichText::new(format!("DEFCON {l}")).strong().color(c));
+                        }
+                        None => {
+                            ui.label("DEFCON ?");
+                        }
+                    }
+                    if !h.defcon.is_empty() && h.defcon != "active" {
+                        ui.label(RichText::new(format!("defcon {}", h.defcon)).color(Color32::from_rgb(255, 110, 110)));
+                    }
+                    ui.separator();
+                    ui.label(format!("disk {}", if h.disk.is_empty() { "?" } else { &h.disk }));
+                    if let Some(a) = h.hb_age {
+                        ui.separator();
+                        let txt = format!("heartbeat {a} s ago");
+                        ui.label(if a > 900 { RichText::new(txt).color(Color32::from_rgb(255, 150, 50)) } else { RichText::new(txt) });
+                    }
+                } else {
+                    ui.separator();
+                    ui.label("heartbeat: off");
                 }
                 if !h.note.is_empty() {
                     ui.separator();
@@ -1014,22 +1308,26 @@ impl eframe::App for App {
                 st.store(ctx);
             }
         }
-        // Whatever was just selected becomes PRIMARY (middle-click), as in any X app.
+        // Whatever was just selected becomes PRIMARY (middle-click) on X11/Linux only.
+        #[cfg(target_os = "linux")]
         if pick_changed && !self.drag_multi {
             let t = &self.tabs[self.sel];
             let text = t.lines.iter().filter(|(q, _)| t.picked.contains(q)).map(|(_, l)| strip_ansi(l)).collect::<Vec<_>>().join("\n");
             if !text.is_empty() {
                 let ok = self.set_primary(&text);
-                self.note(&text, "selected (middle-click pastes)", ok);
+                self.note(&text, "selected (middle-click pastes)", Some(ok));
             }
         }
+        #[cfg(not(target_os = "linux"))]
+        let _ = pick_changed;
         if released {
+            #[cfg(target_os = "linux")]
             if self.drag_multi {
                 let t = &self.tabs[self.sel];
                 let text = t.lines.iter().filter(|(q, _)| t.picked.contains(q)).map(|(_, l)| strip_ansi(l)).collect::<Vec<_>>().join("\n");
                 if !text.is_empty() {
                     let ok = self.set_primary(&text);
-                    self.note(&text, "selected (middle-click pastes)", ok);
+                    self.note(&text, "selected (middle-click pastes)", Some(ok));
                 }
             } else if text_sel || egui::text_selection::LabelSelectionState::load(ctx).has_selection() {
                 // Text selected inside one line: have egui hand it over next frame.
@@ -1064,6 +1362,13 @@ impl Drop for App {
 /// never stopped before 12 s. Exit 0 when no tab FAILed.
 fn run_check(secs: u64) -> i32 {
     if !wg_up() {
+        #[cfg(windows)]
+        eprintln!(
+            "clusterwatch --check: WireGuard tunnel '{}' is not running (activate WireGuardTunnel${} in the WireGuard app, or set wg_interface = \"\" to skip)",
+            cfg().wg_interface,
+            cfg().wg_interface
+        );
+        #[cfg(not(windows))]
         eprintln!("clusterwatch --check: WireGuard interface {} is down", cfg().wg_interface);
         return 2;
     }
@@ -1077,9 +1382,11 @@ fn run_check(secs: u64) -> i32 {
             if kind == Kind::Stream {
                 remote.extend(["-n".to_string(), "200".to_string()]);
             }
-            let mut child = match ssh_cmd_with(&remote, &["-o", "LogLevel=VERBOSE"])
-                .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
-            {
+            let mut ssh = match ssh_cmd_with(&remote, &["-o", "LogLevel=VERBOSE"]) {
+                Ok(c) => c,
+                Err(e) => return (title.to_string(), Vec::new(), "FAIL", e),
+            };
+            let mut child = match ssh.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() {
                 Ok(c) => c,
                 Err(e) => return (title.to_string(), Vec::new(), "FAIL", format!("cannot run ssh: {e}")),
             };
@@ -1172,7 +1479,33 @@ fn run_check(secs: u64) -> i32 {
     if failed { 1 } else { 0 }
 }
 
+fn print_help() {
+    println!(
+        "clusterwatch {} — desktop log viewer for a vanityhost cluster\n\n\
+         USAGE:\n  \
+           clusterwatch [--config FILE] [--tab N] [--check [SECONDS]]\n  \
+           clusterwatch --help | --version\n\n\
+         OPTIONS:\n  \
+           --config FILE      TOML config file (default: {})\n  \
+           --tab N            initial tab index (0..5)\n  \
+           --check [SECONDS]  headless connection check for all tabs (default 20 s), no window\n  \
+           -h, --help         print this help and exit\n  \
+           -V, --version      print version and exit",
+        env!("CARGO_PKG_VERSION"),
+        default_config_path()
+    );
+}
+
 fn main() -> eframe::Result<()> {
+    let args: Vec<String> = std::env::args().collect();
+    if args.iter().skip(1).any(|a| a == "-h" || a == "--help") {
+        print_help();
+        return Ok(());
+    }
+    if args.iter().skip(1).any(|a| a == "-V" || a == "--version") {
+        println!("clusterwatch {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     let (config, path) = match load_config() {
         Ok(c) => c,
         Err(e) => {
@@ -1182,7 +1515,6 @@ fn main() -> eframe::Result<()> {
     };
     let title = config.title.clone();
     let _ = CFG.set(config);
-    let args: Vec<String> = std::env::args().collect();
     if let Some(i) = args.iter().position(|a| a == "--check") {
         let secs = args.get(i + 1).and_then(|v| v.parse().ok()).unwrap_or(20);
         eprintln!("clusterwatch --check: config {path}, {secs} s");
@@ -1197,7 +1529,12 @@ fn main() -> eframe::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::find_ips;
+    use super::{
+        default_config_path_for, expand_path_for, find_ips, find_urls, format_copy_note,
+        locate_windows_ssh, parse_sc_query_running, valid_wg_name, windows_ssh_candidates,
+    };
+    use std::path::{Path, PathBuf};
+
     #[test]
     fn ips() {
         assert_eq!(find_ips("TELESCOPE: IN=enp5s0f0 SRC=203.0.113.9 DST=198.51.100.219 PROTO=TCP SPT=443 DPT=23"), vec!["203.0.113.9", "198.51.100.219"]);
@@ -1205,11 +1542,135 @@ mod tests {
         assert_eq!(find_ips("v6 [2001:db8::1]:443 and ::1 and \u{1b}[31m10.0.0.1\u{1b}[0m."), vec!["2001:db8::1", "::1", "10.0.0.1"]);
         assert!(find_ips("status 404 1234 bytes 2026-11-30").is_empty());
     }
+
     #[test]
     fn urls() {
-        use super::find_urls;
         assert_eq!(find_urls("Mozilla/5.0 (compatible; OAI-SearchBot/1.0; +https://openai.com/searchbot)"), vec!["https://openai.com/searchbot"]);
         assert_eq!(find_urls("see http://a.example/x?y=1, and \"https://b.example/\"."), vec!["http://a.example/x?y=1", "https://b.example/"]);
         assert!(find_urls("GET /http-check httpd https:// plain").is_empty());
+    }
+
+    #[test]
+    fn config_paths_linux_and_windows() {
+        assert_eq!(
+            default_config_path_for(true, Some(r"C:\Users\Alice\AppData\Roaming"), None, r"C:\Users\Alice"),
+            r"C:\Users\Alice\AppData\Roaming\clusterwatch\config.toml"
+        );
+        assert_eq!(
+            default_config_path_for(true, Some(r"C:\Users\Alice\AppData\Roaming\"), None, r"C:\Users\Alice"),
+            r"C:\Users\Alice\AppData\Roaming\clusterwatch\config.toml"
+        );
+        assert_eq!(
+            default_config_path_for(true, None, None, r"C:\Users\Alice"),
+            r"C:\Users\Alice\AppData\Roaming\clusterwatch\config.toml"
+        );
+        assert_eq!(
+            default_config_path_for(false, None, None, "/home/alice"),
+            "/home/alice/.config/clusterwatch/config.toml"
+        );
+        assert_eq!(
+            default_config_path_for(false, None, Some("/tmp/xdg"), "/home/alice"),
+            "/tmp/xdg/clusterwatch/config.toml"
+        );
+    }
+
+    #[test]
+    fn path_expansion_windows_and_linux() {
+        let win_home = r"C:\Users\Alice Smith";
+        let win_appdata = Some(r"C:\Users\Alice Smith\AppData\Roaming");
+        assert_eq!(
+            expand_path_for("~/.ssh/viewer_ed25519", win_home, win_appdata, true),
+            r"C:\Users\Alice Smith\.ssh\viewer_ed25519"
+        );
+        assert_eq!(
+            expand_path_for(r"~\.ssh\viewer_ed25519", win_home, win_appdata, true),
+            r"C:\Users\Alice Smith\.ssh\viewer_ed25519"
+        );
+        assert_eq!(
+            expand_path_for(r"%USERPROFILE%\.ssh\viewer_ed25519", win_home, win_appdata, true),
+            r"C:\Users\Alice Smith\.ssh\viewer_ed25519"
+        );
+        assert_eq!(
+            expand_path_for(r"%APPDATA%\clusterwatch\viewer_ed25519", win_home, win_appdata, true),
+            r"C:\Users\Alice Smith\AppData\Roaming\clusterwatch\viewer_ed25519"
+        );
+        assert_eq!(
+            expand_path_for("IdentityFile=~/.ssh/viewer_ed25519", win_home, win_appdata, true),
+            r"IdentityFile=C:\Users\Alice Smith\.ssh\viewer_ed25519"
+        );
+        assert_eq!(
+            expand_path_for(r"C:\Keys\my key\viewer_ed25519", win_home, win_appdata, true),
+            r"C:\Keys\my key\viewer_ed25519"
+        );
+        assert_eq!(
+            expand_path_for("~/.ssh/viewer_ed25519", "/home/alice", None, false),
+            "/home/alice/.ssh/viewer_ed25519"
+        );
+    }
+
+    #[test]
+    fn windows_ssh_locator_order_and_errors() {
+        let cands = windows_ssh_candidates(
+            Some(r"C:\Windows"),
+            Some(r#""C:\Program Files\Git\usr\bin";C:\Windows\System32\OpenSSH\;C:\Tools"#),
+        );
+        assert_eq!(cands[0], PathBuf::from(r"C:\Windows\System32\OpenSSH\ssh.exe"));
+        assert_eq!(cands[1], PathBuf::from(r"C:\Windows\Sysnative\OpenSSH\ssh.exe"));
+        assert_eq!(cands[2], PathBuf::from(r"C:\Program Files\Git\usr\bin\ssh.exe"));
+        assert_eq!(cands[3], PathBuf::from(r"C:\Tools\ssh.exe"));
+        assert_eq!(cands.len(), 4); // duplicate System32\OpenSSH entry deduplicated
+
+        // Prefers built-in System32 OpenSSH over PATH
+        let found = locate_windows_ssh(Some(r"C:\Windows"), Some(r"C:\Tools"), |p| {
+            p == Path::new(r"C:\Windows\System32\OpenSSH\ssh.exe")
+                || p == Path::new(r"C:\Tools\ssh.exe")
+        });
+        assert_eq!(found.unwrap(), PathBuf::from(r"C:\Windows\System32\OpenSSH\ssh.exe"));
+
+        // Falls back to PATH when System32 OpenSSH is absent
+        let fallback = locate_windows_ssh(Some(r"C:\Windows"), Some(r"C:\Tools"), |p| {
+            p == Path::new(r"C:\Tools\ssh.exe")
+        });
+        assert_eq!(fallback.unwrap(), PathBuf::from(r"C:\Tools\ssh.exe"));
+
+        // Clear actionable error when missing everywhere
+        let err = locate_windows_ssh(Some(r"D:\Win"), Some(r"C:\Tools"), |_| false).unwrap_err();
+        assert!(err.contains(r"D:\Win\System32\OpenSSH\ssh.exe"), "got: {err}");
+        assert!(err.contains("OpenSSH Client"), "got: {err}");
+    }
+
+    #[test]
+    fn windows_wireguard_sc_query_parsing() {
+        let running = "\
+SERVICE_NAME: WireGuardTunnel$vanityhost
+        TYPE               : 10  WIN32_OWN_PROCESS
+        STATE              : 4  RUNNING
+                                (STOPPABLE, NOT_PAUSABLE, ACCEPTS_SHUTDOWN)
+";
+        let stopped = "\
+SERVICE_NAME: WireGuardTunnel$vanityhost
+        TYPE               : 10  WIN32_OWN_PROCESS
+        STATE              : 1  STOPPED
+";
+        let missing = "[SC] EnumQueryServicesStatus:OpenService FAILED 1060:\nThe specified service does not exist as an installed service.";
+        assert!(parse_sc_query_running(running));
+        assert!(!parse_sc_query_running(stopped));
+        assert!(!parse_sc_query_running(missing));
+
+        assert!(valid_wg_name("wg0"));
+        assert!(valid_wg_name("vanityhost-prod_1"));
+        assert!(!valid_wg_name(""));
+        assert!(!valid_wg_name("wg0 & calc"));
+        assert!(!valid_wg_name("bad name"));
+    }
+
+    #[test]
+    fn copy_note_hides_primary_on_windows() {
+        assert_eq!(format_copy_note("hello", "copied", None), "copied: hello");
+        assert_eq!(format_copy_note("hello", "copied", Some(true)), "copied: hello");
+        assert_eq!(
+            format_copy_note("hello", "copied", Some(false)),
+            "copied: hello (PRIMARY unavailable)"
+        );
     }
 }

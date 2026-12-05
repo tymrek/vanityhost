@@ -1,6 +1,7 @@
-# clusterwatch settings. Copy to ~/.config/clusterwatch/config.toml (or pass --config FILE)
-# and set your values. Every key is optional; these are the defaults. Your real values
-# belong in a git-ignored file (components/clusterwatch/clusterwatch.toml in this repo).
+# clusterwatch settings. Copy to ~/.config/clusterwatch/config.toml on Linux or
+# %APPDATA%\clusterwatch\config.toml on Windows (or pass --config FILE) and set your values.
+# Every key is optional; these are the Linux defaults. Your real values belong in a
+# git-ignored file (components/clusterwatch/clusterwatch.toml in this repo).
 
 title = "clusterwatch · example.com"     # window title
 

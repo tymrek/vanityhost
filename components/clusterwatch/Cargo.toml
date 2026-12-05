@@ -5,10 +5,15 @@ edition = "2021"
 description = "Desktop log viewer for a vanityhost cluster (tabs per source, activity highlight, WireGuard aware; settings from a config file)"
 
 [dependencies]
-eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
-arboard = { version = "3.7", default-features = false }
+eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts"] }
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
+
+[target.'cfg(unix)'.dependencies]
+eframe = { version = "0.31", default-features = false, features = ["x11", "wayland"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+arboard = { version = "3.7", default-features = false }
 
 [profile.release]
 opt-level = 3
