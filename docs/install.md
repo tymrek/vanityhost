@@ -32,24 +32,41 @@ it for the same host (new-config refuses to overwrite it).
 
 **What it does:** validates the config (`lib/config.py check` must have no FAIL rows, and the
 whole config must render) before anything runs; on a fresh host runs `preflight.sh` (read-only;
-a FAIL stops it); then runs the phases 01 … 10 in order, each idempotent, and ends with
-10-selftest. Everything is also logged to `/var/log/vanityhost-install.log`.
+a FAIL stops it); then runs every `phases/[0-9][0-9]-*.sh` script in numeric order (`01-base`
+through `14-integrity`, each idempotent). Because `10-selftest` runs before `11-backup`–`14-integrity`,
+run `sudo phases/10-selftest.sh -c config.toml apply --report-only` once `14-integrity`
+finishes to verify `80-backup`, `82-updates`, `85-disk`, and `88-integrity` as well.
+Everything is logged to `/var/log/vanityhost-install.log`.
 
-**The three confirms.** 02-uplink, 03-firewall and 04-wireguard can lock you out, so each one
-applies under a rollback timer and install.sh **stops** (exit 3) and tells you to confirm. It
-never confirms on a timer or a keypress; the proof is a login:
+**The three confirms (`02-uplink`, `03-firewall`, `04-wireguard`).** Each of these phases can
+lock you out, so `apply` arms a PID-1 rollback timer (`[firewall].confirm_timeout_s`, default
+`120 s`) and `install.sh` **stops** (exit `3`). It never confirms on a timer or a keypress; the
+proof is a new SSH login while the applying session stays open:
 
-1. **Keep the session you ran install.sh in open** — it is your way back.
-2. Within `[firewall].confirm_timeout_s` (120 s by default), from your side, open a **new**
-   SSH session over the path the phase just switched to — for 02 and 03 as usual, for **04
-   over the WireGuard tunnel** (to the host's tunnel address) — and run the same command again.
-3. That run confirms the pending phase only if it is a new session (04: one that came over the
-   tunnel) **and** the session that applied is still open, then carries on. If you can't log
-   in that way, do nothing: the rollback timer restores the previous state by itself. Fix the
-   cause and run install.sh again.
+1. **On the host (Session 1 — keep this open):** run `sudo ./install.sh -c config.toml` (or
+   `sudo phases/NN-name.sh -c config.toml apply`). When it exits `3`, **do not close Session 1** —
+   it is your way back and `install.sh` checks that its `sshd` PID is still alive.
+2. **On your workstation (Session 2 — new SSH login):** within `120 s`, open a **new** SSH
+   session over the path the phase just switched to:
+   - for `02-uplink` and `03-firewall`: SSH to the host as usual;
+   - for `04-wireguard`: bring up your WireGuard tunnel on the workstation and SSH to the
+     host's **WireGuard tunnel address** (`[wireguard].address`, e.g. `10.20.0.1`).
+3. **On the host (inside Session 2):** confirm using the exact command printed by `install.sh`:
 
-A fresh install therefore takes four runs (stops after 02, 03 and 04). On an installed host a
-run changes nothing and stops nowhere — use it after changing the config.
+       cd /path/to/vanityhost && sudo ./install.sh -c /path/to/config.toml
+
+   (Or, when running a single phase by hand: `sudo phases/NN-name.sh -c /path/to/config.toml confirm`.)
+   Confirmation succeeds only if Session 2 is a new login (and for `04`, arrived inside
+   `[wireguard].address`) **and** Session 1 is still open. `install.sh` then continues with
+   the remaining phases.
+4. **If Session 2 cannot connect:** do nothing. Wait out `[firewall].confirm_timeout_s`; the
+   PID-1 rollback timer restores the previous state and logs a rollback event
+   ([runbook.md#rollback-uplink](runbook.md#rollback-uplink),
+   [rollback-firewall](runbook.md#rollback-firewall),
+   [rollback-wireguard](runbook.md#rollback-wireguard)). Fix the cause and re-run.
+
+A fresh install therefore takes four runs (stopping after `02`, `03`, and `04`). On an
+installed host a re-run changes nothing and stops nowhere — use it after editing `config.toml`.
 
 **Options:** `--from NN` starts at phase NN, `--only NN` runs one phase, `--no-preflight`
 skips preflight on a fresh host. Exit: 0 done (10-selftest passed), 1 a phase failed or a
@@ -76,16 +93,16 @@ Every phase is idempotent and records itself in `/var/lib/vanityhost/state`.
 | 02-uplink | secondary public addresses (confirm) | 01 |
 | 03-firewall | nftables `inet edge`, `ip edge_nat`, `bridge isolate` (confirm) | 02 |
 | 04-wireguard | `wg0` and its peers (confirm **over the tunnel**) | 03 |
-| 05-incus | Incus, storage pool, bridges, default profile | 04 |
-| 06-logmon | the logmon container and its rsyslog receiver | 05 |
-| 07-roles | canary, honey, ns, www, znc containers; forwards; log forwarding, heartbeats | 06 |
-| 08-defcon | defcon in logmon | 07, a pinned defcon binary |
-| 09-viewers | viewer scripts, sudoers, the restricted viewer user | 07 (08 for defconlog) |
-| 10-selftest | checks that everything above does what it promised | all |
+| 05-incus | Incus, storage pool, `backnet` (`stop-dns-rebind`), `honeynet` (no DNS, no NAT), per-role private bridges (`vhp<label>`, no NAT, `stop-dns-rebind`), default profile | 04 |
+| 06-logmon | the logmon container and its rsyslog receiver (`srchost.json`, quarantine) | 05 |
+| 07-roles | canary, honey, ns, www, znc containers plus any enabled manifest roles (`roles/*/manifest.toml`); Incus forwards; `zzzz-sandbox.conf` drop-ins; log forwarding, heartbeats | 06 |
+| 08-defcon | defcon in logmon (pinned binary, `[program_sources]` sender bindings, spool pull user) | 07, a pinned defcon binary |
+| 09-viewers | viewer scripts, sudoers, the restricted viewer user (`vh-view`) | 07 (08 for defconlog) |
+| 10-selftest | passive checks (`10-firewall` … `65-roles` … `88-integrity`) and optional `redteam` | all |
 | 11-backup | the nightly sealed export and its read-only pull user (`[backup].enabled`) | 10, age recipients, the puller's key |
-| 12-updates | Debian-security updates in www/ns/znc/logmon every night (logmon last), canary/honey counted from the host; never reboots (`[updates].enabled`, on by default) | 08; container egress (`[backnet].nat` or `[updates].apt_proxy`) |
-| 13-disk | disk alerting: vh-diskcheck every 15 min (bytes, inodes, fill date from live growth, per-container sizes; `[disk].enabled`, on by default) | 08 |
-| 14-integrity | file integrity: host auditd watches on the host's and every container's sensitive files, locked until reboot; AIDE nightly at 04:30 (`[integrity].enabled`, on by default; nothing in the containers) | 08; LAST (it locks the audit rules) |
+| 12-updates | Debian-security updates in www/ns/znc/logmon and enabled manifest roles (`apt_strategy = "auto"`, logmon last), canary/honey counted from the host, non-apt pin age checks (`PIN-STALE`/`PIN-OK`); never reboots (`[updates].enabled`, on by default) | 08; `[updates].apt_proxy` or `[backnet].nat` |
+| 13-disk | disk alerting: `vh-diskcheck` every 15 min (bytes, inodes, fill date from live growth, per-container sizes; `[disk].enabled`, on by default) | 08 |
+| 14-integrity | file integrity: host auditd watches on the host's and every container's sensitive files, locked until reboot (`-e 2`); AIDE nightly at 04:30 (`[integrity].enabled`, on by default; nothing in the containers) | 08; LAST (it locks the audit rules) |
 
 ---
 
@@ -154,16 +171,51 @@ LLMNR/mDNS). `rsyslogd -N1` before any restart.
 
 ## 07-roles
 
-**Does:** host and container log forwarding, heartbeats and caps; the **canary** (always:
-OpenCanary on the backnet, reachable from the backnet and WireGuard only); **honey**
-(OpenCanary on the honeynet, pinned to production's freeze); **ns** (BIND, checked before
-`rndc reconfig`); **www** (Debian's Caddy 2.6, `caddy validate` before reload); **znc**
-(`znc.conf` from `[secrets].znc_config_file`); the Incus forwards. Monthly:
-`sudo phases/07-roles.sh -c config.toml refresh-canary` (security updates for the canary).
+**Does:** host and container log forwarding, heartbeats and caps; the built-in roles —
+**canary** (always: OpenCanary on the backnet, reachable from backnet and WireGuard only),
+**honey** (OpenCanary on the honeynet, hash-locked venv), **ns** (BIND, checked before
+`rndc reconfig`), **www** (Debian's Caddy 2.6, `caddy validate` before reload), **znc**
+(`znc.conf` from `[secrets].znc_config_file`) — plus every enabled **manifest role** under
+`roles/<name>/manifest.toml` (single-container or multi-container `[[containers]]`); Incus
+forwards. Monthly: `sudo phases/07-roles.sh -c config.toml refresh-canary` (security updates
+for the canary).
+
+### Enabling a manifest role
+
+Manifest roles (`roles/<name>/manifest.toml`) are disabled by default. To enable one:
+
+1. Add `[roles.<name>]` with `enabled = true` and its declared `role_keys` (e.g.
+   `backnet_ip`, and any private-bridge keys for multi-container roles) plus its `[<section>]`
+   keys and `[secrets]` paths to `config.toml`.
+2. Place any pinned host binaries/secrets at the configured paths and set their SHA-256 pins.
+3. Validate before applying:
+
+       python3 -I lib/roles.py check <name>
+       python3 -I -B lib/config.py check config.toml
+       python3 -I -B lib/render.py config.toml build/preview
+
+4. Apply with `sudo ./install.sh -c config.toml` (confirming `03-firewall` for the new role's
+   egress/isolation rules).
+
+**Egress and updates:** Manifest roles default to **default-deny egress** (`egress.mode = "none"`).
+`restricted` allows only explicitly listed destinations (`role:<name>`, `container:<suffix>`,
+or `cidr:<cidr>`); `internet` requires a written `reason`, enforces `deny_private = true`,
+and gets per-address uplink-only SNAT (`ip edge_nat`) — private bridges never NAT. Debian
+security updates come through `12-updates` (`[updates].apt_proxy` or `[backnet].nat`), so
+roles with `egress.mode = "none"` or `"restricted"` still receive `apt_strategy = "auto"`
+updates without opening role egress.
+
+**`NoNewPrivileges` drop-in:** The Debian Incus image's LXC systemd generator writes
+`zzz-lxc-service.conf`, which turns `NoNewPrivileges=no` on every service. For every manifest
+role container with `sandbox.systemd_profile = "strict"`, `lib/render.py` automatically
+installs `/etc/systemd/system/<unit>.d/zzzz-sandbox.conf` (sorting after `zzz-lxc-service.conf`)
+to restore `NoNewPrivileges=yes`, and `65-roles` verifies `NoNewPrivs: 1` live in `/proc/<pid>/status`.
+
+For writing a new role, see [role-developer-guide.md](role-developer-guide.md).
 
 **Check:** `incus list` (all containers RUNNING); `https://www.<domain>/` answers with HSTS;
 `dig @<ns public address> <domain> SOA` from a secondary; heartbeats from every host in
-logmon's `/var/log/remote/<host>/heartbeat.log`.
+logmon's `/var/log/remote/<host>/heartbeat.log`; `65-roles` in `10-selftest`.
 
 ## 08-defcon
 
@@ -231,14 +283,17 @@ check passes; results in `/run/vanityhost-selftest.txt`).
   the firewall tables and the rules the 2026-11-29 findings depend on; sshd, WireGuard and the
   viewer user; every container running on the right bridge; the log pipeline end to end (a
   fresh heartbeat from every sender reaches logmon) and the log caps; defcon (the pinned
-  binary, its config, its heartbeat); each service answering (www with its headers, ns with
-  the installed serial, OpenCanary on the canary and honey, znc); with `[backup].enabled`, once
-  11-backup has run, the export (timer, fresh, matching its manifest, secrets only as
-  ciphertext, the pull user's forced command); once 13-disk has run, the disk check (timer,
-  fresh, `/` and the pool's filesystem covered, nothing at its critical threshold, the
-  digest's copy in logmon) and a WARNING when the projected snapshot steady state is over
-  `[disk].warn_pct`; once 12-updates has run, the update timer, a check in the last 36 h,
-  every container's apt timers masked and the security-only drop-ins.
+  binary, its config, `[program_sources]` sender bindings, its heartbeat); each built-in
+  service answering (www with its headers, ns with the installed serial, OpenCanary on the
+  canary and honey, znc); **`65-roles`** (default Incus profile never nests, no non-decoy
+  container listens on a database port beyond loopback, per-container limits/accounts/ports/
+  verify & mask units/live `NoNewPrivs=1` for strict manifest roles, plus each enabled role's
+  `passive.sh`); `70-fingerprint` (neutrality checks); with `[backup].enabled`, once
+  11-backup has run, `80-backup` (timer, fresh, matching its manifest, secrets only as
+  ciphertext, the pull user's forced command); once 12-updates has run, `82-updates` (timer,
+  check in the last 36 h, masked apt timers, security-only drop-ins); once 13-disk has run,
+  `85-disk` (timer, fresh, `/` and pool covered, nothing critical, steady-state warning);
+  and once 14-integrity has run, `88-integrity` (auditd rules locked `-e 2`, AIDE db & timer).
 - `redteam` — the active red-team round (`tests/active`): honeypot egress, a new account, a
   forged log line from the honeypot, lateral movement www → znc, a canary hit, a **real SSH
   login from an untrusted address** (the host's public address, as the viewer user with a
@@ -356,13 +411,18 @@ updates-check-overdue ([runbook.md#container-updates-behind](runbook.md#containe
 
 **Does:**
 
-1. www, ns, znc, logmon: installs `unattended-upgrades` and `needrestart`;
-   `/etc/apt/apt.conf.d/52security-only` (clears Debian's default origins, then
-   Debian-Security only, `Automatic-Reboot "false"`, `.deb`s cleaned; the proxy with
-   `[updates].apt_proxy`) and `/etc/needrestart/conf.d/50-auto.conf`. Neutral files.
-2. Every container: `apt-daily.timer` and `apt-daily-upgrade.timer` masked (honey too).
+1. www, ns, znc, logmon, and every enabled manifest role container with `updates.apt_strategy`
+   in `("auto", "manual-refresh")`: installs `unattended-upgrades` and `needrestart`;
+   `/etc/apt/apt.conf.d/52security-only` (clears Debian's default origins, Debian-Security
+   only, `Automatic-Reboot "false"`, `APT::Update::Error-Mode "any"`, `.deb`s cleaned;
+   proxy set when `[updates].apt_proxy` is configured) and `/etc/needrestart/conf.d/50-auto.conf`.
+   Neutral files (no giveaway comments).
+2. Every container: `apt-daily.timer` and `apt-daily-upgrade.timer` masked (honey, canary, and
+   manifest roles too).
 3. The host: `/usr/local/sbin/vh-ct-update`, `/etc/vanityhost/ct-update.json`,
-   `vh-ct-update.service` and `.timer` (enabled). State: `/var/lib/vanityhost/updates/`.
+   `vh-ct-update.service` and `.timer` (enabled). Also checks `pinned_date` ages for every
+   non-apt artefact and nested OCI image (`vh-ct-update --pins-only` → `PIN-STALE` / `PIN-OK`,
+   [runbook.md#pin-stale](runbook.md#pin-stale)). State: `/var/lib/vanityhost/updates/`.
 4. On the first run, `vh-ct-update --scan-only` (counts, upgrades nothing), so
    `updates.json` is in logmon's out_dir (the digest's updates section) from day one.
 

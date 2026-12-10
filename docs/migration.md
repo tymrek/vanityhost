@@ -24,6 +24,12 @@ What vanityhost supports today (v0.1):
   container (`[roles.www]`), with optional apex-to-canonical redirect (`[site].canonical`,
   `[site].apex_redirect`), security headers (`[site.headers]`, `[site].strip_server_header`,
   `[site.svg].content_security_policy`), and optional BIND hidden-primary DNS (`[roles.ns]`).
+- **Full v0.1 operational stack:** `01-base` through `14-integrity` — WireGuard-only admin
+  and viewer access, internal `canary` + optional `honey` decoys, `defcon` (`0.8.1` with
+  sender-bound rules and `vh-digest`), off-box age-sealed backups (`11-backup`, `vh-backup`,
+  `phases/restore.sh`), automated container security updates (`12-updates`), disk & steady-state
+  alerting (`13-disk`), host `auditd` + nightly AIDE (`14-integrity`), and the `roles/`
+  manifest framework (`65-roles`).
 
 Not built yet:
 
@@ -33,6 +39,73 @@ Not built yet:
   ([ROADMAP.md#m3--v03-cms-containers](ROADMAP.md#m3--v03-cms-containers)).
 - Automated site migration (`scan → manifest → dry run → execute → verify → cutover`) is
   planned ([ROADMAP.md#later--site-migration-tool](ROADMAP.md#later--site-migration-tool)).
+
+---
+
+## Moving a customer's site (P1 cutover)
+
+The first customer pilot (P1, [ROADMAP.md#p1--first-customer-pilot-between-m1-and-m2](ROADMAP.md#p1--first-customer-pilot-between-m1-and-m2))
+moves an existing site onto a dedicated vanityhost host without downtime and with a clean
+rollback path.
+
+**Site type (open decision, R7):** whether the pilot site is **static + Git** (served by `www`
+today) or **private WordPress** (requiring a dedicated CMS container) is undecided with the
+customer. The cutover sequence below applies to either; if WordPress is chosen, build and
+validate its role manifest (`roles/<name>/manifest.toml`, [role-developer-guide.md](role-developer-guide.md))
+before step 2.
+
+### 1. Stage under a test hostname
+
+1. Generate a fresh, neutral host config with `tools/new-config -i customer-input.toml -o config.toml --avoid <existing>.toml`
+   so its private ranges, names, WireGuard port, and decoys never collide with your own host.
+2. Temporarily point `[site].domain` (or a staging subdomain such as `staging.example.com`)
+   at the new host's `[roles.www].public_ip` so you can obtain a real ACME certificate and
+   test the full site over HTTPS without touching the live production domain.
+3. Run `sudo ./install.sh -c config.toml` (`01-base` through `14-integrity`, confirming `02`,
+   `03`, and `04` from a second SSH session) and enable `[backup].enabled = true` with two
+   age recipients (YubiKey + offline paper key), an off-box `vh-backup` puller with
+   `copy_to` and `require_copy = true`, and a proven test restore (`vh-backup restore --to /tmp/r`).
+4. Deploy the site content (static tree under `[site].web_root`, or the staged CMS role) and
+   let the customer review the staging hostname end to end: pages, forms/links, redirects,
+   HTTPS headers, and mobile layout.
+
+### 2. Pre-cutover checks
+
+1. Run the passive self-test on the new host:
+
+       sudo phases/10-selftest.sh -c config.toml apply --report-only
+
+   Confirm `0 FAIL` across `10-firewall` … `88-integrity` (including `65-roles` and
+   `80-backup`).
+2. Verify off-box alerts (`defcon` live, not `--dry-run`) and workstation visibility
+   (`clusterwatch --config ~/.config/clusterwatch/<customer>.toml --check 10`).
+3. At least 24 hours before cutover, lower the DNS TTL on the live domain to `300` seconds.
+
+### 3. DNS switch
+
+1. Switch `[site].domain` in `config.toml` from the staging hostname to the real domain,
+   re-run `sudo ./install.sh -c config.toml --only 07` (and `08`/`14` if watched paths
+   changed), and verify `build/preview` Caddyfile and zone before applying.
+2. Perform a final content/database sync from the old host (freeze writes briefly if dynamic).
+3. Update DNS records (or secondary DNS primary IP if moving authoritative DNS onto `ns`) to
+   point at the new host's `[roles.www].public_ip` (and `[roles.ns].public_ip`).
+4. Verify live traffic immediately:
+   - `curl -fsSI https://www.example.com/` (200/301, valid ACME cert, expected headers);
+   - `dnscheck` (when `[roles.ns].enabled = true`);
+   - `weblog -w`, `attackcheck`, and `clusterwatch --check 10`.
+
+### 4. Two-week soak and rollback
+
+- **Keep the old host running and untouched for 2 weeks** after cutover. Do not cancel the
+  old server, delete its content, or revoke its TLS/DNS configuration during the soak window.
+- **Rollback (if a defect appears):**
+  1. Point the domain's DNS records (or secondary DNS primary IP) back to the old host's public
+     IP; if moving back from `ns`, bump the old zone's SOA serial higher than the new host's.
+  2. Verify traffic returns to the old host (`curl`, `dig`) and diagnose on the new host
+     offline before scheduling a second cutover.
+- **Decommission (after 2 clean weeks):** take one final archive of the old host, confirm
+  nightly `vh-backup` snapshots and S3 object-locked copies of the new host are green, then
+  retire the old host.
 
 ### 2. Scan the existing host
 
@@ -198,18 +271,26 @@ Supported today:
 
 Supported today (prepare on the new host before or during install):
 
-- `[defcon].binary_file` matching `[defcon].binary_sha256` (build from a clean commit with
-  `tools/build-defcon.sh`).
-- `[viewers].authorized_keys_file` (bare public keys for `clusterwatch`).
-- `[defcon].pull_authorized_keys_file` (bare public keys for `vh-digest`).
-- `[secrets].alerts_file` inside `logmon` (created with placeholders by `08-defcon` if
-  absent; populate with Discord and ntfy credentials before enabling live alerting).
-- `[secrets].znc_config_file` on the host if `[roles.znc].enabled = true`.
-- `[secrets].honey_creds_file` (optional; `07-roles` generates random credentials for
-  `[honey].cred_usernames` if absent).
-- `[wireguard].private_key_file` is generated fresh on the new host by `04-wireguard`
-  (never copied from the old host unless intentionally keeping the same key).
-- Site files in `[site].web_root` inside `[roles.www].name`.
+- If restoring from a `vh-backup` export (including disaster recovery or hardware replacement),
+  `phases/restore.sh files --from DIR` restores host secrets and config before `install.sh`,
+  and `phases/restore.sh apply --from DIR` restores site content, Caddy data, BIND zone (with
+  a raised SOA serial), ZNC live state, and defcon state after `install.sh`
+  ([sysop.md](sysop.md), [design/backup.md](design/backup.md)).
+- Otherwise, prepare manually:
+  - `[defcon].binary_file` matching `[defcon].binary_sha256` (build from a clean commit with
+    `tools/build-defcon.sh`).
+  - `[viewers].authorized_keys_file` (bare public keys for `clusterwatch`).
+  - `[defcon].pull_authorized_keys_file` (bare public keys for `vh-digest`).
+  - `[backup].recipients_file` and `[backup].pull_authorized_keys_file` (plus pinned
+    `age-plugin-yubikey` if using a YubiKey recipient).
+  - `[secrets].alerts_file` inside `logmon` (created with placeholders by `08-defcon` if
+    absent; populate with Discord and ntfy credentials before enabling live alerting).
+  - `[secrets].znc_config_file` on the host if `[roles.znc].enabled = true`.
+  - `[secrets].honey_creds_file` (optional; `07-roles` generates random credentials for
+    `[honey].cred_usernames` if absent).
+  - `[wireguard].private_key_file` is generated fresh on the new host by `04-wireguard`
+    (never copied from the old host unless intentionally keeping the same key).
+  - Site files in `[site].web_root` inside `[roles.www].name`.
 
 `TODO`:
 
