@@ -163,7 +163,11 @@ PROGRAM = {"name": ("str", REQ, rx(r"^[a-zA-Z0-9._()/-]+$")), "facility": ("str"
                "kern", "user", "mail", "daemon", "auth", "syslog", "lpr", "news", "uucp", "cron", "authpriv", "ftp",
                "local0", "local1", "local2", "local3", "local4", "local5", "local6", "local7")),
            "forward_by_name": ("bool", False, None), "disposition": ("str", REQ, one_of("handled", "ignored")),
-           "rule_ids": ("list[str]", [], None), "reason": ("str", "", None)}
+           "rule_ids": ("list[str]", [], None), "reason": ("str", "", None),
+           # defcon 0.8.3: the containers (suffixes, "" = the primary) that log as this program;
+           # defcon's [program_sources] binds the name to them (a line from any other sender is
+           # log-forgery). Empty: every container of the role.
+           "containers": ("list[str]", [], None)}
 LOGGING = {"forward": ("bool", True, None), "heartbeat": ("bool", True, None), "quarantine": ("bool", False, None),
            "quarantine_allow": ("list[str]", [], None), "programs": (("list", PROGRAM), [], None),
            "imfiles": (("list", {"path": ("str", REQ, rx(PATHKEY, "an absolute path or config:<dotted>")),
@@ -577,6 +581,10 @@ def cross(m, errs, docs):
         else:
             if not pr["rule_ids"]:
                 errs.append(f"logging.programs[{i}].rule_ids: a handled program names the defcon rules that handle it")
+        sfx = {u["suffix"] for u in units(m)}
+        for c in pr["containers"]:
+            if c not in sfx:
+                errs.append(f"logging.programs[{i}].containers: {c!r} is not a container suffix of this role ({sorted(sfx)})")
     for i, im in enumerate(lg["imfiles"]):
         if im["tag"] not in progs:
             errs.append(f"logging.imfiles[{i}].tag = {im['tag']!r}: must also be in logging.programs")

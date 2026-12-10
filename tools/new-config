@@ -214,8 +214,10 @@ def draw_net(taken):
     die("no free /24 in 10.0.0.0/8 (check [admin].routed_networks)")
 
 
-def draw_hosts(net, k):
-    return [str(a) for a in RNG.sample([h for h in net.hosts() if 2 <= int(h) % 256 <= 253], k)]
+def draw_hosts(net, k, pool=None):
+    """K distinct addresses; POOL (first, last): a bridge's DHCP pool, never drawn (addendum 7)"""
+    return [str(a) for a in RNG.sample([h for h in net.hosts() if 2 <= int(h) % 256 <= 253
+                                        and not (pool and pool[0] <= h <= pool[1])], k)]
 
 
 def draw_services(profile, avoid_services):
@@ -291,11 +293,11 @@ def main():
     put("backnet.cidr", str(back))
     put("honeynet.cidr", str(honeyn))
     bl = [r for r in C.ROLES if r != "honey" and g(f"roles.{r}") is not None]
-    addrs = draw_hosts(back, 1 + len(bl))
+    addrs = draw_hosts(back, 1 + len(bl), C.dhcp_range(back))
     put("backnet.host_ip", addrs[0])
     for r, ip in zip(bl, addrs[1:]):
         put(f"roles.{r}.backnet_ip", ip)
-    ha = draw_hosts(honeyn, 2)
+    ha = draw_hosts(honeyn, 2, C.dhcp_range(honeyn))
     put("honeynet.host_ip", ha[0])
     if g("roles.honey") is not None:
         put("roles.honey.honeynet_ip", ha[1])

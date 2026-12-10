@@ -1,0 +1,267 @@
+# roles/ircbot/manifest.toml: two-container sandboxed IRCv3 bot (docs/design/ircbot.md).
+schema_version = 1
+name           = "ircbot"
+description    = "Sandboxed IRCv3 bot (URL titles, !seen, memos) split across two containers"
+kind           = "service"
+phase          = "07-roles"
+after          = ["znc"]
+
+[network]
+private_bridges = [
+  { label = "ircbot", cidr_key = "roles.ircbot.private_cidr", host_ip_key = "roles.ircbot.private_host_ip" },
+]
+
+# Primary container: ircbot (suffix = ""; templates/primary/)
+[[containers]]
+suffix       = ""
+packages     = ["sqlite3"]
+verify_units = ["ircbot.service"]
+mask_units   = ["apt-daily.timer", "apt-daily-upgrade.timer"]
+
+[containers.limits]
+memory    = "256MiB"
+cpu       = "1"
+processes = 64
+
+[containers.network]
+bridges = [
+  { role = "backnet",        device = "eth0", ip_key = "backnet_ip" },
+  { role = "private:ircbot", device = "eth1", ip_key = "private_ip" },
+]
+
+[containers.network.egress]
+mode             = "restricted"
+allow_dns_host   = false
+log_prefix       = "BOT-OUT: "
+input_log_prefix = "BOT-OUT: "
+
+[[containers.network.egress.allow]]
+proto = "tcp"
+ports = [6697]
+dest  = "role:znc"
+note  = "ZNC TLS on backnet (leaf-cert SHA-256 pinned)"
+
+[[containers.network.egress.allow]]
+proto = "tcp"
+ports = [9100]
+dest  = "container:fetch"
+note  = "URL title fetcher IPC on private:ircbot"
+
+[[containers.accounts]]
+name  = "ircbot"
+home  = "/var/lib/ircbot"
+shell = "/usr/sbin/nologin"
+
+[containers.database]
+mode         = "sqlite"
+engine       = "sqlite3"
+path         = "/var/lib/ircbot/bot.db"
+dump_command = ["sqlite3", "-readonly", "/var/lib/ircbot/bot.db", ".dump"]
+
+[[containers.artefacts]]
+name            = "ircbot"
+kind            = "binary"
+version         = "0.1.0"
+install_path    = "/usr/local/bin/ircbot"
+host_source_key = "ircbot.binary_file"
+sha256          = { x86_64 = "config:ircbot.binary_sha256" }
+pinned_date     = "2026-12-10"
+
+[[containers.secrets]]
+name       = "znc_auth"
+config_key = "secrets.ircbot_auth_file"
+dest_path  = "/etc/ircbot/auth.toml"
+format     = "toml"
+
+[containers.updates]
+apt_strategy    = "auto"
+self_fetch      = false
+non_apt_routine = "verify-pin"
+
+[containers.sandbox]
+systemd_profile = "strict"
+
+# Fetcher container: ircbot-fetch (suffix = "fetch"; templates/fetch/)
+[[containers]]
+suffix       = "fetch"
+packages     = []
+verify_units = ["ircbot-fetch.service"]
+mask_units   = ["apt-daily.timer", "apt-daily-upgrade.timer"]
+
+[containers.limits]
+memory    = "192MiB"
+cpu       = "1"
+processes = 48
+
+[containers.network]
+bridges = [
+  { role = "private:ircbot", device = "eth0", ip_key = "fetch_private_ip" },
+]
+
+[[containers.network.ports.listen]]
+proto = "tcp"
+port  = 9100
+
+[containers.network.egress]
+mode             = "internet"
+reason           = "Fetches titles and YouTube oEmbed from arbitrary public HTTP/HTTPS URLs shared in IRC"
+deny_private     = true
+allow_dns_host   = true
+log_prefix       = "BOT-OUT: "
+input_log_prefix = "BOT-OUT: "
+
+[[containers.accounts]]
+name  = "ircbot-fetch"
+home  = "/nonexistent"
+shell = "/usr/sbin/nologin"
+
+[[containers.artefacts]]
+name            = "ircbot-fetch"
+kind            = "binary"
+version         = "0.1.0"
+install_path    = "/usr/local/bin/ircbot-fetch"
+host_source_key = "ircbot.fetch_binary_file"
+sha256          = { x86_64 = "config:ircbot.fetch_binary_sha256" }
+pinned_date     = "2026-12-10"
+
+[containers.updates]
+apt_strategy    = "auto"
+self_fetch      = false
+non_apt_routine = "verify-pin"
+
+[containers.sandbox]
+systemd_profile = "strict"
+
+# Logging & defcon rules
+[logging]
+forward   = true
+heartbeat = true
+
+[[logging.programs]]
+name            = "ircbot"
+facility        = "daemon"
+forward_by_name = true
+containers      = [""]          # defcon binds the name to the primary container only
+disposition     = "handled"
+rule_ids        = ["ircbot-reconnect-storm", "ircbot-op-denied", "ircbot-activity"]
+
+[[logging.programs]]
+name            = "ircbot-fetch"
+facility        = "daemon"
+forward_by_name = true
+containers      = ["fetch"]     # defcon binds the name to the fetcher only
+disposition     = "handled"
+rule_ids        = ["ircbot-fetch-refused", "ircbot-fetch-refused-burst", "ircbot-activity"]
+
+[[defcon_rules]]
+id      = "bot-egress"
+levels  = [2]
+program = "kernel"
+summary = "Blocked packet from ircbot or ircbot-fetch (BOT-OUT:, keyed by SRC=)"
+samples = [
+  "2026-12-10T12:00:00+00:00 irc kernel: BOT-OUT: IN=vhpircbot OUT=enp0s3 SRC=10.10.30.3 DST=169.254.169.254 LEN=60 PROTO=TCP SPT=40000 DPT=80",
+]
+
+[[defcon_rules]]
+id      = "ircbot-fetch-refused"
+levels  = [4]
+program = "ircbot-fetch"
+summary = "URL fetcher blocked a private/internal IP, bad scheme, non-80/443 port, or private redirect"
+samples = [
+  "2026-12-10T12:00:01+00:00 ircbot-fetch ircbot-fetch: FETCH-REFUSED id=42 reason=private_ip host=10.10.10.230 ip=10.10.10.230",
+]
+
+[[defcon_rules]]
+id             = "ircbot-fetch-refused-burst"
+levels         = [3]
+program        = "ircbot-fetch"
+runbook_anchor = "ircbot-fetch-refused"
+summary        = "Burst of refused URL fetches (>= 5 in 10 min) — active SSRF probing in IRC"
+samples        = [
+  """2026-12-10T12:00:01+00:00 ircbot-fetch ircbot-fetch: FETCH-REFUSED id=1 reason=private_ip host=10.10.10.230 ip=10.10.10.230
+2026-12-10T12:00:02+00:00 ircbot-fetch ircbot-fetch: FETCH-REFUSED id=2 reason=private_ip host=10.10.10.230 ip=10.10.10.230
+2026-12-10T12:00:03+00:00 ircbot-fetch ircbot-fetch: FETCH-REFUSED id=3 reason=private_ip host=10.10.10.230 ip=10.10.10.230
+2026-12-10T12:00:04+00:00 ircbot-fetch ircbot-fetch: FETCH-REFUSED id=4 reason=private_ip host=10.10.10.230 ip=10.10.10.230
+2026-12-10T12:00:05+00:00 ircbot-fetch ircbot-fetch: FETCH-REFUSED id=5 reason=private_ip host=10.10.10.230 ip=10.10.10.230""",
+]
+
+[[defcon_rules]]
+id      = "ircbot-reconnect-storm"
+levels  = [3]
+program = "ircbot"
+summary = "Repeated ZNC disconnects or auth/TLS-pin failures (>= 5 in 10 min)"
+samples = [
+  """2026-12-10T12:00:01+00:00 ircbot ircbot: ZNC-DISCONNECT reason=eof attempt=1 backoff_s=5
+2026-12-10T12:00:06+00:00 ircbot ircbot: ZNC-DISCONNECT reason=eof attempt=2 backoff_s=10
+2026-12-10T12:00:16+00:00 ircbot ircbot: ZNC-DISCONNECT reason=eof attempt=3 backoff_s=20
+2026-12-10T12:00:36+00:00 ircbot ircbot: ZNC-DISCONNECT reason=eof attempt=4 backoff_s=40
+2026-12-10T12:01:16+00:00 ircbot ircbot: ZNC-DISCONNECT reason=eof attempt=5 backoff_s=60""",
+]
+
+[[defcon_rules]]
+id      = "ircbot-op-denied"
+levels  = [3]
+program = "ircbot"
+summary = "Unauthenticated or non-allowlisted user invoked !bot operator command"
+samples = [
+  "2026-12-10T12:00:03+00:00 ircbot ircbot: OP-DENIED cmd=mute nick=mallory account=- chan=#ops",
+]
+
+[[defcon_rules]]
+id      = "ircbot-activity"
+levels  = [5]
+program = "ircbot"
+summary = "Hourly integer STATS counters recorded for vh-digest"
+samples = [
+  "2026-12-10T13:00:00+00:00 ircbot ircbot: STATS period=1h titles_ok=7 youtube_ok=3 fetch_refused=1 seen=4 memos_delivered=1 memos_pending=2 reconnects=0",
+]
+
+# Backup
+[backup]
+enabled = true
+paths   = [{ path = "/etc/ircbot/ircbot.toml", mode = "plain" }]
+
+[backup.db_dump]
+filename = "bot.sql"
+mode     = "sealed"
+
+# Config schema
+[config_schema]
+section = "ircbot"
+
+[config_schema.role_keys]
+backnet_ip       = { type = "ipv4", required = true }
+private_cidr     = { type = "cidr", required = true }
+private_host_ip  = { type = "ipv4", required = true }
+private_ip       = { type = "ipv4", required = true }
+fetch_private_ip = { type = "ipv4", required = true }
+
+[config_schema.keys]
+binary_file           = { type = "str",  required = true }
+binary_sha256         = { type = "str",  required = true }
+fetch_binary_file     = { type = "str",  required = true }
+fetch_binary_sha256   = { type = "str",  required = true }
+znc_host              = { type = "ipv4", required = true }
+znc_port              = { type = "port", required = false, default = 6697 }
+fetch_ipc_port        = { type = "port", required = false, default = 9100 }
+bot_nick              = { type = "str",  required = false, default = "TODO-bot-nick", neutral_visible = true }
+bot_channels          = { type = "list[str]", required = false, default = ["#TODO-channel"] }
+bot_operator_accounts = { type = "list[str]", required = false, default = [] }
+bot_ignore_nicks      = { type = "list[str]", required = false, default = [] }
+bot_discord_link      = { type = "str",  required = false, default = "" }
+seen_retention_days   = { type = "int",  required = false, default = 180 }
+seen_store_snippet    = { type = "bool", required = false, default = false }
+memo_ttl_days         = { type = "int",  required = false, default = 30 }
+url_titles_enabled    = { type = "bool", required = false, default = true }
+max_urls_per_message  = { type = "int",  required = false, default = 1 }
+bot_user_agent        = { type = "str",  required = false, default = "ircbot/0.1", neutral_visible = true }
+
+[selftest]
+passive_script = "roles/ircbot/tests/passive.sh"
+lab_test       = "roles/ircbot/tests/lab.sh"
+min_checks     = 6
+
+[docs]
+runbook_anchors    = ["bot-egress", "ircbot-fetch-refused", "ircbot-reconnect-storm", "ircbot-op-denied", "ircbot-activity"]
+config_ref_section = "roles-ircbot"
+cheatsheet_section = "ircbot"

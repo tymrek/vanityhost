@@ -20,6 +20,7 @@ interface = "enp0s3"                # the VirtualBox VM's only NIC (Intel PRO/10
 
 [backnet]
 cidr = "10.110.10.0/24"             # production 10.10.10.0/24
+nat  = false                         # Decision #1: per-address uplink SNAT (production: true until its fix set)
 
 [honeynet]
 cidr = "10.110.20.0/24"             # production 10.10.20.0/24

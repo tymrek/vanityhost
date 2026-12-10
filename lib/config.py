@@ -89,6 +89,26 @@ def enabled_roles(cfg):
     return [r for r in ROLES if opt(cfg, f"roles.{r}.enabled", False)]
 
 
+def dhcp_range(cidr, explicit=None):
+    """(first, last) of a bridge's dynamic DHCP pool (Incus ipv4.dhcp.ranges). Every container
+    has a fixed address (a dnsmasq dhcp-host: it needs the subnet, not the pool), so the pool
+    only serves a container launched without one, and must hold no reserved address.
+    Default: offsets .100-.199 in a /24 or larger; in a smaller net its last usable address.
+    EXPLICIT "A-B" overrides. ValueError if it's not inside the net's usable addresses."""
+    n = ipaddress.ip_network(cidr)
+    hosts = list(n.hosts()) if n.num_addresses <= 256 else None
+    if explicit:
+        a, _, b = str(explicit).partition("-")
+        lo, hi = ipaddress.ip_address(a.strip()), ipaddress.ip_address(b.strip())
+    elif n.num_addresses >= 256:
+        lo, hi = n.network_address + 100, n.network_address + 199
+    else:
+        lo = hi = hosts[-1]
+    if not (lo <= hi and lo in n and hi in n and lo != n.network_address and hi != n.broadcast_address):
+        raise ValueError(f"dhcp range {lo}-{hi}: not inside {n}'s usable addresses")
+    return lo, hi
+
+
 def ct_name(cfg, role):
     """The role's Incus container name, also its hostname (default: the role name)."""
     return opt(cfg, f"roles.{role}.name", role)
@@ -245,6 +265,27 @@ def check(cfg):
             members["roles.honey.honeynet_ip"] = ip("roles.honey.honeynet_ip")
         hosts = set(n.hosts())
         bad = [f"{k} = {v}" for k, v in members.items() if v is not None and v not in hosts]
+        # addendum 7: the dynamic pool holds no fixed address (built-in roles, the host, and any
+        # other [roles.*] address in this net: manifest roles too; lib/mroles.py checks theirs)
+        try:
+            lo, hi = dhcp_range(n, opt(cfg, f"{b}.dhcp_range"))
+            fixed = dict(members)
+            for rn, rt in (opt(cfg, "roles", {}) or {}).items():
+                for k, v in (rt.items() if isinstance(rt, dict) else []):
+                    try:
+                        a = ipaddress.ip_address(v) if isinstance(v, str) and k.endswith("_ip") else None
+                    except ValueError:
+                        a = None
+                    if a is not None and a in n:
+                        fixed.setdefault(f"roles.{rn}.{k}", a)
+            inside = [f"{k} = {v}" for k, v in fixed.items() if v is not None and lo <= v <= hi]
+            if inside:
+                row("FAIL", f"config.{b}.dhcp", f"fixed address(es) inside the DHCP pool {lo}-{hi}: " + "; ".join(inside)
+                    + f" (set [{b}].dhcp_range, or move them)")
+            else:
+                row("PASS", f"config.{b}.dhcp", f"DHCP pool {lo}-{hi}: none of {len(fixed)} fixed addresses inside")
+        except ValueError as e:
+            row("FAIL", f"config.{b}.dhcp", f"[{b}].dhcp_range: {e}")
         vals = [v for v in members.values() if v is not None]
         if bad:
             row("FAIL", f"config.{b}", f"outside {n}: " + "; ".join(bad))
@@ -438,9 +479,6 @@ def check(cfg):
         proxy = str(uv("apt_proxy"))
         if proxy and not re.fullmatch(r"https?://[^\s\"]+", proxy):
             bad.append(f"updates.apt_proxy {proxy!r}: an http(s):// URL")
-        if not opt(cfg, "backnet.nat", True) and not proxy:
-            bad.append("updates: [backnet].nat = false and no apt_proxy: the containers can't reach "
-                       "security.debian.org (set apt_proxy, or [updates].enabled = false)")
         if bad:
             row("FAIL", "config.updates", "; ".join(bad))
         else:
@@ -642,6 +680,12 @@ def env(cfg):
 
     roles = enabled_roles(cfg)
     out["VH_ROLES"] = " ".join(roles)
+    for b in ("backnet", "honeynet"):
+        try:
+            lo, hi = dhcp_range(opt(cfg, f"{b}.cidr"), opt(cfg, f"{b}.dhcp_range"))
+            out[f"VH_{b.upper()}_DHCP_RANGE"] = f"{lo}-{hi}"
+        except (ValueError, TypeError):
+            out[f"VH_{b.upper()}_DHCP_RANGE"] = ""
     for r in ROLES:
         out[f"VH_CT_{r.upper()}"] = ct_name(cfg, r)
     # keys added for tools/new-config; a hand-written config gets the values that were fixed before

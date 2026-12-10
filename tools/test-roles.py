@@ -234,7 +234,7 @@ def main():
         ("public ports without a public_ip key", put(["network", "ports"], {"public": [{"proto": "tcp", "port": 443}]}), r"role_keys\.public_ip"),
         ("a port with both port and port_key", put(["network", "ports"], {"listen": [{"proto": "tcp", "port": 80, "port_key": "roles.ircbot.port"}]}), r"exactly one of port"),
         ("a viewer template under another role", put(["viewers"], [{"name": "botlog", "template": "roles/www/templates/host/usr/local/bin/botlog", "summary": "the bot's log"}]), r"this role's own templates"),
-        ("a lab test that doesn't exist", put(["selftest", "lab_test"], "roles/ircbot/tests/lab.sh"), r"no such file"),
+        ("a lab test that doesn't exist", put(["selftest", "lab_test"], "roles/ircbot/tests/nonexistent.sh"), r"no such file"),
         ("a reserved name", lambda m: m.update(name="backup"), r"reserved"),
         ("an unknown config_schema key type", put(["config_schema", "keys", "nick", "type"], "float"), r"one of 'str'"),
         ("an unknown key in a config_schema descriptor", put(["config_schema", "keys", "nick", "secret"], True), r"unknown key"),

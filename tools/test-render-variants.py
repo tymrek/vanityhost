@@ -204,7 +204,21 @@ def main():
             (ok if re.search(rf"FAIL\s+config\.roles\s+{re.escape(msg)}", out_c) else bad)(
                 f"{name}: config.py check FAILs ({msg})")
             (ok if rc_r != 0 and msg in out_r else bad)(f"{name}: render refuses ({msg})")
-    count_ok(37)
+    # role keys are TOML values (addendum 4: bool rendered as True/False, lists not at all)
+    sys.path.insert(0, os.path.join(ROOT, "lib"))
+    import render as RD
+    tpl = "a = @@{b}\nc = @@{n}\nd = @@{l}\ne = @@{e}\nf = \"@@{s}\"\n"
+    vals = {"b": True, "n": 180, "l": ["#a", "#b \"q\""], "e": [], "s": "x"}
+    try:
+        got = tomllib.loads(RD.fill(tpl, {k: RD.toml_value(v) for k, v in vals.items()}))
+    except (tomllib.TOMLDecodeError, RD.RenderError) as e:
+        got = f"invalid: {e}"
+    want = {"a": True, "c": 180, "d": ["#a", "#b \"q\""], "e": [], "f": "x"}
+    (ok if got == want else bad)(f"role keys render as TOML values (bool, int, list[str], empty list)"
+                                 + ("" if got == want else f": got {got!r}"))
+    src = open(os.path.join(ROOT, "lib", "render.py")).read()
+    (ok if 'toml_value(v) for k, v in r_["vals"].items()' in src else bad)("render passes role keys through toml_value")
+    count_ok(39)
     if FAILED:
         print(f"FAILED: {len(FAILED)}")
         return 1

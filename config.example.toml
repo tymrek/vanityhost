@@ -67,12 +67,19 @@ dns_search  = "example.com"         # dns-search; defaults to [site].domain if o
 bridge      = "incusbr0"
 cidr        = "10.10.10.0/24"
 host_ip     = "10.10.10.218"        # bridge address = host's backnet address (logged as `irc`)
-nat         = true                  # containers -> internet. Never -> wg0 (firewall enforces that)
+nat         = false                 # Incus bridge NAT. false (Decision #1): no bridge-wide masquerade;
+                                    # www, ns, znc, logmon and the DHCP pool reach the internet by a
+                                    # per-address SNAT to the host's uplink address, on the uplink
+                                    # only (03-firewall). true: the 2026-11-29 masquerade. Never -> wg0.
+# dhcp_range = "10.10.10.100-10.10.10.199"  # dnsmasq's dynamic pool (ipv4.dhcp.ranges; default
+                                    # offsets .100-.199). Every container has a fixed address
+                                    # outside it; config.py check refuses one inside.
 
 [honeynet]                          # isolated bridge for the honeypot (only if roles.honey.enabled)
 bridge      = "honeynet"
 cidr        = "10.10.20.0/24"
 host_ip     = "10.10.20.218"
+# dhcp_range = "10.10.20.100-10.10.20.199"  # as [backnet].dhcp_range
 # NAT is always off on this bridge. That is an invariant, not a setting (see FIXED at the end:
 # source-IP trust).
 
