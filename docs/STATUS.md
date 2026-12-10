@@ -954,11 +954,16 @@ VM on crash, which stays on 23.10 for now.
     template has no allow, and Decision #1 is revised: security updates come through 12-updates
     (apt_proxy or backnet NAT), so apt "auto" needs no role egress; only `updates.self_fetch` does.
     test-roles 85; lab/test-role-updates.sh (a new-role container with no egress gets its updates
-    through a proxy and the real vh-ct-update). Lab round 0 (r11-step0 from r10-installed with
-    0.8.0, 05/08/12 re-applied): selftest 130/2 (65-roles' nesting check misread "unset"; 85-disk
-    stale after the restore's clock jump: both fixed), coverage 77/0 on run 2 (run 1: 6 failures,
-    output lost; rerunning), red team 16/0, test-08 20, test-defcon-050 81, gate 10/10 (with
-    --pip-audit-in-lab). Not built yet: rendering/installing a migrated role (steps 1-7), private
+    through a proxy and the real vh-ct-update, and logs FAILED stage=update when the path is gone).
+    Found on the way: vh-ct-update treated a failed fetch as success (apt-get update exits 0 on
+    fetch errors: now `APT::Update::Error-Mode=any`, 14e2282); coverage 6-wg's random failures were
+    the key regex (`${PK//[+/=]/.}` never escaped "+": a key with "+" never matched itself);
+    65-roles' nesting check misread "unset"; 85-disk was stale after a lab restore's clock jump
+    (vbox-lab runs vh-diskcheck after the jump). Coverage rows now wait up to 70 s and report a late
+    line (one 9-incus miss in round 2: delay or loss, unknown). Lab (r12-step0b: r10-installed +
+    defcon 0.8.0 + 05/08/12 re-applied): selftest 132/0, coverage 77/0 in 4 of 5 runs since the 6-wg fix (the fifth: 9-incus),
+    test-role-updates 6/6, red team 16/0, test-08 20, test-defcon-050 81, gate 10/10.
+    Not built yet: rendering/installing a migrated role (steps 1-7), private
     per-role bridges, egress rendering; so no two-container role yet.
 21c. **Done (2026-12-10): neon's clusterwatch/digest branches merged** (clusterwatch-windows dbd7cf3,
     clusterwatch-reconnect 90dcb49, clusterwatch-digest-tab e5c0153, digest-styles 90a51d5; check-private
