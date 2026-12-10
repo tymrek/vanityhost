@@ -24,6 +24,7 @@ Exit: 0 written (and posted) · 1 no data or the post failed · 2 config error.
 import argparse
 import collections
 import datetime as dt
+import hashlib
 import ipaddress
 import json
 import os
@@ -36,7 +37,7 @@ import tomllib
 import urllib.error
 import urllib.request
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 DEFAULTS = {
     "title": "cluster digest",
     "remote": "spool@10.10.10.224:./",      # rsync source: 08-defcon's read-only pull user on logmon
@@ -44,6 +45,7 @@ DEFAULTS = {
     "known_hosts": "",                      # "" = ssh's own; else a file holding logmon's host key
     "local_dir": "~/vh-digest/spool",
     "digest_dir": "~/vh-digest/digests",
+    "latest_file": "~/.local/state/vh-digest/latest.txt",  # atomic latest digest for clusterwatch ("" = off)
     "webhook_file": "",                     # "" = write the file only
     "host_label": "host",                   # how the host is named in the disk line
     "backup_state_file": "",                # vh-backup's state file on this machine ("" = no backup line)
@@ -54,13 +56,49 @@ LLM_DEFAULTS = {
     "endpoint": "",              # ollama: http://127.0.0.1:11434; anthropic: https://api.anthropic.com
     "model": "",                 # anthropic: claude-opus-5-5
     "api_key_file": "",          # 0600 file holding the key (openai-compatible, anthropic)
-    "style": "",                 # e.g. "Dr. Seuss": verse; the numbers block stays exact
+    "style": "",                 # "" | "random" | built-in voice name | custom voice
+    "styles": [],                # pool for style = "random" (empty = all built-in styles)
     "timeout_s": 300,
     "wait_hours": 0,             # ollama only: wait this long for the server (e.g. a game holds the GPU)
     "check_minutes": 10,
 }
 PROVIDERS = ("none", "ollama", "openai-compatible", "anthropic")
 LEVEL_NAME = {1: "critical", 2: "serious", 3: "notable", 4: "hostile-routine", 5: "normal"}
+BUILTIN_STYLES = {
+    "shipping forecast": (
+        "Write in the calm, clipped, deadpan cadence of the BBC Radio 4 Shipping Forecast "
+        "(short maritime-report phrases, outlook, visibility; prose only, no rhyme or verse). "
+        "Use no numbers other than those in the JSON: describe wind, sea and visibility in words "
+        "only, with no Beaufort force numbers."
+    ),
+    "captain's log": (
+        "Write as a starship or bridge captain's daily log entry: terse, matter-of-fact, "
+        "commanding voice (prose only, no rhyme or verse). Use no numbers other than those in "
+        "the JSON: open with the real date from the data, and no stardate."
+    ),
+    "noir detective": (
+        "Write in a dry, world-weary 1940s noir detective monologue: short punchy sentences, "
+        "late-night cynicism, zero melodrama (prose only, no rhyme or verse)."
+    ),
+    "nature documentary": (
+        "Write in the hushed, observant voice of a wildlife nature documentary narrator "
+        "watching internet scanners as creatures in their habitat (prose only, no rhyme or verse)."
+    ),
+    "haiku": (
+        "Open with ONE haiku on a single headline line (three phrases separated by ' / '), "
+        "followed by a blank line and 3 to 5 plain, direct prose sentences summarizing the data "
+        "(no rhyme anywhere else)."
+    ),
+}
+STYLE_ALIASES = {
+    "shipping-forecast": "shipping forecast",
+    "captains log": "captain's log",
+    "captains-log": "captain's log",
+    "noir-detective": "noir detective",
+    "noir": "noir detective",
+    "nature-documentary": "nature documentary",
+    "nature": "nature documentary",
+}
 
 
 def log(msg):
@@ -84,7 +122,7 @@ def load_config(path):
         llm.update(data.get("llm", {}))
     elif path != os.path.expanduser("~/.config/vh-digest/config.toml"):
         raise ConfigError(f"{path}: no such file")
-    for k in ("ssh_key", "known_hosts", "local_dir", "digest_dir", "webhook_file", "backup_state_file"):
+    for k in ("ssh_key", "known_hosts", "local_dir", "digest_dir", "latest_file", "webhook_file", "backup_state_file"):
         cfg[k] = os.path.expanduser(cfg[k]) if cfg[k] else ""
     # SR-36: these paths go into rsync -e, whose own tokenizer doesn't undo shell quoting: a
     # quote or a control character can't be passed safely, so it is refused here
@@ -92,6 +130,10 @@ def load_config(path):
         if any(c == "'" or c == '"' or c == "\\" or ord(c) < 32 or ord(c) == 127 for c in cfg[k]):
             raise ConfigError(f"{k}: quotes, backslashes and control characters aren't allowed in the path ({cfg[k]!r}): rename the file")
     llm["api_key_file"] = os.path.expanduser(llm["api_key_file"]) if llm["api_key_file"] else ""
+    if not isinstance(llm["style"], str):
+        raise ConfigError("[llm].style must be a string")
+    if not isinstance(llm["styles"], list) or not all(isinstance(x, str) and x.strip() for x in llm["styles"]):
+        raise ConfigError("[llm].styles must be a list of non-empty strings")
     if llm["provider"] not in PROVIDERS:
         raise ConfigError(f"[llm].provider {llm['provider']!r}: one of {', '.join(PROVIDERS)}")
     if llm["provider"] == "ollama":
@@ -406,9 +448,14 @@ def numbers_block(cfg, day, s, prev, hb):
     return "\n".join(out)
 
 
+def highest_defcon(s):
+    """Highest alert severity in the digest (lowest DEFCON number, 1..5; 5 = normal)."""
+    return min(s["events_by_level"]) if s["events_by_level"] else 5
+
+
 def template_text(s, prev):
     """The prose without a language model: deterministic, from the numbers only."""
-    worst = min(s["events_by_level"]) if s["events_by_level"] else 5
+    worst = highest_defcon(s)
     sent = []
     if worst <= 2:
         n = sum(c for l, c in s["events_by_level"].items() if l <= 2)
@@ -446,11 +493,129 @@ Using ONLY the JSON below, write 4 to 7 short sentences for the owner, an experi
 - open with one sentence on whether anything needs attention today;
 - then what stood out: unusual volumes, the busiest hostile sources, any DEFCON 3 or worse;
 - mention change against the previous day when it is given.
-Do not invent numbers, addresses, causes or recommendations the data does not support.
+Rules for every style:
+- Keep EVERY number (counts, DEFCON levels, percentages, IP addresses, deltas, hours) exactly as given in the JSON; never round, spell out as words instead of digits, omit, or invent any number.
+- Style flavour never adds numbers (no forces, stardates, times or measurements that aren't in the JSON).
+- Write ONLY the prose section: the plain facts and alerts block will be appended unchanged underneath (do not repeat or alter it).
 Plain text, no headings, no lists, no markdown.
 
 JSON:
 """
+
+
+def normalize_style(name):
+    s = str(name or "").strip()
+    if not s:
+        return ""
+    low = s.lower()
+    if low in BUILTIN_STYLES:
+        return low
+    if low in STYLE_ALIASES:
+        return STYLE_ALIASES[low]
+    return s
+
+
+def _style_pool(styles):
+    pool = []
+    for raw in styles or BUILTIN_STYLES.keys():
+        n = normalize_style(raw)
+        if n and n.lower() != "random" and n not in pool:
+            pool.append(n)
+    return pool or list(BUILTIN_STYLES.keys())
+
+
+def _style_hash(day_ord, pool_key):
+    h = hashlib.sha256(f"vh-digest-style:{day_ord}:{pool_key}".encode()).digest()
+    return int.from_bytes(h[:8], "big")
+
+
+def pick_random_style(day_iso, styles=None):
+    """Deterministic per-date style picker that never repeats two days running."""
+    pool = _style_pool(styles)
+    k = len(pool)
+    if k == 1:
+        return pool[0]
+    day_ord = dt.date.fromisoformat(day_iso).toordinal()
+    if k == 2:
+        return pool[day_ord % 2]
+    pool_key = "|".join(pool)
+
+    def even_idx(n):
+        return _style_hash(n, pool_key) % k
+
+    if day_ord % 2 == 0:
+        return pool[even_idx(day_ord)]
+    prev_i = even_idx(day_ord - 1)
+    next_i = even_idx(day_ord + 1)
+    avail = [i for i in range(k) if i != prev_i and i != next_i]
+    return pool[avail[_style_hash(day_ord, pool_key) % len(avail)]]
+
+
+def resolve_style(llm, day_iso):
+    """Return (style_name, is_random) for this run."""
+    raw = str(llm.get("style") or "").strip()
+    if not raw:
+        return "", False
+    if raw.lower() == "random":
+        return pick_random_style(day_iso, llm.get("styles")), True
+    return normalize_style(raw), False
+
+
+_IPV4_OR_NUM_RE = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b|(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?")
+
+
+def extract_numbers(text):
+    """Extract normalized numeric tokens and IPv4 addresses from text."""
+    out = set()
+    for m in _IPV4_OR_NUM_RE.findall(text):
+        if m.count(".") == 3:
+            out.add(m)
+        else:
+            tok = m.replace(",", "")
+            out.add(tok if "." in tok else str(int(tok)))
+    return out
+
+
+def required_fact_numbers(s):
+    """Core headline counts from the facts that model prose must preserve verbatim."""
+    req = {str(int(v)) for v in s["events_by_level"].values()}
+    req.add(str(int(s["web_distinct_visitor_ips"])))
+    if s["top_hostile_ips"]:
+        req.add(str(int(s["top_hostile_ips"][0]["events"])))
+    return req
+
+
+def allowed_fact_numbers(s, prev, numbers_text, day):
+    """Every number grounded in the facts block, LLM payload, date, or direct totals/deltas."""
+    allowed = {"0", "1", "2", "3", "4", "5", "24"}
+    allowed |= extract_numbers(numbers_text)
+    allowed |= extract_numbers(json.dumps(llm_payload(s, prev)))
+    allowed |= extract_numbers(day)
+    ev = s["events_by_level"]
+    allowed.add(str(sum(ev.values())))
+    allowed.add(str(sum(v for lvl, v in ev.items() if lvl <= 2)))
+    allowed.add(str(sum(v for lvl, v in ev.items() if lvl <= 3)))
+    if prev:
+        pev = prev["events_by_level"]
+        for lvl, cur in ev.items():
+            old = pev.get(lvl, 0)
+            allowed.add(str(abs(cur - old)))
+            if old:
+                allowed.add(str(abs((cur - old) * 100 // old)))
+                allowed.add(str(abs(round((cur - old) * 100 / old))))
+    return allowed
+
+
+def validate_model_prose(prose, s, prev, numbers_text, day):
+    """Ensure model prose preserves required numbers and introduces no altered/invented ones."""
+    prose_nums = extract_numbers(prose)
+    missing = sorted(required_fact_numbers(s) - prose_nums)
+    if missing:
+        return False, f"missing fact number(s): {', '.join(missing)}"
+    extra = sorted(prose_nums - allowed_fact_numbers(s, prev, numbers_text, day))
+    if extra:
+        return False, f"altered/unknown number(s): {', '.join(extra)}"
+    return True, ""
 
 
 def llm_payload(s, prev):
@@ -473,13 +638,18 @@ def llm_payload(s, prev):
     }
 
 
-def prompt(llm, s, prev):
-    head = PROMPT
-    style = str(llm.get("style") or "").strip()
+def prompt(llm, s, prev, style_name=None):
+    head = PROMPT.rpartition("JSON:\n")[0]
+    req = ", ".join(sorted(required_fact_numbers(s), key=int))
+    head += f"Mandatory exact numbers to include verbatim as digits: {req}.\n"
+    style = normalize_style(llm.get("style")) if style_name is None else style_name
     if style:
-        head = (PROMPT.rpartition("JSON:\n")[0] + f"Write it as original verse in the style of {style}: "
-                "playful rhythm and rhyme, your own words, no quotations from any published work. Every "
-                "number, address and rule name must still be exactly as in the data.\nJSON:\n")
+        voice = BUILTIN_STYLES.get(
+            style,
+            f"Write in the voice and style of {style} (focus on voice and cadence, not rhyme or metre).",
+        )
+        head += f"Style ({style}): {voice}\n"
+    head += "\nJSON:\n"
     return head + json.dumps(llm_payload(s, prev), indent=1)
 
 
@@ -574,6 +744,48 @@ def post_discord(cfg, text):
     return True
 
 
+def format_latest_file(day, defcon_level, style_label, prose, numbers, footer_body):
+    """Format the local latest.txt digest with a machine-readable header and end sentinel."""
+    header = f"VH-DIGEST date={day} defcon={defcon_level} style={style_label}"
+    return "\n".join([
+        header,
+        "",
+        prose,
+        "",
+        "--- facts ---",
+        numbers,
+        "",
+        footer_body,
+        "VH-DIGEST-END",
+        "",
+    ])
+
+
+def write_file_atomic(path, content):
+    """Write content to path atomically via a same-directory temp file + fsync + os.replace + dir fsync."""
+    parent = os.path.dirname(os.path.abspath(path))
+    os.makedirs(parent, mode=0o700, exist_ok=True)
+    tmp = os.path.join(parent, f".{os.path.basename(path)}.tmp.{os.getpid()}")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(content)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    dfd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(dfd)
+    finally:
+        os.close(dfd)
+
+
 def main():
     ap = argparse.ArgumentParser(add_help=False)
     ap.add_argument("--config", default=os.path.expanduser("~/.config/vh-digest/config.toml"))
@@ -610,25 +822,42 @@ def main():
     prev = summarize(prev_rows) if prev_rows else None
     hb = read_heartbeat(cfg)
     numbers = numbers_block(cfg, day, s, prev, hb)
+    worst = highest_defcon(s)
 
     prose, by = template_text(s, prev), "template"
+    style_name, is_random = resolve_style(llm, day)
+    style_label = "none"
     if llm["provider"] != "none" and not a.no_llm:
+        chosen_label = f"{style_name} (random)" if (style_name and is_random) else (style_name or "plain")
         try:
             if llm["provider"] == "ollama" and not wait_for_ollama(llm):
                 raise RuntimeError("Ollama not reachable")
-            prose, by = ask(llm, prompt(llm, s, prev)), f"{llm['provider']} {llm['model']}"
+            cand = ask(llm, prompt(llm, s, prev, style_name))
+            ok, reason = validate_model_prose(cand, s, prev, numbers, day)
+            if ok:
+                prose, by, style_label = cand, f"{llm['provider']} {llm['model']}", chosen_label
+            else:
+                log(f"{llm['provider']} number check failed ({reason}); falling back to plain text")
+                by = f"template (fallback from {llm['provider']} {llm['model']}: number check failed)"
+                style_label = f"plain (fallback from {chosen_label})"
         except urllib.error.HTTPError as e:
             log(f"{llm['provider']}: HTTP {e.code}; the template text instead")
             prose += f" (The {llm['provider']} summary failed: HTTP {e.code}.)"
+            style_label = f"plain (fallback from {chosen_label})"
         except Exception as e:   # noqa: BLE001 - any failure falls back to the template
             log(f"{llm['provider']}: {type(e).__name__}: {e}; the template text instead")
             prose += f" (The {llm['provider']} summary failed: {type(e).__name__}.)"
+            style_label = f"plain (fallback from {chosen_label})"
 
     title = f"📋 **{cfg['title']} — {day} (UTC)**" + ("" if pulled else "  ⚠️ pull from logmon failed, data may be stale")
-    text = "\n".join([title, prose, "```\n" + numbers + "\n```", f"-# prose: {by} · numbers: computed · vh-digest {VERSION}"])
+    footer_body = f"prose: {by} · style: {style_label} · numbers: computed · vh-digest {VERSION}"
+    text = "\n".join([title, prose, "```\n" + numbers + "\n```", f"-# {footer_body}"])
     os.makedirs(cfg["digest_dir"], mode=0o700, exist_ok=True)
     with open(os.path.join(cfg["digest_dir"], f"digest-{day}.md"), "w", encoding="utf-8") as f:
         f.write(text + "\n")
+    if cfg["latest_file"]:
+        latest = format_latest_file(day, worst, style_label, prose, numbers, footer_body)
+        write_file_atomic(cfg["latest_file"], latest)
     if a.dry_run or not cfg["webhook_file"]:
         print(text)
         return 0

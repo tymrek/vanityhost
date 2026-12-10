@@ -10,6 +10,9 @@ ssh_key = "~/.ssh/logmon_ed25519"     # its public half goes in pull_authorized_
 known_hosts = ""                      # "" = ~/.ssh/known_hosts; else a file with logmon's host key
 local_dir = "~/vh-digest/spool"
 digest_dir = "~/vh-digest/digests"
+# Fixed local file updated atomically (temp + rename) on each run with a machine-readable
+# header (date, highest DEFCON level, style) for clusterwatch's Digest tab. "" = off.
+latest_file = "~/.local/state/vh-digest/latest.txt"
 webhook_file = ""          # a 0600 file holding a Discord webhook URL; "" = write the file only
 host_label = "host"        # how the host is called in the disk line
 # The backup line (vh-backup on this same machine: the home puller can run the digest too).
@@ -27,7 +30,12 @@ endpoint = ""              # ollama: http://127.0.0.1:11434 · openai-compatible
                            # anthropic: https://api.anthropic.com
 model = ""                 # required for ollama and openai-compatible; anthropic: claude-opus-5-5
 api_key_file = ""          # 0600 file with the API key (anthropic: required; openai-compatible: optional)
-style = ""                 # e.g. "Dr. Seuss": the prose in verse; the numbers stay exact
+# Style (voice, not rhyme): "" (plain), "random" (picks from styles below, deterministic
+# per date, never the same two days running), a built-in name ("shipping forecast",
+# "captain's log", "noir detective", "nature documentary", "haiku" [one-line headline]),
+# or a custom voice description. The plain facts block underneath is always exact.
+style = ""
+styles = []                # pool for style = "random" ([] = all five built-in styles)
 timeout_s = 300
 wait_hours = 0             # ollama: keep retrying this long if the server is down (a game holds the GPU)
 check_minutes = 10

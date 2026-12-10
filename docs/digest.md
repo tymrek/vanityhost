@@ -45,8 +45,22 @@ receives a log line, a URI, a user name, a host name or anything else an attacke
 into a log: those can't steer the model. If the model fails (unreachable, HTTP error,
 refusal, empty answer), the digest still goes out with the template prose and a note.
 
-`style` (e.g. `"Dr. Seuss"`) asks the model for original verse in that style; the numbers
-block stays exact. It has no effect with `none`.
+`[llm].style` sets a prose voice (never rhyme/metre, which small local models do poorly).
+Built-in styles: `"shipping forecast"`, `"captain's log"`, `"noir detective"`,
+`"nature documentary"`, and `"haiku"` (one-line haiku headline followed by plain prose).
+Setting `style = "random"` picks a style each day from `[llm].styles` (default: all five
+built-in styles), deterministic per date and never repeating two days running; the chosen
+style is printed in the footer. Every prompt instructs the model to preserve every number
+verbatim and forbids style-invented numbers (such as Beaufort forces, stardates, or extra
+measurements), and the styled text always appears above the unchanged computed facts/alerts
+block. If the model drops or alters any fact number (or invents one), vh-digest falls back
+to the plain template prose for that day and notes the fallback in the footer. `style` has
+no effect with `provider = "none"`.
+
+Each run also writes `latest_file` (default `~/.local/state/vh-digest/latest.txt`, `""` =
+off) atomically (temp file + `fsync` + `os.replace`, mode `0600`) with a machine-readable
+first line (`VH-DIGEST date=YYYY-MM-DD defcon=N style=...`), the styled prose, the plain
+`--- facts ---` block, footer, and closing `VH-DIGEST-END` sentinel.
 
 API keys live in a file of their own (`api_key_file`, mode 0600), never in the config.
 For Anthropic: create a key in the Claude Console (console.anthropic.com → API keys) and
@@ -100,6 +114,7 @@ the post failed, 2 config error.
 | `known_hosts` | `""` | `""`: ssh's own known_hosts. Else a file with logmon's host key (checked strictly). |
 | `local_dir` | `"~/vh-digest/spool"` | Where the pulled summaries go (0700). |
 | `digest_dir` | `"~/vh-digest/digests"` | Every digest, as `digest-<day>.md`. |
+| `latest_file` | `"~/.local/state/vh-digest/latest.txt"` | Fixed file updated atomically (temp + rename, 0600) on each run with `VH-DIGEST date=… defcon=… style=…` header and `VH-DIGEST-END` sentinel; `""` = off. |
 | `webhook_file` | `""` | A file holding a Discord webhook URL; `""` = no post. |
 | `host_label` | `"host"` | How the host is named in the disk line. |
 | `backup_state_file` | `""` | vh-backup's state file, when the puller runs on this machine (`~/.local/state/vh-backup/<name>.json`): adds `backup: last good <time> (snapshot, size, check)`, or `**backup: NONE for N days**` with the last error once older than `backup_stale_hours`. |
@@ -108,7 +123,8 @@ the post failed, 2 config error.
 | `[llm].endpoint` | per provider | ollama `http://127.0.0.1:11434`; anthropic `https://api.anthropic.com`; openai-compatible: required (`https://host/v1`). |
 | `[llm].model` | per provider | Required for ollama and openai-compatible; anthropic `claude-opus-5-5`. |
 | `[llm].api_key_file` | `""` | 0600 file with the API key. Required for anthropic, optional for openai-compatible. |
-| `[llm].style` | `""` | Verse in this style (a model only). |
+| `[llm].style` | `""` | Voice style (`""` plain, `"random"`, built-in: `"shipping forecast"`, `"captain's log"`, `"noir detective"`, `"nature documentary"`, `"haiku"`, or custom voice). Model output failing the number-preservation check falls back to plain text. |
+| `[llm].styles` | `[]` | Pool of styles for `style = "random"` (`[]` = all five built-in styles; deterministic per date, never repeats two days running). |
 | `[llm].timeout_s` | `300` | Per request. |
 | `[llm].wait_hours`, `[llm].check_minutes` | `0`, `10` | ollama only: keep retrying this long, every N minutes, while the server is down (a game holding the GPU). |
 

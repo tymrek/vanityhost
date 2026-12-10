@@ -487,10 +487,11 @@ details and setup: [digest.md#config-keys-configvh-digestnametoml](digest.md#con
 
 Top-level keys: `title` (`"cluster digest"`), `remote` (`"spool@10.10.10.224:./"`),
 `ssh_key` (`"~/.ssh/logmon_ed25519"`), `known_hosts` (`""`), `local_dir`
-(`"~/vh-digest/spool"`), `digest_dir` (`"~/vh-digest/digests"`), `webhook_file` (`""`),
+(`"~/vh-digest/spool"`), `digest_dir` (`"~/vh-digest/digests"`), `latest_file`
+(`"~/.local/state/vh-digest/latest.txt"`: atomic latest digest with `VH-DIGEST date=… defcon=… style=…` header; `""` = off), `webhook_file` (`""`),
 `host_label` (`"host"`), `backup_state_file` (`""`: vh-backup's state file on the same
 machine, for the `backup:` line), `backup_stale_hours` (`36`: older is `**backup: NONE …**`).
 
 `[llm]` keys: `provider` (`"none"` | `"ollama"` | `"openai-compatible"` | `"anthropic"`),
-`endpoint`, `model`, `api_key_file` (`""`), `style` (`""`), `timeout_s` (`300`),
+`endpoint`, `model`, `api_key_file` (`""`), `style` (`""` | `"random"` | `"shipping forecast"` | `"captain's log"` | `"noir detective"` | `"nature documentary"` | `"haiku"` | custom voice; missing/changed numbers fall back to plain template prose), `styles` (`[]`: pool for `style = "random"`, deterministic per date, never repeats two days running), `timeout_s` (`300`),
 `wait_hours` (`0`), `check_minutes` (`10`).
