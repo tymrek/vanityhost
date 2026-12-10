@@ -1057,7 +1057,7 @@ impl Rules {
     /// honey + canary, named -> ns, caddy-access -> www, znc -> znc, the host's programs ->
     /// "@host"), else HOST_PROGRAMS -> host_name, SERVICE_PROGRAMS -> their default names. "@host" means host_name. None: not bound (every sender
     /// is the subject of its own line, e.g. sshd, sudo, systemd), or nothing to bind it to.
-    fn bound(&self, prog: &str) -> Option<Vec<String>> {
+    pub fn bound(&self, prog: &str) -> Option<Vec<String>> {
         let names: Vec<String> = match self.cfg.program_sources.get(prog) {
             // listed with no sender: no container runs it here (the role is off), nobody may
             Some(v) if v.is_empty() => return Some(Vec::new()),

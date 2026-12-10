@@ -188,3 +188,5 @@ Programs whose sender is the subject of its own line (`sshd*`, `sudo`, `su`, `pa
 `chpasswd`, the group and account tools, `chsh`, `systemd`, `heartbeat`) stay unbound: a line
 from www raises its event about www. With `host_name` unset the host programs are not bound
 (pre-0.5 configs), as in 0.8.0.
+`defcon --programs` also prints `bound PROGRAM SENDER…` (`-`: nobody); vanityhost's 50-defcon
+self-test FAILs on a log file of a bound program from any other sender.

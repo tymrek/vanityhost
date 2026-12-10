@@ -30,7 +30,8 @@ else
 fi
 # SR-15, the rename guard: every program that logged into logmon in the last 24 h is handled
 # by a defcon rule or in ignore_programs (else defcon raises unknown-log-program)
-known=$(ct logmon runuser -u defcon -- /usr/local/bin/defcon --config /etc/defcon/defcon.toml --programs 2>/dev/null | awk '{print $2}')
+plist=$(ct logmon runuser -u defcon -- /usr/local/bin/defcon --config /etc/defcon/defcon.toml --programs 2>/dev/null)
+known=$(awk '$1 != "bound" {print $2}' <<<"$plist")
 # file names are program names, except the honeypot's quarantine file honey/untrusted.log,
 # whose lines carry the program honey-untrusted (10-receive.conf's Quarantine template)
 # defcon >= 0.7.1 (SR-33): an ignore entry is "program" (every host) or "host:program"; each
@@ -44,6 +45,17 @@ else
       grep -qxF -e "${hp#*:}" -e "$hp" <<<"$known" || printf '%s ' "$hp"; done <<<"$progs")
   [[ -z $unk ]] && ok "rename guard: all $(wc -l <<<"$progs") programs logging to logmon are known to defcon" ||
     bad "programs no defcon rule handles and not in ignore_programs: $unk(docs/runbook.md#unknown-log-program)"
+fi
+# defcon >= 0.8.1: a trusted program name (named, opencanary, kernel, vh-*, ...) logged from a
+# sender it isn't bound to: forged lines (defcon raised unknown-log-program for each)
+bound=$(awk '$1 == "bound"' <<<"$plist")
+if [[ -z $bound ]]; then bad "defcon --programs lists no bound program (a defcon < 0.8.1?): forged trusted names can't be checked"
+elif [[ -n $progs ]]; then
+  forged=$(while IFS= read -r hp; do
+      b=$(awk -v p="${hp#*:}" '$2 == p {$1 = ""; $2 = ""; print}' <<<"$bound")
+      [[ -n $b && " $b " != *" ${hp%%:*} "* ]] && printf '%s ' "$hp"; done <<<"$progs")
+  [[ -z $forged ]] && ok "source binding: no trusted program name logged by a sender it isn't bound to ($(grep -c . <<<"$bound") bound)" ||
+    bad "trusted program names from the wrong sender (forged lines?): $forged(docs/runbook.md#unknown-log-program)"
 fi
 es=$(ct logmon systemctl show -p ExecStart --value defcon 2>/dev/null)
 if [[ $es != *defcon* ]]; then bad "can't read defcon's ExecStart"

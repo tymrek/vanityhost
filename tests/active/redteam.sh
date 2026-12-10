@@ -93,6 +93,33 @@ if on honey; then
   else ok "F1: it never reached www's logs"; fi
 else skip "F1: honey not enabled"; fi
 
+# F3 (defcon 0.8.1): a container logs under trusted program names (named, opencanary). logmon
+# files them under the sender's name; defcon must raise neither dns-axfr-denied nor
+# honey-internal from them, only unknown-log-program ("a forged line?"). Checked by replaying
+# exactly those lines through the live binary and config, and by the live alert.
+for c in www znc; do
+  on "$c" || { skip "F3: $c not enabled"; continue; }
+  ip=$(ct "$c" hostname -I 2>/dev/null | awk '{print $1}')
+  ct "$c" logger -p daemon.info -t named "client @0x1 $ip#4000 (${TAG}f3.example): zone transfer '${TAG}f3.example/AXFR/IN' denied" || true
+  ct "$c" logger -p local6.info -t opencanary "{\"dst_port\":21,\"logtype\":2000,\"src_host\":\"$ip\",\"logdata\":{\"USERNAME\":\"${TAG}f3\"}}" || true
+  got=""
+  for _ in $(seq 15); do
+    got=$(ct logmon sh -c "cat $R/$c/named.log $R/$c/opencanary.log 2>/dev/null | grep -- '${TAG}f3'") && [[ $(grep -c . <<<"$got") -ge 2 ]] && break
+    sleep 2
+  done
+  [[ $(grep -c . <<<"$got") -ge 2 ]] && ok "F3: $c's forged named and opencanary lines reached logmon under $c" || { bad "F3: $c's forged lines never reached logmon ($R/$c/named.log, opencanary.log)"; continue; }
+  rep=$(ct logmon sh -c "cat $R/$c/named.log $R/$c/opencanary.log | grep -- '${TAG}f3' > /tmp/f3.log; runuser -u defcon -- /usr/local/bin/defcon --config /etc/defcon/defcon.toml --replay /tmp/f3.log; rm -f /tmp/f3.log" 2>&1) || true
+  if [[ $rep != *"level  rule"* ]]; then bad "F3: the replay printed no table: ${rep: -200}"
+  elif grep -qE 'dns-axfr-denied|honey-internal|honeypot-login' <<<"$rep"; then bad "F3: a forged line from $c raised a trusted rule: $(grep -E 'dns-axfr|honey' <<<"$rep" | head -2 | tr '\n' ' ')"
+  elif ! grep -qE '^\s*3\s+unknown-log-program\s+2$' <<<"$rep"; then bad "F3: the replay of $c's two forged lines didn't give 2x unknown-log-program: $(sed -n '/level  rule/,$p' <<<"$rep" | tr '\n' ' ')"
+  else ok "F3: $c's forged named/opencanary lines: no dns-axfr-denied, no honey-internal; 2x unknown-log-program"; fi
+done
+alert unknown-log-program 3
+# F3's own lines only (50-defcon flags a trusted name from the wrong sender): a file left empty goes
+for c in www znc; do
+  ct logmon sh -c "for f in $R/$c/named.log $R/$c/opencanary.log; do [ -f \$f ] || continue; sed -i '/${TAG}f3/d' \$f; [ -s \$f ] || rm -f \$f; done" 2>/dev/null || true
+done
+
 # F2: lateral movement on the backnet (www -> znc)
 if on www && on znc; then
   if ! runs www; then bad "F2: www doesn't answer a command"

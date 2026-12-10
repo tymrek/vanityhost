@@ -27,6 +27,9 @@
 #   - 10-selftest --report-only: no FAIL at all; 65-roles checks each container by name, the
 #     database-port check counts every running container
 #     (vcpair-spare included: no listener at all is a pass, addendum 2 B1)
+#   - defcon >= 0.8.1: vcpair-fetch logging as named and opencanary raises no trusted rule
+#     (replayed through the live defcon: only unknown-log-program), and 50-defcon FAILs on
+#     the files until they're removed
 #   - a second 07-roles apply changes nothing in the three containers
 # The VM is left with the role installed: restore a snapshot before other tests.
 # usage: lab/test-roles-pair.sh [--no-restore]
@@ -263,6 +266,28 @@ else
   say bad "10-selftest 65-roles: db-check count '${db:-none}' (expected $nct); $(grep -E 'FAIL' /root/vcpair-selftest.log | head -n 4 | tr '\n' ' ')"
 fi
 
+# ---- defcon 0.8.1: a role container logging as named and opencanary raises no trusted rule
+tag="vcpairforge$RANDOM$RANDOM"; fip=10.110.30.11
+incus exec vcpair-fetch -- logger -p daemon.info -t named "client @0x1 $fip#4000 ($tag.example): zone transfer '$tag.example/AXFR/IN' denied"
+incus exec vcpair-fetch -- logger -p local6.info -t opencanary "{\"dst_port\":21,\"logtype\":2000,\"src_host\":\"$fip\",\"logdata\":{\"USERNAME\":\"$tag\"}}"
+n=0
+for _ in $(seq 20); do
+  n=$(incus exec "$LM" -- sh -c "cat $RD/vcpair-fetch/named.log $RD/vcpair-fetch/opencanary.log 2>/dev/null | grep -c -- '$tag'") || n=0
+  [[ $n -ge 2 ]] && break; sleep 1
+done
+rep=$(incus exec "$LM" -- sh -c "cat $RD/vcpair-fetch/named.log $RD/vcpair-fetch/opencanary.log | grep -- '$tag' > /tmp/vcf.log; runuser -u defcon -- /usr/local/bin/defcon --config /etc/defcon/defcon.toml --replay /tmp/vcf.log; rm -f /tmp/vcf.log" 2>&1)
+if [[ $n -lt 2 ]]; then say bad "vcpair-fetch's forged named/opencanary lines never reached logmon under vcpair-fetch ($n of 2)"
+elif grep -qE 'dns-axfr-denied|honey-internal|honeypot-login' <<<"$rep" || ! grep -qE '^ *3 +unknown-log-program +2$' <<<"$rep"; then
+  say bad "vcpair-fetch's forged named/opencanary lines: $(sed -n '/level  rule/,$p' <<<"$rep" | tr '\n' ' ')"
+else say ok "vcpair-fetch logging as named and opencanary: on logmon under its own name; no dns-axfr-denied, no honey-internal, 2x unknown-log-program (defcon 0.8.1)"; fi
+# the self-test sees the files too (50-defcon: a trusted name from the wrong sender)
+phases/10-selftest.sh -c "$CFG" apply --report-only > /root/vcpair-selftest2.log 2>&1
+f50=$(grep -E 'FAIL .*trusted program names from the wrong sender' /root/vcpair-selftest2.log || true)
+[[ $f50 == *vcpair-fetch:named* && $f50 == *vcpair-fetch:opencanary* ]] &&
+  say ok "50-defcon FAILs on them: ${f50##*sender }" ||
+  say bad "50-defcon didn't flag vcpair-fetch's named/opencanary files: ${f50:-$(grep -E '50-defcon|source binding' /root/vcpair-selftest2.log | head -n 3 | tr '\n' ' ')}"
+incus exec "$LM" -- sh -c "rm -f $RD/vcpair-fetch/named.log $RD/vcpair-fetch/opencanary.log"   # only these lines (50-defcon would flag them)
+
 # ---- idempotent
 phases/07-roles.sh -c "$CFG" apply > /root/vcpair-07-second.log 2>&1; rc=$?
 ch=$(grep -E ' changed ' /root/vcpair-07-second.log | grep -E 'vcpair' || true)
@@ -274,5 +299,5 @@ mark
 while IFS= read -r l; do
   case $l in "R ok "*) ok "${l#R ok }" ;; "R bad "*) bad "${l#R bad }" ;; *) echo "    $l" ;; esac
 done < <(run bash /root/vcpair-test.sh 2>&1)
-expect 14 "VM checks"
+expect 16 "VM checks"
 finish "test-roles-pair"

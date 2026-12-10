@@ -77,6 +77,13 @@ fn main() {
         for p in &cfg.ignore_programs {
             println!("ignored {p}");
         }
+        // 0.8.1: the senders each trusted program name is bound to ("-": nobody may)
+        let r = Rules::new(&cfg);
+        for p in rules::HANDLED_PROGRAMS {
+            if let Some(v) = r.bound(p) {
+                println!("bound {p} {}", if v.is_empty() { "-".to_string() } else { v.join(" ") });
+            }
+        }
         return;
     }
     if let Some(file) = replay {
