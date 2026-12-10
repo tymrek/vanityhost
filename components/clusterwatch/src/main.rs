@@ -92,8 +92,19 @@ fn load_config() -> Result<(Config, String), String> {
         .map_err(|e| format!("{path}: {e}\ncopy clusterwatch.example.toml there and set your values"))?;
     let mut c: Config = toml::from_str(&text).map_err(|e| format!("{path}: {e}"))?;
     c.heartbeat_key = expand(&c.heartbeat_key);
+    // SR-36: the key path goes into rsync -e, whose tokenizer doesn't undo shell quoting: a
+    // quote, backslash or control character can't be passed safely, so it is refused here
+    if !rsync_e_safe(&c.heartbeat_key) {
+        return Err(format!("{path}: heartbeat_key {:?}: quotes, backslashes and control characters aren't allowed in the path: rename the file", c.heartbeat_key));
+    }
     c.ssh_args = c.ssh_args.iter().map(|a| expand(a)).collect();
     Ok((c, path))
+}
+
+/// SR-36: a path that can go into rsync -e as one quoted word (rsync's own tokenizer doesn't
+/// undo shell quoting, so no quote, backslash or control character).
+fn rsync_e_safe(p: &str) -> bool {
+    !p.chars().any(|ch| ch == '\'' || ch == '"' || ch == '\\' || ch.is_control())
 }
 
 enum Msg {
@@ -1197,6 +1208,13 @@ fn main() -> eframe::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sr36_rsync_e_paths() {
+        assert!(super::rsync_e_safe("/home/a/.ssh/logmon ed25519"));
+        for bad in ["/home/a/it's", "/a/\"b", "/a\\b", "/a\nb", "/a\u{7f}"] {
+            assert!(!super::rsync_e_safe(bad), "{bad:?} accepted");
+        }
+    }
     use super::find_ips;
     #[test]
     fn ips() {

@@ -121,7 +121,7 @@ fn main() {
         let now = util::now();
         lines.clear();
         tailer.poll(&mut lines);
-        lines.retain(|l| !rules::split(l).is_some_and(|p| rules::own(&p)));
+        lines.retain(|l| !rules::split(l).is_some_and(|p| rules::own(&p, &cfg.self_name)));
         if !lines.is_empty() {
             last_line = now;
             if silent {

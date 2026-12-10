@@ -11,7 +11,7 @@ table bridge isolate {
     type filter hook forward priority filter; policy accept;
     meta ibrname != "@@{backnet_bridge}" accept
     ether type arp accept
-    ether type ip6 ip6 nexthdr icmpv6 icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } accept
+    ether type ip6 ip6 nexthdr icmpv6 icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } drop   # no IPv6 here: no neighbour discovery between containers either, unlogged (SR-18)
     ct state established,related accept
     ether type ip ip daddr @@{logmon_ip} tcp dport @@{log_port} accept
     ether type ip ip daddr @@{canary_ip} accept   # any backnet source may reach the canary

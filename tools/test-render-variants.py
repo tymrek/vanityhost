@@ -98,7 +98,12 @@ def canary_present(name, out):
     src = open(os.path.join(out, "logmon/etc/rsyslog.d/srchost.json")).read()
     checks = {
         "canary files": not missing,
-        "CANARY-OUT in input and forward": nft.count('log prefix "CANARY-OUT: "') == 2,
+        # input and forward, IPv4 by its address and IPv6 by its fixed MAC (SR-18)
+        "CANARY-OUT in input and forward": nft.count('log prefix "CANARY-OUT: "') == 4
+            and nft.count('ether saddr $CANARY_MAC meta nfproto ipv6 limit rate') == 2 and "define CANARY_MAC = " in nft,
+        "IPv6 neighbour discovery on the uplink only (SR-18)": "    icmpv6 type { nd-neighbor-solicit" not in nft
+            and "iifname $PUBIF icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } accept" in nft
+            and "nd-neighbor-advert } drop" in iso and "nd-neighbor-advert } accept" not in iso,
         "WireGuard -> canary": "ip daddr $CANARY accept" in nft,
         "isolate: backnet -> canary": "# any backnet source may reach the canary" in iso,
         "srchost.json: canary": '"value": "canary"' in src,
@@ -198,7 +203,7 @@ def main():
             (ok if re.search(rf"FAIL\s+config\.roles\s+{re.escape(msg)}", out_c) else bad)(
                 f"{name}: config.py check FAILs ({msg})")
             (ok if rc_r != 0 and msg in out_r else bad)(f"{name}: render refuses ({msg})")
-    count_ok(34)
+    count_ok(37)
     if FAILED:
         print(f"FAILED: {len(FAILED)}")
         return 1

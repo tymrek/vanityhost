@@ -103,3 +103,4 @@ only these, through vh-view).
 | `sudo phases/restore.sh -c CONFIG files --from DIR` | (new server, before install.sh) the config files and host secrets back |
 | `sudo phases/restore.sh -c CONFIG apply --from DIR` | (after install.sh) site, Caddy data, zone (serial raised), ZNC, alerts file, summaries |
 | `python3 -I components/backup/test_backup.py` · `lab/test-backup.sh` | the offline tests · the lab cases |
+| `python3 -I tools/test-sshkeys.py` | lib/sshkeys.py (the forced-command key parser of 08, 09, 11) against real ssh-keygen keys (SR-26, SR-35) |

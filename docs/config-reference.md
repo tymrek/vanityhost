@@ -177,9 +177,19 @@ the host, `defcon` in `adm` in logmon. A matching `useradd` is
 [user-added](runbook.md#user-added); `usermod` and `userdel`:
 [user-modified](runbook.md#user-modified), [user-deleted](runbook.md#user-deleted).
 
-`ignore_programs` (defcon ≥ 0.6.0; list; default the eight in config.example.toml, each with
+`ignore_programs` (defcon ≥ 0.6.0; list; default the nine in config.example.toml, each with
 its reason): programs that log but carry no security signal. Any other program no rule
-handles raises [unknown-log-program](runbook.md#unknown-log-program) (DEFCON 3, SR-15).
+handles raises [unknown-log-program](runbook.md#unknown-log-program) (DEFCON 3, SR-15). An
+entry `host:program` (defcon ≥ 0.7.1, SR-33) is ignored from that host only; the render
+writes the honeypot's quarantine as `<honey container>:honey-untrusted`.
+
+defcon ≥ 0.7.1 also gets, from the render: `self_name` (logmon's container name: only its own
+`defcon` lines are dropped, SR-33) and `bridges` (`[backnet].bridge` and, with the honeypot,
+`[honeynet].bridge`: an IPv6 `FWD-DROP` that came in on one, or on a veth port, is a
+container, SR-34). `privileged_gids` (defcon.toml only; default Debian's static root 0, adm 4,
+disk 6, kmem 15, sudo 27, shadow 42, staff 50): a group created or moved onto one, or an
+account's primary group set to one, is DEFCON 2 (add a host's dynamic `incus-admin` GID by
+hand if wanted).
 
 defcon ≥ 0.6.0 also gets `[[expected_sudo]]` (`host`, `user`, `commands`; SR-06), derived the
 same way: `[host].admin_user` on the host with `commands = []` (anything), and
@@ -270,7 +280,7 @@ are mandatory (`config.py check` and `render.py` fail if either is disabled).
 | `[roles.ns]` | `enabled` (`true`), `public_ip` (`"198.51.100.221"`, also SNAT source for NOTIFYs), `backnet_ip` (`"10.10.10.221"`). |
 | `[roles.logmon]` | `enabled` (`true`, required), `backnet_ip` (`"10.10.10.224"`). |
 | `[roles.znc]` | `enabled` (`true`), `backnet_ip` (`"10.10.10.223"`), `port` (`6697`), `datadir` (`"/var/lib/znc"`). |
-| `[roles.canary]` | `enabled` (`true`, required), `backnet_ip` (`"10.10.10.230"`, `limits_memory` (`"512MiB"`), `limits_cpu` (`"1"`), `limits_processes` (`256`): Incus limits set live by 07 (SR-29: a flood against a decoy can't take the host's memory, CPU or PIDs). |
+| `[roles.canary]` | `enabled` (`true`, required), `backnet_ip` (`"10.10.10.230"`), `hwaddr` (`"10:66:6a:76:63:01"`: its fixed MAC, set by 07; the firewall's canary rules match its IPv6 by it, SR-18; unique on the bridge, lowercase unicast), `limits_memory` (`"512MiB"`), `limits_cpu` (`"1"`), `limits_processes` (`256`): Incus limits set live by 07 (SR-29: a flood against a decoy can't take the host's memory, CPU or PIDs). |
 | `[roles.honey]` | `enabled` (`true`), `public_ip` (`"198.51.100.220"`), `honeynet_ip` (`"10.10.20.220"`), `dns_name` (`"sql"`, lure A record, `limits_memory` (`"512MiB"`), `limits_cpu` (`"1"`), `limits_processes` (`256`): Incus limits set live by 07 (SR-29: a flood against a decoy can't take the host's memory, CPU or PIDs). |
 
 ---

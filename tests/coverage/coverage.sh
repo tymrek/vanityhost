@@ -47,6 +47,10 @@ cleanup() {
   userdel -r "$U" 2>/dev/null || true
   ct www userdel -r "$U2" 2>/dev/null || true
   ct www sh -c "usermod -s /usr/sbin/nologin nobody" 2>/dev/null || true
+  ct www groupdel "vcp$$" 2>/dev/null || true
+  [[ -z ${ADMM+x} ]] || ct www gpasswd -M "$ADMM" adm >/dev/null 2>&1 || true
+  ct www gpasswd -A "" adm >/dev/null 2>&1 || true
+  ct logmon sh -c "rm -f $VH_LOGGING_REMOTE_DIR/*/vc-renamed-$$.log $VH_LOGGING_REMOTE_DIR/$VH_CT_WWW/defcon.log" 2>/dev/null || true
   rm -rf "$SSHTMP"
 }
 trap 'rc=$?; cleanup; (exit $rc); _lib_exit' EXIT
@@ -180,12 +184,30 @@ row 2b-sudo-ok host "NONE:root's own sudo is not scored (§2a)" "COMMAND=.*VC=$T
 row 2b-su host su-session:3 "\(to $U\)|session opened for user $U|su.*$U" "host: a real su" 'su -s /bin/true "$U"'
 row 2b-chpasswd host password-changed:3 "password changed for $U" "host: a real chpasswd" 'echo "$U:Vc$TAG-2" | chpasswd'
 row 2b-passwd host password-changed:3 "password.*'$U'|$U.*password|passwd.*$U" "host: a real passwd -l" 'passwd -l "$U" >/dev/null'
-want=$((want + 6))
+# defcon 0.7.1 (SR-06): su - / su -l is PAM service su-l
+row 2b-su-l host su-session:2 "su-l:session\): session opened for user root" "host: a real su - (login shell) to root" 'su - -c true'
+want=$((want + 7))
 # 3b-3d accounts in www
 row 3b-usermod-other www user-modified:2 "nobody" "www: a real usermod -s /bin/bash nobody (not an expected account)" 'ct www usermod -s /bin/bash nobody'
 row 3b-usermod-sudo www user-modified:2 "$U2.*sudo|sudo.*$U2" "www: a real usermod -aG sudo" 'ct www usermod -aG sudo "$U2"'
 row 3c-gpasswd www group-modified:2 "gpasswd.*$U2|$U2.*(sudo|adm)" "www: a real gpasswd -a USER adm" 'ct www gpasswd -a "$U2" adm >/dev/null'
 row 3c-groupmod www group-modified:4 "vcg$$|vch$$" "www: a real groupadd + groupmod -n" 'ct www groupadd "vcg$$" && ct www groupmod -n "vch$$" "vcg$$" && ct www groupdel "vch$$"'
+# defcon 0.7.1 (SR-06/07): the bypasses neon's verification found, each a real command,
+# each undone at once (the undo lines are scored too; the row wants the bypass's level)
+ADMM=$(ct www getent group adm | cut -d: -f4)
+row 3c-gpasswd-M www group-modified:2 "members of group adm set by" "www: a real gpasswd -M (adm's member list replaced, then put back)" \
+  'ct www gpasswd -M "$U2" adm >/dev/null && ct www gpasswd -M "$ADMM" adm >/dev/null'
+row 3c-gpasswd-A www group-modified:2 "administrators of group adm set by" "www: a real gpasswd -A (an administrator of adm, then none)" \
+  'ct www gpasswd -A "$U2" adm >/dev/null && ct www gpasswd -A "" adm >/dev/null'
+row 3c-groupadd-gid www group-modified:2 "name=vcp$$, GID=42" "www: a real groupadd -o -g 42 (a group on shadow's GID)" \
+  'ct www groupadd -o -g 42 "vcp$$" && ct www groupdel "vcp$$"'
+row 3b-usermod-gid www user-modified:2 "change user '$U2' GID" "www: a real usermod -g adm (primary group onto a privileged GID), then back" \
+  'ct www usermod -g adm "$U2" && ct www usermod -g "$U2" "$U2"'
+row 3b-usermod-unlock www user-modified:3 "unlock user '$U2'" "www: a real usermod -U (after a password and a lock)" \
+  'ct www usermod -p "\$6\$vc\$x" "$U2" && ct www usermod -L "$U2" && ct www usermod -U "$U2"'
+row 3b-chsh www user-modified:2 "changed user 'nobody' shell to '/bin/bash'" "www: a real chsh -s /bin/bash nobody (chsh was unhandled), then back" \
+  'ct www chsh -s /bin/bash nobody && ct www chsh -s /usr/sbin/nologin nobody'
+want=$((want + 6))
 row 3d-userdel www user-deleted:3 "delete user '$U2'" "www: a real userdel" 'ct www userdel "$U2"'
 want=$((want + 5))
 # 4 authorized_keys, 14 sensitive files (SR-05, 14-integrity): host auditd watches, also on
@@ -246,6 +268,41 @@ for c in canary honey; do
   else x=$(v6x "$c"); [[ -z $x ]] && ok "18-v6-$c-nd: nothing but $c itself answers IPv6 on its link" || bad "18-v6-$c-nd: IPv6 answers from: $x"; fi
 done
 want=$((want + 2))
+# SR-18/34 with a REAL IPv6 address (2026-12-09; the link-local rows above alone may be
+# vacuous): a decoy gives itself a ULA, as root in it could. The bridges have no IPv6
+# (disable_ipv6=1 on the host side), so the only IPv6 path is container to container across
+# the bridge: bridge isolate logs it (IN= the veth port) and defcon >= 0.7.1 scores any IPv6
+# source on a bridge as a container. Neighbour discovery is dropped there, so the probe uses a
+# static neighbour entry, as an attacker would.
+WWWMAC=$(ct www cat /sys/class/net/eth0/address 2>/dev/null)
+row 18-v6-ula-lateral host internal-blocked:2 "FWD-DROP:.*SRC=fd00:0766:0000:0000:0000:0000:0000:0030 " "canary with a real IPv6 address (ULA fd00:766::30, a static neighbour for www's MAC) -> www :22 across the bridge (SR-18, SR-34)" \
+  'ct canary sh -c "ip -6 addr add fd00:766::30/64 dev eth0 nodad && ip -6 neigh replace fd00:766::19 lladdr $WWWMAC dev eth0 nud permanent" && ct canary ip -6 -o addr show dev eth0 > "$SSHTMP/v6a"; ! ct canary timeout 4 bash -c "exec 3<>/dev/tcp/fd00:766::19/22" 2>/dev/null; ct canary sh -c "ip -6 neigh del fd00:766::19 dev eth0; ip -6 addr del fd00:766::30/64 dev eth0" 2>/dev/null; true' \
+  'grep -q "fd00:766::30/64" "$SSHTMP/v6a" && [[ -n $WWWMAC ]]'
+want=$((want + 1))
+# the honeypot (alone on its bridge) with a ULA, to the host's honeynet MAC: the host has no
+# IPv6 there, the kernel drops it before any rule (no line to score). Proof it was sent: honey's
+# tx counter; proof nothing passes: no answer, no kernel line, and the host's IPv6 state
+HNMAC=$(cat "/sys/class/net/$VH_HONEYNET_BRIDGE/address" 2>/dev/null)
+tx0=$(ct honey cat /sys/class/net/eth0/statistics/tx_packets 2>/dev/null); t6=$(date +%s)
+ct honey sh -c "ip -6 addr add fd00:766::20/64 dev eth0 nodad && ip -6 neigh replace fd00:766::1 lladdr $HNMAC dev eth0 nud permanent" 2>/dev/null
+ans=$(ct honey timeout 4 bash -c 'exec 3<>/dev/tcp/fd00:766::1/22 && echo open' 2>/dev/null)
+tx1=$(ct honey cat /sys/class/net/eth0/statistics/tx_packets 2>/dev/null)
+ct honey sh -c "ip -6 neigh del fd00:766::1 dev eth0; ip -6 addr del fd00:766::20/64 dev eth0" 2>/dev/null
+kl=$(journalctl -k --since "@$t6" --no-pager 2>/dev/null | grep -c 'SRC=fd00:0766:0000:0000:0000:0000:0000:0020')
+v6=$(cat "/proc/sys/net/ipv6/conf/$VH_HONEYNET_BRIDGE/disable_ipv6" "/proc/sys/net/ipv6/conf/$VH_BACKNET_BRIDGE/disable_ipv6" /proc/sys/net/ipv6/conf/all/forwarding 2>/dev/null | tr '\n' ' ')
+if [[ -z $HNMAC || -z $tx0 || -z $tx1 ]] || (( tx1 <= tx0 )); then bad "18-v6-ula-host: couldn't show the probe left honey (tx $tx0 -> $tx1): the check would prove nothing"
+elif [[ -n $ans || $kl -ne 0 || $v6 != "1 1 0 " ]]; then bad "18-v6-ula-host: IPv6 from honey's own ULA got somewhere (answer '$ans', kernel lines $kl, disable_ipv6 honeynet/backnet + forwarding: $v6)"
+else ok "18-v6-ula-host: honey's ULA probe to the host left honey ($((tx1 - tx0)) packets) and went nowhere (bridges disable_ipv6=1, forwarding 0)"; fi
+want=$((want + 1))
+# SR-15 end to end, and SR-33: a daemon that logs under a name defcon doesn't know (a real
+# systemd unit with its own SyslogIdentifier, on authpriv, as a renamed daemon would) raises
+# unknown-log-program; so does a program calling itself "defcon" anywhere but logmon (before
+# 0.7.1 dropped from every host). Their files on logmon are removed by cleanup.
+row 21-rename-guard host unknown-log-program:3 "vc-renamed-$$:" "host: a real unit logging as an unknown program (vc-renamed-$$)" \
+  'systemd-run -q --wait -p SyslogIdentifier="vc-renamed-$$" -p SyslogFacility=authpriv -p StandardOutput=journal echo "renamed daemon test"'
+row 21-own-www www unknown-log-program:3 " defcon: vc-own-$$" "www: a real unit logging as 'defcon' (only logmon's own defcon is dropped, SR-33)" \
+  'ct www systemd-run -q --wait -p SyslogIdentifier=defcon -p SyslogFacility=authpriv -p StandardOutput=journal echo "vc-own-$$"'
+want=$((want + 2))
 # 6-11, 17: host and container plumbing (SR-08)
 WGIF=$(wg show interfaces 2>/dev/null | awk '{print $1}')
 PK=$(wg genkey | wg pubkey)
@@ -283,9 +340,11 @@ if [[ -n $VIEWER && -f $VAK ]]; then
 else notrun 15c-vhview "vh-view refusal" "no viewer user"; fi
 want=$((want + 2))
 # 16 defcon stopped: what notices inside the repo? (SR-10)
-row 16-defcon-stop logmon service-stopped:2 "Stopped defcon|defcon\.service: Deactivated|Stopping defcon" "logmon: defcon stopped for 70 s (scored when defcon is back: its saved tail position; a defcon that stays down is still the dead-man's, SR-10)" \
-  'ct logmon systemctl stop defcon && sleep 70 && ct logmon grep -qx "defcon=inactive" "${VH_DEFCON_OUT_DIR:-/var/spool/logmon/defcon}/heartbeat"; hb=$?; ct logmon systemctl start defcon; echo "$hb" > "$SSHTMP/hb"; true'
-sed -i "\$s/\$/ (defcon-heartbeat reported inactive: $( [[ $(cat "$SSHTMP/hb" 2>/dev/null) == 0 ]] && echo yes || echo 'not found in the heartbeat file'))/" "$OUT"
+# SR-37: the heartbeat timer runs every 2 min, longer than the stop: the row runs the heartbeat
+# once itself (the unit the timer starts) after the stop, and checks the timer is still active
+row 16-defcon-stop logmon service-stopped:2 "Stopped defcon|defcon\.service: Deactivated|Stopping defcon" "logmon: defcon stopped for 30 s, the heartbeat run once meanwhile: it must report defcon=inactive, its timer still active (scored when defcon is back: its saved tail position; a defcon that stays down is still the dead-man's, SR-10)" \
+  'ct logmon systemctl stop defcon && sleep 30 && ct logmon systemctl start defcon-heartbeat.service && ct logmon grep -qx "defcon=inactive" "${VH_DEFCON_OUT_DIR:-/var/spool/logmon/defcon}/heartbeat"; hb=$?; ct logmon systemctl is-active -q defcon-heartbeat.timer; tm=$?; ct logmon systemctl start defcon; echo "$hb $tm" > "$SSHTMP/hb"; true' \
+  'test "$(cat "$SSHTMP/hb")" = "0 0"'
 want=$((want + 1))
 # 18 silence: the 15-minute timeouts are unit-tested in defcon; the lines' arrival is checked here
 row 18-heartbeat www VERIFY:SR-08 "heartbeat" "www: heartbeat lines arriving (the silence timeouts: defcon unit tests)" 'ct www systemctl start heartbeat.service'

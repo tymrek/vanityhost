@@ -104,7 +104,7 @@ def bind_list(items):
 # [defcon].ignore_programs when the config has none: the same list, with its reasons, as
 # config.example.toml (SR-15)
 DEFCON_IGNORE_PROGRAMS = ["runuser", "systemd-logind", "(systemd)", "(sd-pam)", "unix_chkpwd", "honey-untrusted",
-                          "CRON", "polkitd"]   # polkitd: its start-up lines (an authorization goes through pkexec, not ignored); CRON: cron's own session lines (pam_unix(cron:session)); cron job changes are audit watches (14-integrity)
+                          "CRON", "polkitd", "addgroup"]   # addgroup: adduser's wrapper; the groupadd lines it runs are scored   # polkitd: its start-up lines (an authorization goes through pkexec, not ignored); CRON: cron's own session lines (pam_unix(cron:session)); cron job changes are audit watches (14-integrity)
 
 
 def toml_list(items):
@@ -243,6 +243,7 @@ def build(cfg, serial):
         pub_defs.append(("IP_WWW", r("roles.www.public_ip"), "www: Caddy"))
     pub_defs.append(("IP_WG", r("wireguard.endpoint_ip"), "WireGuard endpoint"))
     back_defs = [(n.upper(), r(f"roles.{n}.backnet_ip")) for n in ("www", "ns", "znc", "logmon", "canary") if on(n)]
+    back_defs.append(("CANARY_MAC", g("roles.canary.hwaddr", C.CANARY_HWADDR)))   # SR-18
     if on("honey"):
         back_defs.append(("HONEY", r("roles.honey.honeynet_ip")))
     secondaries_dns = list(dict.fromkeys(r("dns.transfer_from") + r("dns.notify_to"))) if on("ns") else []
@@ -252,12 +253,21 @@ def build(cfg, serial):
     # the internal canary may reach logmon:514 (bridged, `bridge isolate`) and DHCP on the
     # host; anything else it sends is CANARY-OUT (defcon: canary-egress) and dropped
     canary_out = f'limit rate {fw("honey_out_log_per_sec")}/second log prefix "CANARY-OUT: " level info'
+    # SR-18: and over IPv6, known by its fixed MAC (the bridges have no IPv6, so any address it
+    # has it gave itself); its link-local neighbour discovery and MLD dropped unlogged
+    c6 = f'iifname "{backnet_bridge}" ether saddr $CANARY_MAC meta nfproto ipv6'
     inp_canary = ["ip saddr $CANARY udp dport 67 accept                     # the canary's DHCP renewals",
                   f"ip saddr $CANARY {canary_out}",
-                  "ip saddr $CANARY drop"]
+                  "ip saddr $CANARY drop",
+                  f"{c6} meta pkttype != unicast drop",
+                  f"{c6} {canary_out}",
+                  f"{c6} drop"]
     fwd_canary = ["ip saddr $CANARY tcp flags & (syn|ack) != syn drop    # canary stale TCP replies: no page",
                   f"ip saddr $CANARY {canary_out}",
-                  "ip saddr $CANARY drop"]
+                  "ip saddr $CANARY drop",
+                  f"{c6} tcp flags & (syn|ack) != syn drop",
+                  f"{c6} {canary_out}",
+                  f"{c6} drop"]
     if on("honey"):
         # the honeypot gets DHCP from the host (its fixed lease) and nothing else: no DNS
         # (the honeynet has dns.mode=none: SR-16), and every other packet to the host is
@@ -536,7 +546,14 @@ def build(cfg, serial):
                                          "d2_repeat_minutes", "d2_escalate_minutes",
                                          "d1_repeat_minutes", "ack_poll_seconds", "keep_days")},
         defcon_honey_out_ignore_ports=toml_list(d("honey_out_ignore_ports")),
-        defcon_ignore_programs=toml_wrapped(g("defcon.ignore_programs", DEFCON_IGNORE_PROGRAMS)),
+        # 0.7.1 (SR-33): "host:program" entries are ignored only from that host; the
+        # honeypot's quarantine program only from the honeypot
+        defcon_ignore_programs=toml_wrapped(g("defcon.ignore_programs", [
+            f"{C.ct_name(cfg, 'honey')}:{p}" if p == "honey-untrusted" else p for p in DEFCON_IGNORE_PROGRAMS])),
+        # 0.7.1: logmon's own source name (SR-33: only its defcon lines are dropped) and the
+        # container bridges (SR-34: an IPv6 FWD-DROP from one is a container)
+        defcon_self_name=C.ct_name(cfg, "logmon"),
+        defcon_bridges=toml_list([backnet_bridge] + ([honey_bridge] if on("honey") else [])),
         # 11-backup: the pull user's completed sessions are the pulls (defcon >= 0.4.4)
         defcon_backup=[
             "# backup-overdue: no completed pull by this user for this long (defcon >= 0.4.4)",

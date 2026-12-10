@@ -93,35 +93,9 @@ viewer_user() {
     say "WARNING: no ${KEYS_SRC:-[viewers].authorized_keys_file}: $VU exists but nobody can log in as it"
     : > "$WORK/authorized_keys"
   else
-    python3 -I - "$KEYS_SRC" "$WORK/authorized_keys" <<'PY' || fail "$KEYS_SRC: not usable (see above)"
-import re, sys
-src, out = sys.argv[1:3]
-keys, bad = [], 0
-for n, line in enumerate(open(src), 1):
-    line = line.strip()
-    if not line or line.startswith("#"):
-        continue
-    m = re.match(r"^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com)\s+([A-Za-z0-9+/=]+)(\s+.*)?$", line)
-    if not m:
-        print(f"line {n}: not a bare public key (options are added here, not taken from the file)", file=sys.stderr)
-        bad += 1
-        continue
-    if m.group(1) == "ssh-rsa":   # SR-26: no short RSA keys (ed25519 or a security key preferred)
-        import base64, struct
-        b, parts = base64.b64decode(m.group(2) + "=="), []
-        while b and len(parts) < 3:
-            (k,), b = struct.unpack(">I", b[:4]), b[4:]
-            parts.append(b[:k]); b = b[k:]
-        bits = len(parts[2].lstrip(b"\0")) * 8 if len(parts) == 3 else 0
-        if bits < 3072:
-            print(f"line {n}: an RSA key of {bits} bits: use ed25519 (or RSA >= 3072)", file=sys.stderr)
-            bad += 1
-            continue
-    keys.append(f'restrict,command="/usr/local/bin/vh-view" {m.group(1)} {m.group(2)}{m.group(3) or ""}')
-if bad:
-    sys.exit(1)
-open(out, "w").write("".join(k + "\n" for k in keys))
-PY
+    # SR-26/35: one validated parser (lib/sshkeys.py) for 08, 09 and 11
+    python3 -I -B "$ROOT/lib/sshkeys.py" 'restrict,command="/usr/local/bin/vh-view"' "$KEYS_SRC" "$WORK/authorized_keys" ||
+      fail "$KEYS_SRC: not usable (see above)"
   fi
   local ak=$home/.ssh/authorized_keys
   if [[ -f $ak ]] && cmp -s "$WORK/authorized_keys" "$ak" && [[ $(stat -c '%U %G %a' "$ak") == "root root 644" ]]; then

@@ -39,7 +39,12 @@ aide_overdue_hours = @@{defcon_aide_overdue}
 honey_out_ignore_ports = @@{defcon_honey_out_ignore_ports}
 # 0.6.0 (SR-15): programs that log but carry no signal ([defcon].ignore_programs); any other
 # program no rule handles is unknown-log-program (DEFCON 3)
+# ("host:program": only from that host, defcon >= 0.7.1)
 ignore_programs = @@{defcon_ignore_programs}
+# defcon >= 0.7.1: logmon's own source name (only its defcon lines are dropped, SR-33) and the
+# container bridges (an IPv6 FWD-DROP that came in on one is a container, SR-34)
+self_name = "@@{defcon_self_name}"
+bridges = @@{defcon_bridges}
 
 # Request URI substrings (lowercase) that mark a probe.
 @@{defcon_attack_paths}

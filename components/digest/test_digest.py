@@ -282,8 +282,11 @@ def main():
         r = run(d, base)
         (ok if r.returncode == 0 and "**integrity: STALE (last AIDE run 40 h ago" in r.stdout else bad)("integrity: a 40-hour-old aide.json -> STALE, in bold")
         os.remove(aj)
+        # SR-36: an apostrophe in a path rsync -e carries is a config error, before any pull
+        r = run(d, base + 'ssh_key = "/tmp/it\'s a key"\n')
+        (ok if r.returncode != 0 and "quotes, backslashes and control characters" in r.stderr else bad)("an apostrophe in ssh_key: config error (SR-36)")
     srv.shutdown()
-    count_ok(22)
+    count_ok(23)
     if FAILED:
         print(f"FAILED: {len(FAILED)}")
         return 1

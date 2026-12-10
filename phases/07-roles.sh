@@ -372,6 +372,8 @@ canary_net() { # provision | live
   local c=$VH_CT_CANARY
   [[ $(incus list "$c" -f csv -c s) != RUNNING ]] || incus stop "$c" >/dev/null
   [[ -n $(incus config device get "$c" eth0 type 2>/dev/null || true) ]] || incus config device override "$c" eth0 >/dev/null
+  # SR-18: its fixed MAC, which the firewall's IPv6 canary rules match
+  incus config device set "$c" eth0 "hwaddr=$VH_ROLES_CANARY_HWADDR" || fail "canary: could not set hwaddr $VH_ROLES_CANARY_HWADDR"
   if [[ $1 == provision ]]; then
     incus config device set "$c" eth0 "network=$VH_BACKNET_BRIDGE" "ipv4.address=" ||
       { incus start "$c" >/dev/null 2>&1 || true; fail "canary: could not drop its static address"; }
@@ -425,9 +427,15 @@ role_canary() {
     unchanged "canary: OpenCanary $VH_HONEY_VERSION venv = $VH_HONEY_CONSTRAINTS (Python 3.13)"
   fi
   no_pip_cache "$c"
+  if [[ $(incus config device get "$c" eth0 hwaddr 2>/dev/null || true) != "$VH_ROLES_CANARY_HWADDR" ]]; then
+    canary_net live   # restarts it with the fixed MAC (SR-18)
+    changed "canary: eth0 hwaddr $VH_ROLES_CANARY_HWADDR (the firewall's IPv6 canary rules)"
+  fi
   [[ $(incus config device get "$c" eth0 network) == "$VH_BACKNET_BRIDGE" &&
-     $(incus config device get "$c" eth0 ipv4.address) == "$ip" ]] || fail "canary: eth0 is not on $VH_BACKNET_BRIDGE at $ip"
-  unchanged "container $c: eth0 $VH_BACKNET_BRIDGE $ip"
+     $(incus config device get "$c" eth0 ipv4.address) == "$ip" &&
+     $(ct_x "$c" cat /sys/class/net/eth0/address) == "$VH_ROLES_CANARY_HWADDR" ]] ||
+    fail "canary: eth0 is not on $VH_BACKNET_BRIDGE at $ip with MAC $VH_ROLES_CANARY_HWADDR"
+  unchanged "container $c: eth0 $VH_BACKNET_BRIDGE $ip $VH_ROLES_CANARY_HWADDR"
 
   local t
   for t in apt-daily.timer apt-daily-upgrade.timer; do

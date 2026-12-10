@@ -56,7 +56,19 @@ pub struct Config {
     pub expected_sudo: Vec<ExpectedSudo>,
     /// 0.6.0 (SR-15): programs that log but carry no security signal. Any program neither
     /// handled by a rule (rules::HANDLED_PROGRAMS) nor listed here is unknown-log-program.
+    /// Entries are a program name (ignored from every host) or "host:program" (0.7.1, SR-33:
+    /// only from that host, e.g. "honey:honey-untrusted").
     pub ignore_programs: Vec<String>,
+    /// logmon's own log-source name (0.7.1, SR-33): defcon's own lines are dropped only from
+    /// this host; a "defcon" line from any other host is input like any other.
+    pub self_name: String,
+    /// GIDs whose use pages like GID 0 (0.7.1, SR-06/07): a group created or moved onto one,
+    /// an account's primary group set to one. Debian's static root 0, adm 4, disk 6, kmem 15,
+    /// sudo 27, shadow 42, staff 50; add dynamic ones (incus-admin) per host.
+    pub privileged_gids: Vec<u32>,
+    /// The container bridges (0.7.1, SR-34): an IPv6 FWD-DROP that came in on one of them (or
+    /// on a veth port of one) is a container, whatever its address (the bridges have no IPv6).
+    pub bridges: Vec<String>,
     /// The host's own log-source name (srchost.json, [host].hostname): the only source a disk
     /// CLEAR is accepted from (0.5.0). "" = no CLEAR is ever accepted.
     pub host_name: String,
@@ -153,6 +165,9 @@ impl Default for Config {
             expected_groups: Vec::new(),
             expected_sudo: Vec::new(),
             ignore_programs: Vec::new(),
+            self_name: "logmon".into(),
+            privileged_gids: vec![0, 4, 6, 15, 27, 42, 50],
+            bridges: s(&["incusbr0", "honeynet"]),
             host_name: String::new(),
             disk_overdue_minutes: 0,
             updates_overdue_hours: 0,

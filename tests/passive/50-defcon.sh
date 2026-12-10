@@ -33,12 +33,15 @@ fi
 known=$(ct logmon runuser -u defcon -- /usr/local/bin/defcon --config /etc/defcon/defcon.toml --programs 2>/dev/null | awk '{print $2}')
 # file names are program names, except the honeypot's quarantine file honey/untrusted.log,
 # whose lines carry the program honey-untrusted (10-receive.conf's Quarantine template)
+# defcon >= 0.7.1 (SR-33): an ignore entry is "program" (every host) or "host:program"; each
+# file is checked as host:program against both forms
 progs=$(ct logmon find "$VH_LOGGING_REMOTE_DIR" -mindepth 2 -maxdepth 2 -name '*.log' -mmin -1440 -printf '%P\n' 2>/dev/null |
-  sed 's|^honey/untrusted\.log$|honey/honey-untrusted.log|; s|^.*/||; s/\.log$//' | sort -u)
+  sed 's|^\([^/]*\)/untrusted\.log$|\1/honey-untrusted.log|; s|/|:|; s/\.log$//' | sort -u)
 if [[ $(wc -l <<<"$known") -lt 10 ]]; then bad "defcon --programs gave $(grep -c . <<<"$known") names (a defcon < 0.6.0?): the rename guard can't be checked"
 elif [[ -z $progs ]]; then bad "no program logged into $VH_LOGGING_REMOTE_DIR in 24 h: nothing to check"
 else
-  unk=$(grep -vxF -f <(printf '%s\n' "$known") <<<"$progs" | tr '\n' ' ')
+  unk=$(while IFS= read -r hp; do
+      grep -qxF -e "${hp#*:}" -e "$hp" <<<"$known" || printf '%s ' "$hp"; done <<<"$progs")
   [[ -z $unk ]] && ok "rename guard: all $(wc -l <<<"$progs") programs logging to logmon are known to defcon" ||
     bad "programs no defcon rule handles and not in ignore_programs: $unk(docs/runbook.md#unknown-log-program)"
 fi

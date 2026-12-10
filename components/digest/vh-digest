@@ -86,6 +86,11 @@ def load_config(path):
         raise ConfigError(f"{path}: no such file")
     for k in ("ssh_key", "known_hosts", "local_dir", "digest_dir", "webhook_file", "backup_state_file"):
         cfg[k] = os.path.expanduser(cfg[k]) if cfg[k] else ""
+    # SR-36: these paths go into rsync -e, whose own tokenizer doesn't undo shell quoting: a
+    # quote or a control character can't be passed safely, so it is refused here
+    for k in ("ssh_key", "known_hosts"):
+        if any(c == "'" or c == '"' or c == "\\" or ord(c) < 32 or ord(c) == 127 for c in cfg[k]):
+            raise ConfigError(f"{k}: quotes, backslashes and control characters aren't allowed in the path ({cfg[k]!r}): rename the file")
     llm["api_key_file"] = os.path.expanduser(llm["api_key_file"]) if llm["api_key_file"] else ""
     if llm["provider"] not in PROVIDERS:
         raise ConfigError(f"[llm].provider {llm['provider']!r}: one of {', '.join(PROVIDERS)}")

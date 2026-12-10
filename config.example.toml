@@ -119,6 +119,8 @@ datadir    = "/var/lib/znc"
 [roles.canary]                      # internal canary: OpenCanary on the backnet. REQUIRED, like logmon
 enabled    = true                   # config.py check fails if false: the canary can't be removed
 backnet_ip = "10.10.10.230"
+# hwaddr = "10:66:6a:76:63:01"     # its fixed MAC (SR-18): the firewall's canary rules match its
+                                    # IPv6 by it (an address it may give itself); unique on the bridge
 # no public address, no forward: reachable from the backnet and the WireGuard side only.
 # It may reach only logmon:514 (and DHCP on the host); anything else is CANARY-OUT.
 # limits_memory = "512MiB"          # Incus limits (SR-29): what a flood against a decoy can take
@@ -344,11 +346,14 @@ ignore_programs = [
   "(sd-pam)",         # its PAM helper
   "unix_chkpwd",      # PAM's password helper: every failure is also logged, and scored, by
                       # the program that asked (sudo, su, sshd)
-  "honey-untrusted",  # 10-receive.conf's quarantine: honeynet lines claiming another name
+  "honey:honey-untrusted",  # 10-receive.conf's quarantine: honeynet lines claiming another
+                      # name. "host:program" (defcon >= 0.7.1, SR-33): ignored from that host only
   "CRON",             # cron's own session lines (pam_unix(cron:session)); a cron job change is
                       # an audit watch (14-integrity: file-changed), not a CRON line
   "polkitd",          # polkit's start-up lines (canary: samba pulls it in); an authorization
                       # it grants is pkexec's line, which is not ignored
+  "addgroup",         # adduser's wrapper ("Adding group ..."); the groupadd lines it runs are
+                      # scored (group-modified)
 ]
 # Probe and crawler lists (defcon >= 0.1). Production relies on defcon's built-in lists;
 # written explicitly here (decision 1). Lowercase substrings.

@@ -27,6 +27,9 @@ DISK_DEFAULTS = {"enabled": True, "interval": "15min", "du_interval_minutes": 60
                  "inode_warn_pct": 80, "inode_crit_pct": 90, "clear_hysteresis_pct": 5,
                  "projected_crit_days": 7, "projected_clear_days": 14, "trend_window_days": 14,
                  "fast_fill_min_mb": 256, "extra_mounts": [], "overdue_minutes": 60, "container_warn_mb": {}}
+# SR-18: the canary's fixed MAC address (Incus's 10:66:6a prefix): the firewall knows its IPv6
+# by it (an address it may give itself), so the canary rules hold for both families
+CANARY_HWADDR = "10:66:6a:76:63:01"
 REQUIRED_ROLES = ("logmon", "canary")   # can't be disabled: logging/alerting, the internal canary
 PUBLIC_ROLES = ("www", "ns", "honey")
 DOC_NETS = [ipaddress.ip_network(n) for n in
@@ -355,6 +358,9 @@ def check(cfg):
         else:
             row("PASS", "config.honey.ports", " ".join(str(p) for _, p in sorted(ports, key=lambda x: x[1])))
 
+    hw = opt(cfg, "roles.canary.hwaddr", CANARY_HWADDR)
+    if not (isinstance(hw, str) and re.fullmatch(r"[0-9a-f]{2}(:[0-9a-f]{2}){5}", hw) and int(hw[:2], 16) & 1 == 0):
+        row("FAIL", "config.canary", f"[roles.canary].hwaddr {hw!r}: a unicast MAC address, lowercase (e.g. {CANARY_HWADDR})")
     # ---- the canary: Samba (the share) and an HTTP login page are what it is built around
     cs = opt(cfg, "canary.services", {})
     miss = [x for x in ("smb", "http") if x not in cs]
@@ -602,6 +608,7 @@ def env(cfg):
     hs = opt(cfg, "honey.services", {})
     out["VH_HONEY_PORTS"] = " ".join(str(p) for p in sorted(v["port"] for v in hs.values() if v.get("enabled")))
     out["VH_CANARY_PORTS"] = " ".join(str(p) for p in canary_ports(cfg))
+    out["VH_ROLES_CANARY_HWADDR"] = opt(cfg, "roles.canary.hwaddr", CANARY_HWADDR)
     pub = [opt(cfg, "uplink.host_ip"), opt(cfg, "wireguard.endpoint_ip")]
     pub += [opt(cfg, f"roles.{r}.public_ip") for r in PUBLIC_ROLES if r in roles]
     out["VH_PUBLIC_IPS"] = " ".join(p for p in pub if p)

@@ -100,9 +100,15 @@ case1() {
   run incus exec znc -- useradd --no-create-home --shell /usr/sbin/nologin "vh$tag" >/dev/null 2>&1 || true
   alert "$t0" "user-added" && ok "useradd in znc -> DEFCON 2 user-added" || bad "no user-added"
   run incus exec znc -- userdel "vh$tag" >/dev/null 2>&1 || true
-  # untrusted ssh login line
-  run logger -p auth.info -t sshd "Accepted publickey for mallory from 203.0.113.9 port 4444 ssh2: ED25519 SHA256:test" >/dev/null
-  alert "$t0" "ssh-login-untrusted" && ok "sshd Accepted from 203.0.113.9 -> DEFCON 1 ssh-login-untrusted" || bad "no ssh-login-untrusted"
+  # a REAL untrusted SSH login (2026-12-09: was a forged `logger -t sshd` line, and Debian 13
+  # logs logins as sshd-session): the admin with a throwaway key forced to /bin/true, from the
+  # host's own public address (not trusted; it arrives over lo), the key removed again
+  run bash -c 'set -e; a=$(getent passwd "$1" | cut -d: -f6)/.ssh/authorized_keys; k=$(mktemp -d)
+    ssh-keygen -q -t ed25519 -N "" -f "$k/k"; cp -p "$a" "$k/ak"
+    printf "restrict,command=\"/bin/true\" %s\n" "$(cat "$k/k.pub")" >> "$a"
+    ssh -i "$k/k" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -b "$2" "$1@$2" true && rc=0 || rc=$?
+    cp -p "$k/ak" "$a"; rm -rf "$k"; exit $rc' _ "$ADMIN" "$IP" >/dev/null 2>&1 && ok "a real SSH login as $ADMIN from $IP (untrusted)" || bad "the real untrusted SSH login failed: the next check would prove nothing"
+  alert "$t0" "ssh-login-untrusted" && ok "the real login from $IP -> DEFCON 1 ssh-login-untrusted" || bad "no ssh-login-untrusted"
   out=$(run incus exec logmon -- sh -c "journalctl -u defcon --since @$t0 -o cat --no-pager | grep -E '^\\[dry-run ntfy' " 2>&1) || true
   printf '%s\n' "$out" | cut -c1-150 | indent
   # the case raised several alerts above, so an empty journal read means the read failed

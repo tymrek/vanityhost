@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # test-defcon-050.sh: defcon 0.5.0 in the lab, from snapshot 10-selftest; defcon runs with
 # --dry-run (alerts are read from its journal in logmon). Test lines are REAL forwarded log
-# lines (logger on the host -> rsyslog -> logmon), never written into logmon's files by hand.
+# lines (real commands on the host -> rsyslog -> logmon), never written into logmon's files by hand.
 #
 # usage: lab/test-defcon-050.sh [CASE...]     (default: all)
 #   1  persistent tail positions (docs/design/container-updates.md §3): offsets.json is
@@ -107,8 +107,10 @@ seen() { # T PATTERN
   done
   return 1
 }
-# a real useradd line from the host (authpriv: forwarded to logmon), an unexpected account
-uline() { run logger -p authpriv.info -t useradd "new user: name=$1, UID=1999, GID=1999, home=/home/$1, shell=/bin/bash, from=/dev/pts/9"; }
+# a REAL useradd on the host (2026-12-09: was a `logger -t useradd` line): an unexpected
+# account with a login shell, forwarded on authpriv to logmon, deleted again at once (its
+# userdel line is a separate program, user-deleted 3, and doesn't change these checks)
+uline() { run sh -c 'useradd --no-create-home --shell /bin/bash "$1" && userdel "$1"' _ "$1"; }
 # wait until TEXT is in logmon's file for the host's useradd log (or FILE)
 landed() { # TEXT [FILE]
   local f=${2:-$RDIR/$HOSTNAME_/useradd.log} i

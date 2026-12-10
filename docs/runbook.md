@@ -94,7 +94,9 @@ public honeypot is for the internet.
 **Fires:** the bridge isolation table dropped a **unicast** packet between containers
 (`FWD-DROP` with a container source): DEFCON 2. Since 0.6.0 also: a container sent the
 **host itself** something other than DHCP and DNS (the input chain, SR-09), and any IPv6
-link-local source (the bridges have no IPv6, so only a container can send one: SR-18).
+link-local source (the bridges have no IPv6, so only a container can send one: SR-18), and
+since 0.7.1 any IPv6 source that came in on a container bridge or one of its veth ports, a
+ULA or global address a container gave itself included (SR-34; `[defcon].bridges`).
 From a WireGuard source (a peer on a host port other than SSH) it is DEFCON 3.
 Multicast and broadcast never count (dropped unlogged).
 **Means:** a container tried to reach another container (or port) it may not — lateral
@@ -163,7 +165,13 @@ phases' own (`[[expected_groups]]`: the admin user in `sudo`, `defcon` in `adm`)
 the expected value (08-defcon setting spool's home) is DEFCON 4. Since 0.6.0 (SR-07) also
 for **any other account**: a login shell (not `nologin`/`false`), a home under `/root`, or
 UID 0 is DEFCON 2 (`usermod -s /bin/bash nobody` is a classic backdoor); its other changes
-(a rename, another UID) DEFCON 4.
+(a rename, another UID) DEFCON 4. Since 0.7.1 (the 2026-12-09 verification, SR-06/07): the
+non-login shells are matched exactly (`/usr/sbin/nologin`, `/sbin/nologin`, `/bin/false`,
+`/usr/bin/false`; `/tmp/nologin` is a login shell); `chsh` is scored like `usermod -s`; a
+primary group moved onto a privileged GID (`usermod -g 0|sudo|adm|shadow…`,
+`[defcon].privileged_gids`) is DEFCON 2 for any account; `usermod -U` (unlock) is DEFCON 2 on
+root or an expected account, 3 on others; a home set to another expected account's home is
+DEFCON 2; any other field (expiry, a lock) DEFCON 4 — recorded, never silent.
 **Do:** `journalctl -t usermod` and `getent passwd <name>` / `id <name>` where it happened.
 Not your change: treat as compromise of that host or container.
 
@@ -172,7 +180,11 @@ Not your change: treat as compromise of that host or container.
 **Fires (defcon ≥ 0.6.0):** `gpasswd`, `groupadd`, `groupmod` or `groupdel` changed a group
 (SR-06). **DEFCON 2:** an account added to a privileged group (`sudo`, `root`, `shadow`,
 `adm`, `incus`, `incus-admin`, …) that isn't in `[[expected_groups]]`, a group renamed to or
-from a privileged name or given GID 0, a new group with GID 0, a privileged group deleted.
+from a privileged name or given a privileged GID, a new group on a privileged GID (0 until
+0.7.1; since then any of `[defcon].privileged_gids`: `groupadd -o -g 27` aliases sudo), a
+privileged group deleted; since 0.7.1 also a privileged group's member list replaced with an
+unexpected member (`gpasswd -M`), an administrator set (`gpasswd -A`) or a group password set
+(`gpasswd <group>`: anyone with it can `newgrp` into the group).
 **DEFCON 4:** anything else (a package's new system group, a member removed).
 **Do:** `journalctl -t gpasswd -t groupadd -t groupmod -t groupdel` and `getent group <g>`
 where it happened. A privileged membership you didn't make: treat as compromise of that host
@@ -191,7 +203,8 @@ lock it (`usermod -p '*' <user>`), find who set it.
 
 ## su-session
 
-**Fires (defcon ≥ 0.6.0):** `su` opened a session (SR-06). **DEFCON 2** to root, **DEFCON 3**
+**Fires (defcon ≥ 0.6.0):** `su` opened a session (SR-06; since 0.7.1 also `su -` / `su -l`,
+PAM service `su-l`, which 0.6.0 missed). **DEFCON 2** to root, **DEFCON 3**
 to any other user; a failed `su` is DEFCON 3. vanityhost never uses `su` (the phases use
 `runuser`, which logs nothing here).
 **Do:** `journalctl -t su`: who, to whom, from which session. Not you: who has a shell there?
@@ -610,7 +623,10 @@ A zone transfer or NOTIFY failed (named's log via dnscheck). Same checks as
 **Fires (defcon ≥ 0.6.0, DEFCON 3):** a program logs into logmon that no defcon rule handles
 and `[defcon].ignore_programs` doesn't list (SR-15, the rename guard; keyed `host:program`,
 so each pair raises once per `suppress_hours`). The self-test (50-defcon) fails on the same
-condition over the last 24 h.
+condition over the last 24 h. Since 0.7.1 (SR-33) an ignore entry can be `host:program`
+(ignored from that host only: the default has `honey:honey-untrusted`), and only logmon's
+own `defcon` lines are dropped (`[defcon].self_name`): a program calling itself `defcon`
+anywhere else is unknown-log-program.
 **Means:** a daemon renamed by an upgrade (Debian 13's `sshd` → `sshd-session` made defcon
 blind to logins until 0.4.5), or a new service. Either way defcon reads nothing from it now.
 **Do:** `incus exec logmon -- tail /var/log/remote/<host>/<program>.log`. A renamed daemon
@@ -902,10 +918,12 @@ in the host's auth log (`journalctl -t vh-view`, auth.warning), forwarded to log
 viewer user (09-viewers) asked for something other than one of the six viewers with their
 own arguments.
 
-**Severity** (defcon ≥ 0.6.0, rule `vh-view-refused`, SR-01): **DEFCON 4** for a plain
-mismatch from a trusted address (a viewer name or flag this host doesn't have); **DEFCON 2**
-for probing (an empty request, characters vh-view refuses, a shell tool like `id` or `bash`)
-or any request from an untrusted address. Before 0.6.0 nothing scored it. Since SR-21 the viewer user is admitted only from the WireGuard network (`AllowUsers viewer@<wg net>`), so a request comes from a peer address: DEFCON 2 there means probing, or a peer address outside defcon's `trusted` (a customer's peer, P2). It means one of:
+**Severity** (defcon ≥ 0.6.0, rule `vh-view-refused`, SR-01): **DEFCON 4** for a request
+from a trusted address that is one of the six viewers with arguments it accepts (so a viewer
+this host doesn't have: `weblog [-w] [-n N]`, `scopelog|honeylog|defconlog [-n N]`,
+`attackcheck [N]`, `dnscheck`); **DEFCON 2** for anything else (since 0.7.1 an allowlist:
+`incus`, `systemctl`, `ps`, `scopelog -w`, an empty request, odd characters) or any request
+from an untrusted address. Before 0.6.0 nothing scored it. Since SR-21 the viewer user is admitted only from the WireGuard network (`AllowUsers viewer@<wg net>`), so a request comes from a peer address: DEFCON 2 there means probing, or a peer address outside defcon's `trusted` (a customer's peer, P2). It means one of:
 
 1. **A client mismatch** (most common): a clusterwatch version that sends a command or flag
    this host's vh-view doesn't know, or a typo in a manual `ssh viewer@… <command>`.

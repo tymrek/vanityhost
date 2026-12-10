@@ -56,36 +56,9 @@ pull_access() {
   fi
   [[ -f $PKEYS ]] || fail "[defcon].pull_authorized_keys_file $PKEYS not found on the host"
   [[ $PU =~ ^[a-z_][a-z0-9_-]{0,30}$ ]] || fail "[defcon].pull_user '$PU': not a valid user name"
-  python3 -I - "$PKEYS" "$WORK/pull_keys" "$OUT" <<'PY' || fail "$PKEYS: not usable (see above)"
-import re, sys
-src, out, root = sys.argv[1:4]
-keys, bad = [], 0
-for n, line in enumerate(open(src), 1):
-    line = line.strip()
-    if not line or line.startswith("#"):
-        continue
-    m = re.match(r"^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com)\s+([A-Za-z0-9+/=]+)(\s+.*)?$", line)
-    if not m:
-        print(f"line {n}: not a bare public key (options are added here, not taken from the file)", file=sys.stderr)
-        bad += 1
-        continue
-    if m.group(1) == "ssh-rsa":   # SR-26: no short RSA keys (ed25519 or a security key preferred)
-        import base64, struct
-        b, parts = base64.b64decode(m.group(2) + "=="), []
-        while b and len(parts) < 3:
-            (k,), b = struct.unpack(">I", b[:4]), b[4:]
-            parts.append(b[:k]); b = b[k:]
-        bits = len(parts[2].lstrip(b"\0")) * 8 if len(parts) == 3 else 0
-        if bits < 3072:
-            print(f"line {n}: an RSA key of {bits} bits: use ed25519 (or RSA >= 3072)", file=sys.stderr)
-            bad += 1
-            continue
-    keys.append(f'restrict,command="/usr/bin/rrsync -ro {root}" {m.group(1)} {m.group(2)}{m.group(3) or ""}')
-if bad or not keys:
-    print("no usable key" if not bad else "", file=sys.stderr)
-    sys.exit(1)
-open(out, "w").write("".join(k + "\n" for k in keys))
-PY
+  # SR-26/35: one validated parser (lib/sshkeys.py) for 08, 09 and 11
+  python3 -I -B "$ROOT/lib/sshkeys.py" --need-one "restrict,command=\"/usr/bin/rrsync -ro $OUT\"" "$PKEYS" "$WORK/pull_keys" ||
+    fail "$PKEYS: not usable (see above)"
   # rrsync is a Python script and Debian's rsync only suggests python3: without it the forced
   # command fails ("/usr/bin/rrsync: not found") and every pull with it
   ct_pkg "$C" openssh-server rsync python3 || true
