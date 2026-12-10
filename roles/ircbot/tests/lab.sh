@@ -59,11 +59,11 @@ else:
 text += f'''
 [roles.ircbot]
 enabled          = true
-backnet_ip       = "10.110.10.241"
-private_cidr     = "10.110.31.0/29"
-private_host_ip  = "10.110.31.1"
-private_ip       = "10.110.31.2"
-fetch_private_ip = "10.110.31.3"
+backnet_ip       = "10.110.10.225"
+private_cidr     = "10.110.30.0/29"
+private_host_ip  = "10.110.30.1"
+private_ip       = "10.110.30.2"
+fetch_private_ip = "10.110.30.3"
 
 [ircbot]
 binary_file         = "/root/ircbot-bin"
@@ -72,7 +72,7 @@ fetch_binary_file   = "/root/ircbot-fetch-bin"
 fetch_binary_sha256 = "{fsha}"
 znc_host            = "{znc_ip}"
 bot_nick            = "labbot"
-bot_channels        = "#lab"
+bot_channels        = ["#lab"]
 '''
 tomllib.loads(text)
 open(dst, "w", encoding="utf-8").write(text)
@@ -82,10 +82,11 @@ r=$(python3 -I lib/config.py check "$SCR/ircbot.toml" 2>&1 | grep -E 'roles-mani
 [[ $r == PASS* ]] && ok "config check: ${r//$'\t'/ }" || bad "config check: ${r:-no config.roles-manifest row}"
 
 if [[ ${1:-} != --no-restore ]]; then
-  hr "restore r13-defcon080b"
-  "${LAB[@]}" restore r13-defcon080b 2>&1 | grep -v '%' || true
+  hr "restore r15-defcon082"
+  "${LAB[@]}" restore r15-defcon082 2>&1 | grep -v '%' || true
 fi
 "${LAB[@]}" push > /dev/null
+"$ROOT/lab/lab-defcon.sh" > /dev/null   # the pinned defcon (0.8.3: the manifest program bindings)
 "$ROOT/lab/lab-put.sh" "$SCR/ircbot.toml" /root/ircbot.toml > /dev/null
 "$ROOT/lab/lab-put.sh" "$BOT_BIN" /root/ircbot-bin > /dev/null
 "$ROOT/lab/lab-put.sh" "$FETCH_BIN" /root/ircbot-fetch-bin > /dev/null
@@ -131,7 +132,7 @@ v="$(incus network get vhpircbot ipv4.nat)|$(incus network get vhpircbot ipv6.ad
 t0=$(date +%s)
 incus exec ircbot -- timeout 3 bash -c '</dev/tcp/203.0.113.9/443' 2>/dev/null; rc=$?
 sleep 2
-lg=$(journalctl -k --since "@$t0" --no-pager -o cat | grep -c "BOT-OUT: .*SRC=10.110.10.241 DST=203.0.113.9" || true)
+lg=$(journalctl -k --since "@$t0" --no-pager -o cat | grep -c "BOT-OUT: .*SRC=10.110.10.225 DST=203.0.113.9" || true)
 [[ $rc -ne 0 && $lg -ge 1 ]] &&
   say ok "ircbot: internet egress dropped and logged ($lg BOT-OUT)" ||
   say bad "ircbot egress check: rc=$rc BOT-OUT=$lg"
@@ -140,7 +141,7 @@ lg=$(journalctl -k --since "@$t0" --no-pager -o cat | grep -c "BOT-OUT: .*SRC=10
 t0=$(date +%s)
 incus exec ircbot-fetch -- timeout 3 bash -c '</dev/tcp/10.110.10.230/80' 2>/dev/null; rc=$?
 sleep 2
-lg=$(journalctl -k --since "@$t0" --no-pager -o cat | grep -c "BOT-OUT: .*SRC=10.110.31.3 DST=10.110.10.230" || true)
+lg=$(journalctl -k --since "@$t0" --no-pager -o cat | grep -c "BOT-OUT: .*SRC=10.110.30.3 DST=10.110.10.230" || true)
 [[ $rc -ne 0 && $lg -ge 1 ]] &&
   say ok "ircbot-fetch: private/canary probe dropped and logged ($lg BOT-OUT)" ||
   say bad "ircbot-fetch private probe: rc=$rc BOT-OUT=$lg"
@@ -157,11 +158,45 @@ ch=$(grep -E ' changed ' /root/ircbot-07-second.log | grep -E 'ircbot' || true)
 [[ $rc -eq 0 && -z $ch ]] && say ok "second 07-roles apply: 0 changed for ircbot + ircbot-fetch" ||
   say bad "second 07-roles apply rc=$rc: $(head -n 3 <<<"$ch" | tr '\n' ' ')"
 
-# Verify logmon receives logs under real source-IP names
+# Both containers up, each service running with NoNewPrivileges in effect (the process's own view)
+for x in ircbot:ircbot.service ircbot-fetch:ircbot-fetch.service; do
+  c=${x%%:*} u=${x#*:}
+  st=$(incus list "$c" -c s -f csv 2>/dev/null)
+  pid=$(incus exec "$c" -- systemctl show -p MainPID --value "$u" 2>/dev/null)
+  nnp=$(incus exec "$c" -- awk '/^NoNewPrivs:/ {print $2}' "/proc/${pid:-0}/status" 2>/dev/null)
+  [[ $st == RUNNING && ${pid:-0} != 0 && $nnp == 1 ]] && say ok "$c: running, $u pid $pid with NoNewPrivs=1" ||
+    say bad "$c: state '${st:-?}', $u pid '${pid:-?}', NoNewPrivs '${nnp:-?}'"
+done
+
+# ircbot-fetch reaches the internet (an address resolved on the host: fetch's own DNS is
+# the role's business), which from 10.110.30.3 only works through the uplink SNAT
+ip=$(getent ahostsv4 deb.debian.org | awk 'NR == 1 {print $1}')
+r=$(incus exec ircbot-fetch -- timeout 10 bash -c "exec 3<>/dev/tcp/$ip/80 && printf 'HEAD / HTTP/1.0\r\nHost: deb.debian.org\r\n\r\n' >&3 && head -n 1 <&3" 2>/dev/null | tr -d '\r')
+[[ -n $ip && $r == HTTP/* ]] && say ok "ircbot-fetch: reaches the internet ($ip:80 -> '$r') through the uplink SNAT" ||
+  say bad "ircbot-fetch: no internet ($ip:80 -> '${r:-nothing}')"
+
+# the pair rule: ircbot -> ircbot-fetch:9100 connects; nothing else between them
+incus exec ircbot -- timeout 3 bash -c '</dev/tcp/10.110.30.3/9100' 2>/dev/null && say ok "ircbot -> ircbot-fetch:9100 connects (the pair rule)" ||
+  say bad "ircbot -> ircbot-fetch:9100 doesn't connect"
+t0=$(date +%s)
+incus exec ircbot-fetch -- timeout 3 bash -c '</dev/tcp/10.110.30.2/22' 2>/dev/null; rc1=$?
+incus exec ircbot -- timeout 3 bash -c '</dev/tcp/10.110.30.3/22' 2>/dev/null; rc2=$?
+sleep 2
+lg=$(journalctl -k --since "@$t0" --no-pager -o cat | grep -cE "SRC=10.110.30.(2|3) DST=10.110.30.(2|3) .*DPT=22 " || true)
+[[ $rc1 -ne 0 && $rc2 -ne 0 && $lg -ge 2 ]] && say ok "ircbot <-> ircbot-fetch on any other port: dropped and logged ($lg)" ||
+  say bad "pair: fetch->bot:22 rc=$rc1, bot->fetch:22 rc=$rc2, logged $lg"
+
+# each container's own lines reach logmon filed under its own name, and nowhere else
 for c in ircbot ircbot-fetch; do
-  incus exec "$LM" -- test -d "$RD/$c" &&
-    say ok "$c: log directory present on $LM ($RD/$c)" ||
-    say bad "$c: missing log directory on $LM ($RD/$c)"
+  m="vh-ircbot-lab-$c-$$-$(date +%s)"
+  incus exec "$c" -- logger -p auth.info -t vhlabmark "$m"   # auth: a forwarded facility
+  f=""
+  for _ in $(seq 20); do
+    f=$(incus exec "$LM" -- sh -c "grep -rl -- '$m' '$RD' 2>/dev/null" | sed "s|^$RD/||" | tr '\n' ' ')
+    [[ -n $f ]] && break; sleep 1
+  done
+  [[ $f == "$c/"*" " && $(wc -w <<<"$f") -eq 1 ]] && say ok "$c: its line filed under $c only ($f)" ||
+    say bad "$c: its line filed under '${f:-nowhere}'"
 done
 VM
 
@@ -170,5 +205,5 @@ mark
 while IFS= read -r l; do
   case $l in "R ok "*) ok "${l#R ok }" ;; "R bad "*) bad "${l#R bad }" ;; *) echo "    $l" ;; esac
 done < <(run bash /root/ircbot-test.sh 2>&1)
-expect 8 "VM checks"
+expect 14 "VM checks"
 finish "ircbot-lab"
