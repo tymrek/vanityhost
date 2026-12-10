@@ -42,6 +42,16 @@ curl -sk -m 8 -o /dev/null --resolve "$SITE:443:$WWWPUB" "https://$SITE/.env?$TA
 curl -s -m 8 -o /dev/null --resolve "$SITE:80:$WWWPUB" "http://$SITE/.env?$TAG-http" || true
 timeout 8 bash -c "exec 3<>/dev/tcp/$HONEYPUB/21; head -c 20 <&3 >/dev/null; printf 'USER $TAG-ftp\r\nPASS x\r\n' >&3; sleep 2" 2>/dev/null || true
 dig +time=2 +tries=1 @"$NSPUB" "$DOMAIN" SOA > /dev/null 2>&1 || true
+# control: the outside events reached logmon before the rows look for them (else a FAIL there
+# can't tell "not sent" from "lost later")
+landed=""
+RD=$(python3 -I -c 'import tomllib; print(tomllib.load(open("lab/lab.toml", "rb"))["logging"]["remote_dir"])')
+for _ in $(seq 15); do
+  landed=$(run sudo -n incus exec logmon -- sh -c "grep -l -- '$TAG' $RD/*/*.log 2>/dev/null" 2>/dev/null | tr -d '\r' | sed "s#^$RD/##" | sort | tr '\n' ' ' || true)
+  [[ $landed == *caddy-access* && $landed == *opencanary* ]] && break
+  sleep 2
+done
+echo "== outside events on logmon now: ${landed:-none}"
 echo "== the rows, in the VM"
 rc=0
 run env VH_COVERAGE_LAB=1 VH_COVERAGE_EXT_T0="$T0" VH_COVERAGE_EXT_SRC="$SRC" VH_COVERAGE_EXT_PORT="$PORT" VH_COVERAGE_EXT_TAG="$TAG" \

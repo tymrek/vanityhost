@@ -255,8 +255,12 @@ want=$((want + 1))
 # honeypot have link-local addresses only, and reach nothing with them
 ll() { ct "$1" ip -6 -o addr show dev eth0 scope link | awk '{print $4}' | cut -d/ -f1; }
 LMLL=$(ll logmon)
-row 18-v6-canary host internal-blocked:2 "FWD-DROP:.*SRC=fe80[^ ]* DST=fe80[^ ]* .*DPT=514 " "canary -> logmon :514 over IPv6 link-local (allowed over IPv4)" \
-  '! ct canary timeout 4 bash -c "exec 3<>/dev/tcp/$LMLL%eth0/514" 2>/dev/null' 'ct canary timeout 4 bash -c "exec 3<>/dev/tcp/$LOGMONIP/514"'
+LMMAC=$(ct logmon cat /sys/class/net/eth0/address 2>/dev/null)
+# neighbour discovery is dropped between containers (SR-18), so the canary is given a static
+# neighbour for logmon's link-local address, as an attacker would; else no SYN is ever sent
+row 18-v6-canary host internal-blocked:2 "FWD-DROP:.*SRC=fe80[^ ]* DST=fe80[^ ]* .*DPT=514 " "canary -> logmon :514 over IPv6 link-local, a static neighbour (allowed over IPv4)" \
+  'ct canary ip -6 neigh replace "$LMLL" lladdr "$LMMAC" dev eth0 nud permanent; ! ct canary timeout 4 bash -c "exec 3<>/dev/tcp/$LMLL%eth0/514" 2>/dev/null; ct canary ip -6 neigh del "$LMLL" dev eth0 2>/dev/null; true' \
+  'ct canary timeout 4 bash -c "exec 3<>/dev/tcp/$LOGMONIP/514" && [[ -n $LMLL && -n $LMMAC ]]'
 want=$((want + 1))
 v6x() { # ROLE: what answers an IPv6 all-nodes ping from ROLE's eth0, other than itself
   local me; me=$(ll "$1")
@@ -300,15 +304,17 @@ want=$((want + 1))
 # 0.7.1 dropped from every host). Their files on logmon are removed by cleanup.
 row 21-rename-guard host unknown-log-program:3 "vc-renamed-$$:" "host: a real unit logging as an unknown program (vc-renamed-$$)" \
   'systemd-run -q --wait -p SyslogIdentifier="vc-renamed-$$" -p SyslogFacility=authpriv -p StandardOutput=journal echo "renamed daemon test"'
-row 21-own-www www unknown-log-program:3 " defcon: vc-own-$$" "www: a real unit logging as 'defcon' (only logmon's own defcon is dropped, SR-33)" \
+row 21-own-www www unknown-log-program:3 " defcon:.*vc-own-$$" "www: a real unit logging as 'defcon' (only logmon's own defcon is dropped, SR-33)" \
   'ct www systemd-run -q --wait -p SyslogIdentifier=defcon -p SyslogFacility=authpriv -p StandardOutput=journal echo "vc-own-$$"'
 want=$((want + 2))
 # 6-11, 17: host and container plumbing (SR-08)
 WGIF=$(wg show interfaces 2>/dev/null | awk '{print $1}')
 PK=$(wg genkey | wg pubkey)
 PKRE=${PK//[+/=]/.}   # a regex for the key (base64: + / =)
-row 6-wg host wg-peer-unexpected:2 "UNEXPECTED peer=$PKRE " "host: a real wg set: a peer added (kept until vh-wgcheck's next run) and removed" \
-  'wg set "$WGIF" peer "$PK" allowed-ips 10.255.255.250/32 && wg show "$WGIF" peers > "$SSHTMP/wg"; for i in $(seq 40); do journalctl -t vh-wg --since "-3min" -o cat 2>/dev/null | grep -q "peer=$PK" && break; sleep 2; done; wg set "$WGIF" peer "$PK" remove' 'grep -q "$PK" "$SSHTMP/wg"'
+# the check is run at once (2026-12-10): its 1-min timer, with systemd's default AccuracySec=1min,
+# could fire after the row stopped waiting (a flaky FAIL)
+row 6-wg host wg-peer-unexpected:2 "UNEXPECTED peer=$PKRE " "host: a real wg set: a peer added, vh-wgcheck run (its timer's own job), the peer removed" \
+  'wg set "$WGIF" peer "$PK" allowed-ips 10.255.255.250/32 && wg show "$WGIF" peers > "$SSHTMP/wg"; systemctl start vh-wgcheck.service; for i in $(seq 10); do journalctl -t vh-wg --since "-3min" -o cat 2>/dev/null | grep -q "peer=$PK" && break; sleep 2; done; wg set "$WGIF" peer "$PK" remove' 'grep -q "$PK" "$SSHTMP/wg"'
 row 7-systemd www service-stopped:2 "Stopped heartbeat\.timer" "www: a real systemctl stop/start of a timer" 'ct www systemctl stop heartbeat.timer && ct www systemctl start heartbeat.timer'
 printf 'Package: vc-cov\nVersion: 1.0\nArchitecture: all\nMaintainer: lab <lab@example.invalid>\nDescription: coverage\n' > "$SSHTMP/control"
 mkdir -p "$SSHTMP/deb/DEBIAN" && cp "$SSHTMP/control" "$SSHTMP/deb/DEBIAN/" && dpkg-deb --root-owner-group -b "$SSHTMP/deb" "$SSHTMP/vc-cov.deb" >/dev/null
@@ -335,8 +341,11 @@ want=$((want + 3))
 # 15 backup and digest pulls, viewer
 notrun 15a-backup "backup export and pull" "covered by lab/test-backup.sh and redteam S2 (needs 11-backup)"
 if [[ -n $VIEWER && -f $VAK ]]; then
-  row 15c-vhview host vh-view-refused:4 "vh-view.*nosuch$$|nosuch$$" "host: a real refused viewer request over WireGuard (ssh viewer nosuch...; a trusted source: 4; the viewer is admitted only from WireGuard, SR-21)" \
-    'save_file "$VAK"; printf "restrict,command=\"/usr/local/bin/vh-view\" %s\n" "$KEY" >> "$VAK"; ssh "${SSHO[@]}" -b "$WGIP" "$VIEWER@$WGIP" "nosuch$$" >/dev/null 2>&1; restore_files; true'
+  # SR-01 (0.7.1, an allowlist): `incus list` from a trusted address is probing, DEFCON 2 (a
+  # denylist scored it 4). The 4 case (a well-formed request for a viewer not installed here)
+  # can't happen in the lab, which installs all six: unit test sr01_vh_view_refused.
+  row 15c-vhview host vh-view-refused:2 "vh-view.*incus list vc$$" "host: a real refused viewer request over WireGuard (ssh viewer incus list ...: not a viewer, 2 even from a trusted source, SR-01; the viewer is admitted only from WireGuard, SR-21)" \
+    'save_file "$VAK"; printf "restrict,command=\"/usr/local/bin/vh-view\" %s\n" "$KEY" >> "$VAK"; ssh "${SSHO[@]}" -b "$WGIP" "$VIEWER@$WGIP" "incus list vc$$" >/dev/null 2>&1; restore_files; true'
 else notrun 15c-vhview "vh-view refusal" "no viewer user"; fi
 want=$((want + 2))
 # 16 defcon stopped: what notices inside the repo? (SR-10)

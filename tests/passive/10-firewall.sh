@@ -20,7 +20,9 @@ grep -q "tcp dport $VH_LOGGING_PORT accept" <<<"$I" && ok "isolate: containers -
 grep -q 'meta pkttype { broadcast, multicast } drop' <<<"$I" && ok "isolate: broadcast/multicast dropped unlogged" || bad "isolate: no pkttype drop"
 grep -q 'log prefix "FWD-DROP: "' <<<"$I" && ok "isolate: everything else logged FWD-DROP" || bad "isolate: no FWD-DROP log"
 grep -q "ip daddr $VH_ROLES_CANARY_BACKNET_IP accept" <<<"$I" && ok "isolate: backnet -> canary allowed" || bad "isolate: no canary rule"
-[[ $(grep -c 'log prefix "CANARY-OUT: "' <<<"$E") -eq 2 ]] && ok "canary egress logged (input and forward)" || bad "CANARY-OUT rules missing"
+[[ $(grep -c "ip saddr $VH_ROLES_CANARY_BACKNET_IP .*log prefix \"CANARY-OUT: \"" <<<"$E") -eq 2 ]] && ok "canary IPv4 egress logged (input and forward)" || bad "CANARY-OUT rules missing (IPv4)"
+# SR-18: its IPv6 by its fixed MAC (log + drop in input and forward); the eth0 MAC itself: 20-access
+[[ $(grep -c "ether saddr $VH_ROLES_CANARY_HWADDR meta nfproto ipv6 .*log prefix \"CANARY-OUT: \"" <<<"$E") -eq 2 ]] && ok "canary IPv6 egress logged by its MAC (input and forward, SR-18)" || bad "CANARY-OUT rules missing (IPv6 by MAC $VH_ROLES_CANARY_HWADDR)"
 if on honey; then
   grep -q 'log prefix "HONEY-OUT: "' <<<"$E" && ok "honeypot egress logged (HONEY-OUT)" || bad "no HONEY-OUT rule"
   grep -q 'tcp flags & (syn | ack) != syn drop' <<<"$E" && ok "honeypot stale replies dropped unlogged" || bad "no stale-reply rule"

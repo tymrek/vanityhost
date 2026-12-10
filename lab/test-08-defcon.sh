@@ -32,6 +32,9 @@ read -r IP ADMIN CANARY WWW_IP NS_IP SECRETS OUT < <(python3 -I -c '
 import tomllib; c = tomllib.load(open("lab/lab.toml", "rb")); r = c["roles"]
 print(c["uplink"]["host_ip"], c["host"]["admin_user"], r["canary"]["backnet_ip"], r["www"]["backnet_ip"],
       r["ns"]["backnet_ip"], c["secrets"]["alerts_file"], c["defcon"]["out_dir"])')
+read -r PU PKF < <(python3 -I -c '
+import tomllib; d = tomllib.load(open("lab/lab.toml", "rb")).get("defcon", {})
+print(d.get("pull_user", "spool"), d.get("pull_authorized_keys_file", ""))')
 SSH=(ssh -o BatchMode=yes -o ConnectTimeout=10 -o UserKnownHostsFile="$HERE/vbox/build/known_hosts" "$ADMIN@$IP")
 
 # shellcheck source=lab/testlib.sh
@@ -75,7 +78,9 @@ case1() {
   printf '%s\n' "$out" | indent
   grep -q "^unit: active --dry-run" <<<"$out" && ok "defcon active, --dry-run (the lab sends nothing)" || bad "defcon not active in dry-run"
   grep -q "^groups: .*adm" <<<"$out" && ok "user defcon in adm" || bad "defcon not in adm"
-  grep -q "^out: defcon defcon 750" <<<"$out" && ok "$OUT defcon:defcon 0750" || bad "out_dir perms"
+  # SR-17: with pull access (pull_authorized_keys_file set) defcon:<pull_user> 2750, else defcon:defcon 0750
+  if [[ -n $PKF ]]; then want_out="defcon $PU 2750"; else want_out="defcon defcon 750"; fi
+  grep -q "^out: $want_out\$" <<<"$out" && ok "$OUT $want_out" || bad "out_dir perms: not '$want_out'"
   grep -q "^secrets: root defcon 640 placeholders=4" <<<"$out" && ok "secrets placeholder 0640 root:defcon (content not printed)" || bad "secrets file wrong"
   grep -q "^toml: 2" <<<"$out" && ok "defcon.toml has internal and containers" || bad "defcon.toml lacks internal/containers"
   grep -q "^heartbeat: [1-9]" <<<"$out" && ok "defcon-heartbeat writes $OUT/heartbeat" || bad "no heartbeat file"

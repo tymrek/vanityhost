@@ -1,3 +1,5 @@
 # gitleaks false positives (2026-12-04): sha256 pins of public binaries, not secrets
 48d307affb4bac00d83d01e9143b5672ae9b2c9b:lab/lab.override.toml:generic-api-key:75
 05c6c7e8a9e994585de88d45a31c58041b6d9ea3:lab/lab.override.toml:generic-api-key:75
+# 2026-12-10: the sequential placeholder discord_channel_id "123456789012345678" in neon's ircbot design draft (8ae4d82; gone from the file since 5f6a1c1)
+8ae4d8249003800d18909aac0907baaac5776cd7:docs/design/ircbot.md:discord-client-id:725

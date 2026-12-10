@@ -854,3 +854,32 @@ Every item below was verified directly in the repository while building §1 and 
 | **SR-14** | **Medium** | `03-firewall` (`honeynet`) | **`inet edge input` drops `honeynet` → host probes silently (no `HONEY-OUT` log).** `input_honeynet` allows DNS/DHCP (53/67) to the host and drops everything else silently because `HONEY-OUT` logging exists only in `chain forward`, not `chain input`. Also verify DNS tunneling risk on `honeynet` → host:53. | `templates/host/etc/nftables.conf:16-31`, `lib/render.py:242-251` | Yes: irc accepts honeynet :53/:67, logs nothing else. Production fix: `~/cluster_docs/fixes/2026-12-04-security` part 5 (not applied). | **FIXED** (input chain: honeynet → host other than DHCP logged `HONEY-IN` → defcon 0.6.0 `honeypot-to-host:2`; honeynet :53 removed (SR-16): nothing in the honeypot needs DNS, OpenCanary listens on all 8 ports after the change and the honeynet has no egress to resolve for; rows 5b-honey-host and 16-honey-dns covered, lab, real events (§1.1 coverage rerun 2026-12-04)) |
 | **SR-15** | **Medium** | `defcon` (all rules) | **No rename guard (`unknown-log-program`).** `_ => {}` in `rules.rs:318` silently discards any unrecognised `$programname`, leaving the system vulnerable to future daemon renames like `sshd` → `sshd-session`. | `components/defcon/src/rules.rs:318` | Yes (0.4.0). | **FIXED** (defcon 0.6.0 `unknown-log-program` (3) for any program neither handled nor in `[defcon].ignore_programs` (six defaults, each with its reason, from a real lab run); `defcon --programs`; 50-defcon self-test FAILs on an unknown program that logged in 24 h; unit test keeps the handled list equal to the match arms) |
 | **SR-31** | **Medium** | `www` (Caddyfile) | **Requests to the apex name are never logged.** The apex block is a bare `redir` with no `log`, so `/.env` probes against `example.com` (rather than the site name) reach Caddy and leave no line; `web-probe` can't see them. The site name over https and http is logged (lab, §1.1). Requests by bare IP / unknown Host not tested yet. | `templates/www/etc/caddy/Caddyfile` (`@@{apex_block}`), `lib/render.py:509`; lab row 19a-apex | Yes: irc's apex block has no `log` either. Production fix: `~/cluster_docs/fixes/2026-12-04-security` part 3 (not applied). | **FIXED** (the apex redirect block imports the same `(access_log)` snippet as the site: coverage row 19a-apex expects `web-probe:4`) |
+
+## 7. Independent verification and its fixes (2026-12-09)
+
+neon verified every finding marked fixed (`docs/security-fix-verification.md`, merged from
+`neon/verify-fixes` b51d52f): 14 confirmed, five downgraded to PARTLY (SR-01, SR-06, SR-07,
+SR-15, SR-18), six new (SR-32-SR-37), three forged log lines left in lab tests. Fixed in
+defcon **0.7.1** and the same commit, each with a real-event test:
+
+| ID | What was left | Fix | Real-event test |
+|---|---|---|---|
+| SR-01 | a 24-word denylist: `incus`, `systemctl`, `ps`… from a trusted address scored DEFCON 4 | an allowlist: only the six viewers with the arguments vh-view accepts are a mismatch (4); anything else 2 | unit test (18 requests); coverage 15c |
+| SR-06 | `su -`/`su -l`, `gpasswd -M`/`-A`/group password, non-zero privileged GIDs silent or 4 | PAM `su-l`; the three gpasswd lines; `[defcon].privileged_gids` for groupadd/groupmod | coverage 2b-su-l, 3c-gpasswd-M, 3c-gpasswd-A, 3c-groupadd-gid; unit test from verbatim lab lines |
+| SR-07 | `usermod -g 0`, `usermod -U`, `chsh` silent; `/tmp/nologin` passed as non-login | primary GID onto a privileged GID 2; unlock 2/3; chsh handled like `usermod -s`; exact non-login shells; unknown fields recorded | coverage 3b-usermod-gid, 3b-usermod-unlock, 3b-chsh; unit test |
+| SR-15 | no end-to-end test | — | coverage 21-rename-guard (a real unit logging under an unknown name) |
+| SR-18 | canary rules IPv4 only; ND accepted on every interface and between containers; the lab test possibly vacuous | ND on the uplink only, dropped between containers; the canary's IPv6 matched by a fixed MAC (`[roles.canary].hwaddr`) | coverage 18-v6-ula-lateral and 18-v6-ula-host: a decoy gives itself a real ULA first |
+| SR-32 | 50-defcon false FAIL on `honey/untrusted.log` | fixed in 4486dea (the file maps to `honey-untrusted`); now `host:program` aware | passive 50-defcon |
+| SR-33 | `own()` and ignores applied on every host | `own()` only for `[defcon].self_name`; `host:program` ignore entries; the render scopes `honey-untrusted` to the honeypot | coverage 21-own-www (a real unit logging as `defcon` in www); unit test |
+| SR-34 | a ULA/global IPv6 source from a container was DEFCON 5 | an IPv6 FWD-DROP in on a container bridge or veth port is a container (`[defcon].bridges`) | coverage 18-v6-ula-lateral (verbatim line in the unit test) |
+| SR-35 | three copies of an RSA parser that crashed on a malformed blob | `lib/sshkeys.py`, validated, every bad line reported | `tools/test-sshkeys.py` (real ssh-keygen keys, 9 checks) |
+| SR-36 | a quote in an SSH path breaks `rsync -e` | refused at config load (vh-backup, vh-digest, clusterwatch) | test_backup 29, test_digest 23, clusterwatch unit test |
+| SR-37 | 70 s wait against a 2-minute heartbeat timer | the row runs the heartbeat service itself and checks the timer | coverage 16-defcon-stop (control) |
+| forged lines | lab/test-08-defcon.sh (`sshd`), lab/test-defcon-050.sh (`useradd`) | a real untrusted login (the admin, a throwaway key, from the host's public address over lo); real `useradd` | those tests |
+
+SR-28's status cell said OPEN after the runs closed it: corrected. Still open from the
+verification (test gaps, not bypasses): a WireGuard -> host non-22 probe row (SR-09), a
+passive check of the WireGuard UDP rule on `$PUBIF` (SR-22), host `sshd -T` checks in 01-base
+and 20-access (SR-21), Incus limits in 30-containers (SR-29), `RequiredRSASize` (SR-26),
+per-peer forward allowlists (SR-27). The IPv6 state that makes the decoys' IPv6 rules defence
+in depth (both bridges `disable_ipv6=1`, forwarding off) is asserted by 18-v6-ula-host.
