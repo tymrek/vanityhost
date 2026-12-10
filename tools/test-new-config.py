@@ -150,7 +150,8 @@ def render_clean(cfg, d, tag):
             seen[target + ":opencanary"] += 1
         text = open(os.path.join(out, target, path.lstrip("/"))).read()
         for i, l in enumerate(text.split("\n")):
-            if re.match(r"^\s*(#(?!!)|;|//)", l):
+            # "#!" (a shebang) and apt's "#clear" / "#include" are syntax, not comments
+            if re.match(r"^\s*(#(?!!|clear |include )|;|//)", l):
                 problems.append(f"{target}:{path}:{i + 1} comment")
         rest = re.sub(r"opencanaryd?|honeycreds", "", text + path, flags=re.I) if target in ("honey", "canary") else text + path
         if GIVE.search(rest):

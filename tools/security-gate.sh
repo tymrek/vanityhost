@@ -14,7 +14,8 @@
 #   roles             lib/roles.py check (every manifest, roles/_template included); shellcheck on
 #                     every roles/*/hooks/*.sh and roles/*/tests/*.sh; no curl/wget in a hook
 #                     without sha256sum -c, no pip install without --require-hashes --no-deps
-#                     (docs/design/role-template.md §2.6, Decision #8)
+#                     (docs/design/role-template.md §2.6, Decision #8); every defcon rule a role
+#                     ships replays its samples through defcon (tools/role-rule-samples.py)
 #   --pip-audit-in-lab  run pip-audit in the lab VM (crash has none): needs the lab running
 # A missing tool is a FAIL, never a skip. Exit: 0 all passed · 1 a check failed · 2 usage.
 set -uo pipefail
@@ -92,6 +93,16 @@ nh=$(find roles -path 'roles/*/hooks/*.sh' | wc -l)
 if [[ $nh -eq 0 ]]; then bad "roles: no hook found (roles/_template has one): the download scan proves nothing"
 elif [[ -z $unpinned ]]; then ok "roles: no unpinned download in $nh hook(s)"
 else bad "roles: unpinned downloads: $(tr '\n' ' ' <<<"$unpinned")"; fi
-[[ $N -ge 9 ]] || bad "only $N checks ran (expected 9)"
+# the forged-line test: every [[defcon_rules]] sample through the real defcon (--replay), with
+# the defcon.toml rendered from config.example.toml; a positive control runs first
+GT=$(mktemp -d)
+if ! (cd components/defcon && cargo build --release -q 2>/dev/null); then bad "roles: defcon doesn't build: the rule samples can't be replayed"
+elif ! python3 -I lib/render.py config.example.toml "$GT/r" > /dev/null 2>&1; then bad "roles: render of config.example.toml failed: no defcon.toml for the replay"
+else
+  out=$(python3 -I tools/role-rule-samples.py components/defcon/target/release/defcon "$GT/r/logmon/etc/defcon/defcon.toml" 2>&1) &&
+    ok "roles: $(tail -n 1 <<<"$out" | sed 's/^role-rule-samples: //')" || bad "roles: rule samples: $(grep -m 3 -E 'FAIL|control' <<<"$out" | tr '\n' ' ')"
+fi
+rm -rf -- "$GT"
+[[ $N -ge 10 ]] || bad "only $N checks ran (expected 10)"
 echo "security-gate: $((N - F)) passed, $F failed"
 [[ $F -eq 0 ]]

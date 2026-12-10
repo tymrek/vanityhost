@@ -35,8 +35,10 @@ GOOD = {
                               "rule_ids": ["ircbot-ssrf-blocked", "ircbot-auth-fail"]},
                              {"name": "ircbot-chatter", "facility": "daemon", "disposition": "ignored",
                               "reason": "start-up banner, no security signal"}]},
-    "defcon_rules": [{"id": "ircbot-ssrf-blocked", "levels": [2], "program": "ircbot", "summary": "a private target refused"},
-                     {"id": "ircbot-auth-fail", "levels": [3], "program": "ircbot", "summary": "upstream auth failures"}],
+    "defcon_rules": [{"id": "ircbot-ssrf-blocked", "levels": [2], "program": "ircbot", "summary": "a private target refused",
+                      "samples": ["2026-12-10T12:00:00+00:00 ircbot ircbot: FETCH-REFUSED reason=private_ip url=http://10.0.0.1/"]},
+                     {"id": "ircbot-auth-fail", "levels": [3], "program": "ircbot", "summary": "upstream auth failures",
+                      "samples": ["2026-12-10T12:00:00+00:00 ircbot ircbot: AUTH-FAIL upstream=znc"]}],
     "database": {"mode": "sqlite", "engine": "sqlite3", "path": "/var/lib/ircbot/bot.db",
                  "dump_command": ["sqlite3", "-readonly", "/var/lib/ircbot/bot.db", ".dump"]},
     "artefacts": [{"name": "ircbot", "kind": "binary", "version": "0.1.0", "install_path": "/usr/local/bin/ircbot",
@@ -172,6 +174,19 @@ def main():
         ("home and home_key both", put(["accounts", 0, "home_key"], "roles.ircbot.home"), r"exactly one of home or home_key"),
         ("honeynet with DNS to the host", put(["network", "bridges"], [{"role": "honeynet", "device": "eth0", "ip_key": "honeynet_ip"}]) , None),
         ("a private bridge on a single-container role", put(["network", "bridges"], [{"role": "private:db", "device": "eth1", "ip_key": "db_ip"}]), r"private bridge on a single-container role"),
+        ("a defcon rule without samples", lambda m: m["defcon_rules"][0].pop("samples"), r"samples: required"),
+        ("a defcon rule with an empty samples list", put(["defcon_rules", 0, "samples"], []), r"at least one verbatim line"),
+        ("a sample that isn't a stored log line", put(["defcon_rules", 0, "samples"], ["FETCH-REFUSED reason=x"]), r"as logmon stores it"),
+        ("a NAT'd private bridge", lambda m: m.update(container=None) or m.pop("container") or m.update(
+            containers=[{"suffix": "a"}, {"suffix": "b"}],
+            network=dict(m["network"], private_bridges=[{"label": "db", "cidr_key": "roles.ircbot.private_cidr",
+                                                         "host_ip_key": "roles.ircbot.private_host_ip", "nat": True}])), r"never NATs"),
+        ("internet egress without a reason", lambda m: m["network"]["egress"].update(mode="internet", allow=[]), r"needs a reason"),
+        ("internet egress reaching private ranges", lambda m: m["network"]["egress"].update(mode="internet", allow=[], deny_private=False,
+                                                                                            reason="link previews of arbitrary URLs"), r"never with mode"),
+        ("a non-decoy role without a backup", put(["backup", "enabled"], False), r"only decoys"),
+        ("a backup with nothing in it", lambda m: (m.update(backup={"paths": []}), m["database"].update(mode="none", engine="", path="", dump_command=[]),
+                                                   m.update(secrets=[])), r"nothing to back up"),
         ("required = true on an optional role", put(["required"], True), r"only logmon and canary"),
         ("phase 06-logmon for another role", put(["phase"], "06-logmon"), r"only logmon"),
         ("updates.order last for another role", put(["updates", "order"], "last"), r"reserved for logmon"),
@@ -258,7 +273,38 @@ def main():
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
-    want = 2 + len(cases) + 3 + 2 + 5 + 1 + 5 + 1
+    # tools/role-rule-samples.py (the gate's forged-line test) on a fixture role: a sample that
+    # raises its rule passes, one that doesn't fails (needs the built defcon and a rendered toml)
+    dbin = os.path.join(ROOT, "components", "defcon", "target", "release", "defcon")
+    dtoml = os.environ.get("VH_TEST_DEFCON_TOML", "")
+    tmp = tempfile.mkdtemp(prefix="test-roles-s-")
+    try:
+        for d in ("lib", "docs"):
+            shutil.copytree(os.path.join(ROOT, d), os.path.join(tmp, d), ignore=shutil.ignore_patterns("__pycache__"))
+        for f in ("config-reference.md", "cheatsheet.md"):  # the fixture's doc sections, in the copy only
+            with open(os.path.join(tmp, "docs", f), "a", encoding="utf-8") as fh:
+                fh.write("\n## ircbot\n")
+        if not (os.access(dbin, os.X_OK) and os.path.isfile(dtoml)):
+            bad(f"role-rule-samples: needs {dbin} and VH_TEST_DEFCON_TOML (a rendered defcon.toml): not run")
+            bad("role-rule-samples: not run")
+        else:
+            bo = "2026-12-10T12:00:00+00:00 irc kernel: BOT-OUT: IN=incusbr0 OUT=eth0 SRC=10.10.10.240 DST=169.254.169.254 LEN=60 PROTO=TCP SPT=40000 DPT=80"
+            for samples, want_rc, what in (([bo], 0, "a sample that raises bot-egress passes"),
+                                           ([bo, bo.replace("BOT-OUT:", "BOT-XX:")], 1, "a sample that raises nothing fails")):
+                m = copy.deepcopy(GOOD)
+                m["logging"]["programs"][0]["rule_ids"] = ["bot-egress"]
+                m["docs"]["runbook_anchors"] = ["bot-egress"]
+                m["defcon_rules"] = [{"id": "bot-egress", "levels": [2], "program": "kernel", "summary": "the bot's egress", "samples": samples}]
+                os.makedirs(os.path.join(tmp, "roles", "ircbot"), exist_ok=True)
+                open(os.path.join(tmp, "roles", "ircbot", "manifest.toml"), "w").write(toml(m))
+                r = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "tools", "role-rule-samples.py"), dbin, dtoml, tmp],
+                                   capture_output=True, text=True)
+                ok(f"role-rule-samples: {what}") if r.returncode == want_rc and "control ok" in r.stdout else \
+                    bad(f"role-rule-samples ({what}): rc={r.returncode} {r.stdout[-300:]} {r.stderr[-300:]}")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    want = 2 + 2 + len(cases) + 3 + 2 + 5 + 1 + 5 + 1
     total = N["ok"] + N["bad"]
     if total != want:
         bad(f"ran {total} checks, expected {want}")

@@ -2,7 +2,8 @@
 # shellcheck disable=SC2015  # "A && ok || bad": ok always succeeds
 # 65-roles: the checks every role manifest implies (docs/design/role-template.md §2.5), for the
 # enabled roles in $RENDER/roles-check.json (lib/render.py writes it from roles/*/manifest.toml):
-#   always       the default Incus profile never nests (security.nesting unset or false)
+#   always       the default Incus profile never nests (security.nesting unset or false); no
+#                running container but the decoys listens on a database port beyond loopback
 #   per container nesting as declared (unset/false unless nesting.enabled; reported if on);
 #                no database port on a non-loopback address (a decoy's declared port excepted),
 #                and for a socket server its Unix socket listening and no TCP listener at all;
@@ -22,6 +23,29 @@ n=$(incus profile get default security.nesting 2>/dev/null; echo "rc=$?")
 [[ $n == $'rc=0' || $n == $'false\nrc=0' ]] && ok "the default profile doesn't nest (security.nesting unset)" ||
   bad "the default profile has security.nesting=${n%$'\n'rc=*}: nesting is per role, never on the default profile"
 expect 1 "default profile"
+
+# policy (2026-12-10): databases live inside their role's container on a Unix socket; no running
+# container (migrated or not) listens on a database port beyond loopback. The decoys (honey,
+# canary) are excepted: a fake database port is their job.
+DBPORTS='5432|3306|6379|27017|11211|9200|5984|1433|1521|9042'
+skip=" $(ctname honey 2>/dev/null) $(ctname canary 2>/dev/null) "
+mapfile -t running < <(incus list -c ns -f csv 2>/dev/null | awk -F, '$2 == "RUNNING" {print $1}')
+mark
+if [[ ${#running[@]} -eq 0 ]]; then bad "no running container listed: the database-port check would prove nothing"
+else
+  n=0 hits=""
+  for c in "${running[@]}"; do
+    [[ $skip == *" $c "* ]] && continue
+    out=$(incus exec "$c" -- ss -Hltn 2>/dev/null; echo "END")
+    if [[ $out != *END || ${out%END} == "" ]]; then hits+=" $c(ss failed or no TCP listener at all)"; continue; fi
+    n=$((n + 1))
+    h=$(awk '{print $4}' <<<"${out%END}" | grep -vE '^(127\.|\[::1\])' | grep -E ":($DBPORTS)$" | tr '\n' ' ' || true)
+    [[ -n $h ]] && hits+=" $c:$h"
+  done
+  [[ -z $hits && $n -gt 0 ]] && ok "no database port beyond loopback in $n running container(s) (decoys excepted)" ||
+    bad "a database port on a non-loopback address, or a container not checked:$hits"
+fi
+expect 1 "database ports"
 
 # one line per check to run: KIND<TAB>ROLE<TAB>CONTAINER-ROLE-KEY<TAB>SUFFIX<TAB>ARGS...
 plan=$(python3 -I -B - "$J" <<'PY'

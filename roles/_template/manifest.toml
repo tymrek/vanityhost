@@ -60,6 +60,9 @@ id      = "@@{role}-error"
 levels  = [3]
 program = "@@{role}"
 summary = "TODO: what @@{role} logs that someone must look at"
+# the forged-line test: verbatim lines (as logmon stores them) that raise this rule; the
+# security gate replays them through defcon (a TODO line never raises it: replace it)
+samples = ["2026-01-01T00:00:00+00:00 @@{role} @@{role}: TODO a verbatim line from the lab"]
 
 [database]
 mode = "none"                           # none | sqlite | socket-server (tools/new-role --db)

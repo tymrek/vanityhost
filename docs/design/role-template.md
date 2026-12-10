@@ -2,7 +2,8 @@
 
 Status: **decisions recorded (2026-12-04)** — design only; operator answers to §7 are recorded in §8 and folded into §1–§6 below.
 
-**Implementation (2026-12-10): migration step 0 done** — `lib/roles.py` (the §1 schema and the
+**Implementation (2026-12-10): migration step 0 done** (later changes, incl. the 2026-12-10 operator
+policies: `docs/design/role-framework-changes.md`) — `lib/roles.py` (the §1 schema and the
 cross-field rules; `tools/test-roles.py`), `roles/_template/`, `tools/new-role`,
 `tests/passive/65-roles.sh` (from render's `roles-check.json`), defcon 0.8.0 (`pin-stale`,
 `bot-egress`; role-scoped ignores were already `host:program` in 0.7.1, the render maps a role

@@ -339,6 +339,56 @@ row 12-canary-ssh www canary-hit:1 "\"src_host\": \"$WWWIP\".*\"dst_port\": ${VH
 row 13-honey-internal www honey-internal:1 "$TAG-hi" "www -> honey's public address: FTP USER" \
   'ct www timeout 6 bash -c "exec 3<>/dev/tcp/$VH_ROLES_HONEY_PUBLIC_IP/21; head -c 20 <&3 >/dev/null; printf \"USER $TAG-hi\r\nPASS x\r\n\" >&3; sleep 2; head -c 50 <&3" >/dev/null 2>&1; true'
 want=$((want + 3))
+# 22: the role framework (docs/design/role-template.md, Decision #6 and #7)
+# pin ages: the real vh-ct-update (12-updates) with a settings file holding one stale pin and
+# one fresh one (--pins-only: no apt); its lines go the real way (local6 -> logmon -> defcon)
+if [[ -x /usr/local/sbin/vh-ct-update ]]; then
+  printf '{"pin_stale_days": 180, "pins": [{"role": "vcrole", "pin": "vcstale%s", "version": "1.0", "pinned": "2020-01-01"}, {"role": "vcrole", "pin": "vcfresh%s", "version": "1.0", "pinned": "%s"}]}\n' \
+    "$$" "$$" "$(date -u +%F)" > "$SSHTMP/pins.json"
+  row 22-pin-stale host pin-stale:3 "PIN-STALE role=vcrole pin=vcstale$$ " "host: vh-ct-update --pins-only, a pin dated 2020-01-01 (pin_stale_days 180)" \
+    '/usr/local/sbin/vh-ct-update --settings "$SSHTMP/pins.json" --pins-only'
+  row 22-pin-ok host pin-ok:5 "PIN-OK role=vcrole pin=vcfresh$$ " "host: vh-ct-update --pins-only, a pin dated today" \
+    '/usr/local/sbin/vh-ct-update --settings "$SSHTMP/pins.json" --pins-only'
+else notrun 22-pin-stale "pin ages" "12-updates not installed"; notrun 22-pin-ok "pin ages" "12-updates not installed"; fi
+want=$((want + 2))
+# DNS rebinding: a resolver on the host answers every name under vc-rebind.invalid with
+# logmon's backnet address; the backnet's dnsmasq is pointed at it for that domain only (for
+# the test; restored after), and must refuse the answer (stop-dns-rebind). Controls: the
+# resolver answers directly, and it did receive dnsmasq's forwarded query.
+RD0=$(incus network get "$VH_BACKNET_BRIDGE" raw.dnsmasq 2>/dev/null)
+python3 -I - "$LOGMONIP" "$SSHTMP/dnsq" > /dev/null 2>&1 <<'PY' &
+import socket, sys, time
+ip = bytes(int(x) for x in sys.argv[1].split("."))
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(("127.0.0.1", 5399)); s.settimeout(1)
+end, n = time.time() + 40, 0
+while time.time() < end:
+    try:
+        q, a = s.recvfrom(512)
+    except OSError:
+        continue
+    n += 1
+    open(sys.argv[2], "w").write(str(n))
+    i = 12
+    while q[i]:
+        i += q[i] + 1
+    qs = q[12:i + 5]
+    s.sendto(q[:2] + b"\x81\x80\x00\x01\x00\x01\x00\x00\x00\x00" + qs + b"\xc0\x0c\x00\x01\x00\x01\x00\x00\x00\x3c\x00\x04" + ip, a)
+PY
+rpid=$!
+sleep 1
+direct=$(dig +short +time=2 +tries=1 -p 5399 @127.0.0.1 "a$$.vc-rebind.invalid" A 2>/dev/null)
+incus network set "$VH_BACKNET_BRIDGE" raw.dnsmasq="$RD0"$'\n'"server=/vc-rebind.invalid/127.0.0.1#5399" 2>/dev/null && sleep 3
+rm -f "$SSHTMP/dnsq"
+via=$(dig +short +time=3 +tries=1 @"$VH_BACKNET_HOST_IP" "b$$.vc-rebind.invalid" A 2>/dev/null)
+fwd=$(cat "$SSHTMP/dnsq" 2>/dev/null || echo 0)
+incus network set "$VH_BACKNET_BRIDGE" raw.dnsmasq="$RD0" 2>/dev/null
+kill "$rpid" 2>/dev/null; wait "$rpid" 2>/dev/null
+RD1=$(incus network get "$VH_BACKNET_BRIDGE" raw.dnsmasq 2>/dev/null)
+if [[ $direct != "$LOGMONIP" || $fwd -lt 1 ]]; then bad "22-dns-rebind: the test resolver answered '$direct', dnsmasq forwarded $fwd queries to it: the check would prove nothing"
+elif [[ -n $via ]]; then bad "22-dns-rebind: dnsmasq passed a private answer through: '$via' (no stop-dns-rebind?)"
+elif [[ $RD1 != "$RD0" ]]; then bad "22-dns-rebind: raw.dnsmasq not restored (now: $RD1)"
+else ok "22-dns-rebind: an upstream answer with a private address ($direct) is refused by the backnet's dnsmasq (stop-dns-rebind; raw.dnsmasq restored)"; fi
+want=$((want + 1))
 # 15 backup and digest pulls, viewer
 notrun 15a-backup "backup export and pull" "covered by lab/test-backup.sh and redteam S2 (needs 11-backup)"
 if [[ -n $VIEWER && -f $VAK ]]; then

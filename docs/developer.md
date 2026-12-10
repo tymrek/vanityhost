@@ -171,7 +171,7 @@ which `tests/passive/65-roles.sh` checks each enabled role (nesting, database so
 units, limits, accounts, the sandbox); `tools/security-gate.sh` checks the manifests, runs
 shellcheck on role hooks and tests, and refuses unpinned downloads in hooks. The six existing
 roles are still hard-coded (below) until migration steps 1-6 move each into its manifest with a
-zero-diff golden guard; `tools/test-roles.py` covers the validator and new-role. Until then
+zero-diff golden guard; `tools/test-roles.py` covers the validator and new-role. Every `[[defcon_rules]]` entry carries `samples` (verbatim stored lines) that `tools/role-rule-samples.py` replays through defcon in the security gate. Framework changes are logged in `docs/design/role-framework-changes.md`. Until then
 a new role needs both: the manifest, and the steps below.
 
 As things stand (07-roles), using **ns** as the example — a container with rendered

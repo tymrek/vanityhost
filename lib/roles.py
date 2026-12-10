@@ -135,6 +135,7 @@ NETWORK = {
                 "log_prefix": ("str", "FWD-DROP: ", one_of(*KERNEL_PREFIXES)),
                 "input_log_prefix": ("str", "FWD-DROP: ", one_of(*KERNEL_PREFIXES)),
                 "stale_tcp_silent": ("bool", False, None),
+                "reason": ("str", "", None),
                 "allow": (("list", ALLOW), [], None)}, {}, None),
 }
 ACCOUNT = {"name": ("str", REQ, rx(r"^([a-z_][a-z0-9_-]{0,30}|config:[a-z][a-z0-9_]*(\.[a-z0-9_]+)+)$", "a user name or config:<dotted>")),
@@ -157,7 +158,11 @@ LOGGING = {"forward": ("bool", True, None), "heartbeat": ("bool", True, None), "
                                  "facility": ("str", "local6", rx(r"^local[0-7]$"))}), [], None)}
 RULE = {"id": ("str", REQ, rx(r"^[a-z][a-z0-9-]{2,40}$")), "levels": ("list[int]", REQ, None),
         "program": ("str", REQ, None), "runbook_anchor": ("str", None, rx(r"^[a-z0-9][a-z0-9-]*$")),
-        "summary": ("str", REQ, rx(r"^.{5,200}$", "a one-line summary"))}
+        "summary": ("str", REQ, rx(r"^.{5,200}$", "a one-line summary")),
+        # policy (2026-12-10): each rule a role ships has a forged-line test: verbatim lines as
+        # logmon stores them ("<iso time> <host> <program>: <message>"); the security gate
+        # replays them through defcon and requires this rule at one of its levels
+        "samples": ("list[str]", REQ, each(rx(r"^\S+ \S+ [^\s:]+: .+$", "a log line as logmon stores it: '<time> <host> <program>: <message>'")))}
 DATABASE = {"mode": ("str", "none", one_of("none", "sqlite", "socket-server")), "engine": ("str", "", None),
             "path": ("str", "", absolute), "socket": ("str", "", absolute), "dump_command": ("list[str]", [], None)}
 IMAGE = {"name": ("str", REQ, rx(r"^[a-z0-9][a-z0-9._-]{1,40}$")),
@@ -267,10 +272,10 @@ def fill(schema, data, path, errs):
 
 
 # ---- documentation anchors --------------------------------------------------------------------
-def anchors(relpath):
-    """GitHub-style heading anchors of a Markdown file in the repo."""
+def anchors(relpath, root=ROOT):
+    """GitHub-style heading anchors of a Markdown file in the repo (or the tree at root)."""
     try:
-        text = open(os.path.join(ROOT, relpath), encoding="utf-8").read()
+        text = open(os.path.join(root, relpath), encoding="utf-8").read()
     except OSError:
         return set()
     out = set()
@@ -318,6 +323,9 @@ def cross(m, errs, docs):
     labels = {b["label"] for b in net["private_bridges"]}
     if net["private_bridges"] and not multi:
         errs.append("network.private_bridges: only for [[containers]] roles")
+    for i, b in enumerate(net["private_bridges"]):
+        if b["nat"]:
+            errs.append(f"network.private_bridges[{i}].nat: a role's private bridge never NATs (policy: traffic leaving the host goes over the backnet or WireGuard)")
     devs = [b["device"] for b in net["bridges"]]
     if len(set(devs)) != len(devs):
         errs.append("network.bridges: each device once")
@@ -336,7 +344,7 @@ def cross(m, errs, docs):
                 errs.append(f"network.ports.{sect}[{i}]: exactly one of port (1..65535) or port_key")
     eg = net["egress"]
     if eg["deny_private"] is None:
-        eg["deny_private"] = eg["mode"] == "restricted"
+        eg["deny_private"] = eg["mode"] in ("restricted", "internet")
     if eg["allow_dns_host"] is None:
         eg["allow_dns_host"] = not on_honeynet and eg["mode"] != "none"
     if on_honeynet and eg["allow_dns_host"]:
@@ -345,6 +353,12 @@ def cross(m, errs, docs):
         errs.append("network.egress.allow: required when mode = \"restricted\" (else use mode = \"none\")")
     if eg["mode"] != "restricted" and eg["allow"]:
         errs.append(f"network.egress.allow: only with mode = \"restricted\" (mode is {eg['mode']!r})")
+    # policy (2026-12-10): default-deny egress; "internet" is the exception, declared with a
+    # reason and never reaching private ranges (a private target is an allow entry of its own)
+    if eg["mode"] == "internet" and len(eg["reason"].strip()) < 10:
+        errs.append("network.egress.reason: mode = \"internet\" needs a reason (why a list of destinations can't do)")
+    if eg["mode"] == "internet" and eg["deny_private"] is False:
+        errs.append("network.egress.deny_private = false: never with mode = \"internet\" (default-deny egress)")
     if eg["mode"] == "internet" and m["kind"] == "decoy":
         errs.append("network.egress.mode = \"internet\": a decoy never gets egress")
     if m["kind"] == "decoy" and eg["log_prefix"] == "FWD-DROP: ":
@@ -391,6 +405,8 @@ def cross(m, errs, docs):
         if r["id"] in rids:
             errs.append(f"defcon_rules[{i}].id = {r['id']!r}: twice")
         rids.add(r["id"])
+        if not r["samples"]:
+            errs.append(f"defcon_rules[{i}].samples: at least one verbatim line that raises it (the forged-line test)")
         if not r["levels"] or any(x not in (1, 2, 3, 4, 5) for x in r["levels"]):
             errs.append(f"defcon_rules[{i}].levels: a non-empty subset of 1..5")
         if r["program"] not in ("kernel", "sshd") and progs.get(r["program"], {}).get("disposition") != "handled":
@@ -471,6 +487,10 @@ def cross(m, errs, docs):
         errs.append("updates.apt_strategy = \"auto\": a role without egress can't fetch packages (manual-refresh or rebuild-only)")
     if m["kind"] == "decoy" and m["backup"]["enabled"]:
         errs.append("backup.enabled: a decoy carries no state worth a backup (false)")
+    if m["kind"] != "decoy" and not m["backup"]["enabled"]:
+        errs.append("backup.enabled = false: only decoys (policy: each role backs up its own state into the export)")
+    if m["backup"]["enabled"] and not (m["backup"]["paths"] or m["backup"]["db_dump"] or m["secrets"]):
+        errs.append("backup: enabled but nothing to back up (paths, db_dump or [[secrets]])")
     if up["non_apt_routine"].startswith("script:") and not os.path.isfile(os.path.join(ROOT, up["non_apt_routine"][7:])):
         errs.append(f"updates.non_apt_routine: {up['non_apt_routine'][7:]} doesn't exist")
     if m["sandbox"]["systemd_profile"] == "nested-runtime" and not ns["enabled"]:
@@ -519,9 +539,9 @@ def cross(m, errs, docs):
         errs.append(f"docs.cheatsheet_section: no heading #{dc['cheatsheet_section']} in docs/cheatsheet.md")
 
 
-def docs_anchors():
-    return {"runbook": anchors("docs/runbook.md"), "config": anchors("docs/config-reference.md"),
-            "cheatsheet": anchors("docs/cheatsheet.md")}
+def docs_anchors(root=ROOT):
+    return {"runbook": anchors("docs/runbook.md", root), "config": anchors("docs/config-reference.md", root),
+            "cheatsheet": anchors("docs/cheatsheet.md", root)}
 
 
 def load_one(path, name, docs, text=None):
@@ -571,7 +591,7 @@ def order(ms):
 
 def discover(root=ROOT, names=None):
     """(ordered manifests, error lines) for every role (or the named ones)"""
-    docs = docs_anchors()
+    docs = docs_anchors(root)
     want = names or role_dirs(root)
     ms, errs = [], []
     for n in want:
