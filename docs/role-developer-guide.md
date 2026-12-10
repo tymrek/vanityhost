@@ -146,7 +146,9 @@ roles/<role>/
 Multi-container role (`[[containers]]`): container templates live under per-container
 subdirectories `roles/<role>/templates/<suffix|primary>/<path>` (`primary` for the
 container with `suffix = ""`, `<suffix>` for every other container). A role's own config
-keys are exposed to its templates as `@@{<key>}` and may not shadow global template names.
+keys are exposed to its templates as `@@{<key>}` and may not shadow global template names. Values
+render as TOML: a bool `true`/`false`, an int as is, a list an inline array (`channels = @@{bot_channels}`,
+unquoted); a str raw (quote it yourself: `nick = "@@{bot_nick}"`).
 
 Validation commands you run while authoring:
 
@@ -252,7 +254,7 @@ or more entries):
 | `logging.heartbeat` | bool | `true` | Install `heartbeat.service`/`.timer` and watch every container in `defcon` `expect_hosts`. |
 | `logging.quarantine` | bool | `false` | Route non-allowlisted programs to `<role>/untrusted.log` (used by `honey`). |
 | `logging.quarantine_allow` | list[str] | `[]` | Required when `quarantine = true`. |
-| `logging.programs[]` | list[table] | `[]` | `{ name, facility, forward_by_name = false, disposition = "handled"\|"ignored", rule_ids = [], reason = "" }`. Handled programs must name `rule_ids`; ignored programs must have empty `rule_ids` and `reason` ≥ 10 chars (rendered into `defcon.toml` as `<container>:<program>`). |
+| `logging.programs[]` | list[table] | `[]` | `{ name, facility, forward_by_name = false, disposition = "handled"\|"ignored", rule_ids = [], reason = "", containers = [] }`. `containers`: the suffixes (`""` = the primary) that log under this name; defcon (≥ 0.8.3) binds the name to them, a line from any other sender is `log-forgery` (default: every container of the role). Handled programs must name `rule_ids`; ignored programs must have empty `rule_ids` and `reason` ≥ 10 chars (rendered into `defcon.toml` as `<container>:<program>`). |
 | `logging.imfiles[]` | list[table] | `[]` | `{ path (abs or config:<dotted>), tag (must be in logging.programs), facility = "local6" }`. |
 | `defcon_rules[]` | list[table] | `[]` | `{ id, levels (subset of 1..5), program (handled program or "kernel"/"sshd"), runbook_anchor (defaults to id), summary, samples (required non-empty list[str]) }`. Each sample is one or more `"\n"`-joined verbatim `logmon` lines (`<time> <host> <program>: <message>`). `tools/role-rule-samples.py` replays each sample AND forged variants (`vcforger`, plus the role's container for host lines) through `defcon --replay`. Every `runbook_anchor` must appear in `docs.runbook_anchors` and `docs/runbook.md`. |
 

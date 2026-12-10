@@ -48,7 +48,7 @@ pub const HANDLED_PROGRAMS: &[&str] = &[
     "gpasswd", "groupadd", "groupmod", "groupdel", "useradd", "adduser", "usermod", "vh-disk",
     "vh-updates", "userdel", "deluser", "named", "znc", "dnscheck", "vh-backup-export",
     "caddy-access", "opencanary", "heartbeat", "audispd", "vh-phase", "vh-aide", "vh-incus", "vh-wg",
-    "systemd", "vh-backup-pull", "vh-fix", "chsh", "honey-untrusted",
+    "systemd", "vh-backup-pull", "vh-fix", "chsh", "honey-untrusted", "ircbot", "ircbot-fetch",
 ];
 
 /// Programs only the host runs (0.8.1, source binding): a line under one of these names from
@@ -66,6 +66,8 @@ pub const HOST_PROGRAMS: &[&str] = &[
 pub const SERVICE_PROGRAMS: &[(&str, &[&str])] = &[
     ("opencanary", &["honey", "canary"]), ("named", &["ns"]), ("caddy-access", &["www"]), ("znc", &["znc"]),
     ("honey-untrusted", &["honey"]),
+    // 0.8.3: roles/ircbot (render binds every manifest program to its containers' names)
+    ("ircbot", &["ircbot"]), ("ircbot-fetch", &["ircbot-fetch"]),
 ];
 
 /// systemd units whose stop or failure matters (SR-08, 0.7.0): (unit prefix, DEFCON outside a
@@ -78,6 +80,7 @@ const UNITS_WATCHED: &[(&str, u8)] = &[
     ("ssh.service", 3), ("caddy.service", 3), ("named.service", 3), ("znc.service", 3),
     ("opencanary.service", 3), ("smbd.service", 3), ("incus.service", 3), ("wg-quick@", 3),
     ("vh-diskcheck.timer", 3), ("vh-ct-update.timer", 3), ("vh-backup-export.timer", 3), ("dnscheck.timer", 3),
+    ("ircbot.service", 3), ("ircbot-fetch.service", 3),
 ];
 
 /// 0.7.1 (SR-33): only logmon's own defcon; "defcon" from any other host is input (and, being
@@ -1036,6 +1039,8 @@ impl Rules {
                 }
                 "caddy-access" => self.caddy(l.msg, now, &mut push),
                 "opencanary" => self.canary(l.host, l.msg, now, &mut push),
+                "ircbot" => self.ircbot(l.host, l.msg, now, &mut push),
+                "ircbot-fetch" => self.ircbot_fetch(l.host, l.msg, now, &mut push),
                 "heartbeat" => {} // liveness: main tracks it (host-silence)
                 // 0.8.2: logmon's quarantine (10-receive.conf): a line from the honeypot under
                 // any program but opencanary, "[program] message". A container forging a log line
@@ -1080,6 +1085,42 @@ impl Rules {
             .filter_map(|n| if n == "@host" { (!self.cfg.host_name.is_empty()).then(|| self.cfg.host_name.clone()) } else { Some(n) })
             .collect();
         (!r.is_empty()).then_some(r)
+    }
+
+    /// ircbot primary container (docs/design/ircbot.md): its sender is bound by
+    /// `[program_sources]` (0.8.3; the manifest's logging.programs containers): a forged line is
+    /// log-forgery before it gets here.
+    fn ircbot(&mut self, host: &str, msg: &str, now: u64, push: &mut impl FnMut(u8, &'static str, &str, String)) {
+        let word = msg.split_whitespace().next().unwrap_or("");
+        match word {
+            "ZNC-DISCONNECT" | "ZNC-CONNECT-FAIL" => {
+                if self.crosses("ircbot-reconnect-storm", host, now, 600, 5) {
+                    push(3, "ircbot-reconnect-storm", host, format!("ircbot reconnect storm on {host}: {}", sanitize(msg)));
+                }
+            }
+            "OP-DENIED" => {
+                let nick = kv(msg, "nick").unwrap_or("-");
+                push(3, "ircbot-op-denied", nick, format!("ircbot operator command denied on {host}: {}", sanitize(msg)));
+            }
+            "STATS" => push(5, "ircbot-activity", host, sanitize(msg)),
+            _ => {}
+        }
+    }
+
+    /// ircbot-fetch container (docs/design/ircbot.md): bound like ircbot (0.8.3).
+    fn ircbot_fetch(&mut self, host: &str, msg: &str, now: u64, push: &mut impl FnMut(u8, &'static str, &str, String)) {
+        let word = msg.split_whitespace().next().unwrap_or("");
+        match word {
+            "FETCH-REFUSED" => {
+                let reason = kv(msg, "reason").unwrap_or("unknown");
+                push(4, "ircbot-fetch-refused", reason, format!("ircbot-fetch refused URL ({reason}): {}", sanitize(msg)));
+                if self.crosses("ircbot-fetch-refused-burst", host, now, 600, 5) {
+                    push(3, "ircbot-fetch-refused-burst", host, format!("ircbot-fetch burst of refused URLs (>=5 in 10m): {}", sanitize(msg)));
+                }
+            }
+            "FETCH-OK" => push(5, "ircbot-activity", host, sanitize(msg)),
+            _ => {}
+        }
     }
 
     fn kernel(&mut self, host: &str, msg: &str, now: u64, push: &mut impl FnMut(u8, &'static str, &str, String)) {
@@ -1901,9 +1942,13 @@ mod tests {
         let mut h = HOST_PROGRAMS.to_vec();
         r.sort(); h.sort();
         assert_eq!(r, h);
+        // the built-in services by name; a role's programs from its manifest (0.8.3)
+        let ircbot = include_str!("../../../roles/ircbot/manifest.toml");
         for (p, _) in SERVICE_PROGRAMS {
-            assert!(src.contains(&format!("(\"{p}\", ct(")), "render binds {p}");
+            assert!(src.contains(&format!("(\"{p}\", ct(")) || ircbot.contains(&format!("name            = \"{p}\"\nfacility")),
+                    "render binds {p}");
         }
+        assert!(src.contains("pr[\"containers\"]"), "render binds manifest programs to their containers");
     }
 
     #[test]
@@ -1952,6 +1997,40 @@ mod tests {
         assert_eq!((e[0].rule, e.len()), ("log-forgery", 1));
         let e = run_cfg(cfg_lab(), &["2026-12-10T10:00:00+00:00 www dnscheck: PRIMARY-DOWN zone=example.com"]);
         assert_eq!((e[0].rule, e.len()), ("dns-primary-down", 1));
+    }
+
+    #[test]
+    fn ircbot_rules_and_forgery_rejection() {
+        let cfg = Config { host_name: "irc".into(), ..cfg_lab() };
+        let mut r = Rules::new(&cfg);
+        let mut out = Vec::new();
+        let l = |t: u64, s: &str| format!("2026-12-10T12:00:{t:02}+00:00 {s}");
+        // Forged lines from another container: log-forgery (DEFCON 2) only, none of the ircbot rules
+        for s in [
+            "vcforger ircbot: OP-DENIED cmd=mute nick=mallory account=- chan=#ops",
+            "vcforger ircbot: STATS period=1h titles_ok=1 youtube_ok=0 fetch_refused=0 seen=0 memos_delivered=0 memos_pending=0 reconnects=0",
+            "vcforger ircbot-fetch: FETCH-REFUSED id=1 reason=private_ip host=10.10.10.230 ip=10.10.10.230",
+        ] {
+            r.process(&l(1, s), 1001, &mut out);
+        }
+        let got: Vec<(&str, u8, &str)> = out.iter().map(|e| (e.rule, e.level, e.key.as_str())).collect();
+        assert_eq!(got, vec![("log-forgery", 2, "vcforger:ircbot"), ("log-forgery", 2, "vcforger:ircbot"),
+                             ("log-forgery", 2, "vcforger:ircbot-fetch")], "forged ircbot lines: {out:?}");
+        out.clear();
+
+        // Genuine events + burst thresholds
+        r.process(&l(2, "ircbot ircbot: OP-DENIED cmd=mute nick=mallory account=- chan=#ops"), 1002, &mut out);
+        r.process(&l(3, "ircbot ircbot: STATS period=1h titles_ok=7 youtube_ok=3 fetch_refused=1 seen=4 memos_delivered=1 memos_pending=2 reconnects=0"), 1003, &mut out);
+        for i in 1..=5u64 {
+            r.process(&l(10 + i, &format!("ircbot-fetch ircbot-fetch: FETCH-REFUSED id={i} reason=private_ip host=10.10.10.230 ip=10.10.10.230")), 1010 + i, &mut out);
+            r.process(&l(20 + i, &format!("ircbot ircbot: ZNC-DISCONNECT reason=eof attempt={i} backoff_s=5")), 1020 + i, &mut out);
+        }
+        let rules: Vec<(&str, u8)> = out.iter().map(|e| (e.rule, e.level)).collect();
+        assert!(rules.contains(&("ircbot-op-denied", 3)));
+        assert!(rules.contains(&("ircbot-activity", 5)));
+        assert!(rules.contains(&("ircbot-fetch-refused", 4)));
+        assert!(rules.contains(&("ircbot-fetch-refused-burst", 3)));
+        assert!(rules.contains(&("ircbot-reconnect-storm", 3)));
     }
 
     #[test]

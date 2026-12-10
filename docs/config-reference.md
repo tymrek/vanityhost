@@ -532,3 +532,31 @@ machine, for the `backup:` line), `backup_stale_hours` (`36`: older is `**backup
 `[llm]` keys: `provider` (`"none"` | `"ollama"` | `"openai-compatible"` | `"anthropic"`),
 `endpoint`, `model`, `api_key_file` (`""`), `style` (`""` | `"random"` | `"shipping forecast"` | `"captain's log"` | `"noir detective"` | `"nature documentary"` | `"haiku"` | custom voice; missing/changed numbers fall back to plain template prose), `styles` (`[]`: pool for `style = "random"`, deterministic per date, never repeats two days running), `timeout_s` (`300`),
 `wait_hours` (`0`), `check_minutes` (`10`).
+
+---
+
+## roles-ircbot
+
+Optional two-container IRCv3 bot (`roles/ircbot/manifest.toml`, `docs/design/ircbot.md`).
+Disabled by default (`[roles.ircbot].enabled = false`).
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `[roles.ircbot].enabled` | bool | `false` | Install `ircbot` and `ircbot-fetch` on `private:ircbot` (`05-incus`, `07-roles`). |
+| `[roles.ircbot].backnet_ip` | IPv4 | — | Primary `ircbot` container's `eth0` address on `backnet`. |
+| `[roles.ircbot].private_cidr` | CIDR | — | Private per-role bridge `vhpircbot` subnet (e.g. `"10.10.30.0/29"`). |
+| `[roles.ircbot].private_host_ip` | IPv4 | — | Host gateway address on `vhpircbot` (e.g. `"10.10.30.1"`). |
+| `[roles.ircbot].private_ip` | IPv4 | — | `ircbot` `eth1` address on `vhpircbot` (e.g. `"10.10.30.2"`). |
+| `[roles.ircbot].fetch_private_ip` | IPv4 | — | `ircbot-fetch` `eth0` address on `vhpircbot` (e.g. `"10.10.30.3"`). |
+| `[secrets].ircbot_auth_file` | path | — | Host-only TOML (`0600 root:root`) holding `znc_user`, `znc_network`, `znc_password`, `znc_cert_sha256`; installed into `ircbot` as `0600 ircbot:ircbot`. |
+| `[ircbot].binary_file`, `binary_sha256` | str | — | Host path and SHA-256 of the pinned `ircbot` binary. |
+| `[ircbot].fetch_binary_file`, `fetch_binary_sha256` | str | — | Host path and SHA-256 of the pinned `ircbot-fetch` binary. |
+| `[ircbot].znc_host`, `znc_port` | IPv4 / port | — / `6697` | ZNC backnet IP and TLS port. |
+| `[ircbot].fetch_ipc_port` | port | `9100` | TCP IPC port on `vhpircbot`. |
+| `[ircbot].bot_nick`, `bot_channels` | str | placeholders | Bot IRC nick and comma-separated channel list (e.g. `"#general,#ops"`). |
+| `[ircbot].bot_operator_accounts` | str | `""` | Comma-separated verified IRCv3 `@account` names allowed to run `!bot ...`. |
+| `[ircbot].bot_ignore_nicks` | str | `""` | Comma-separated nicks ignored by public commands and URL expansion. |
+| `[ircbot].bot_discord_link` | str | `""` | Optional read-only reply for `!discord` (empty disables `!discord`). |
+| `[ircbot].seen_retention_days`, `seen_store_snippet` | int / str | `180` / `"false"` | `!seen` retention and opt-in snippet storage (`"false"` stores timestamp + event + channel only). |
+| `[ircbot].memo_ttl_days` | int | `30` | Pending `!tell` memo expiry in days. |
+| `[ircbot].url_titles_enabled`, `max_urls_per_message`, `bot_user_agent` | str / int / str | `"true"` / `1` / `"ircbot/0.1"` | URL title expansion controls. |

@@ -111,6 +111,16 @@ DEFCON_IGNORE_PROGRAMS = ["runuser", "systemd-logind", "(systemd)", "(sd-pam)", 
                           "CRON", "polkitd", "addgroup"]   # addgroup: adduser's wrapper; the groupadd lines it runs are scored   # polkitd: its start-up lines (an authorization goes through pkexec, not ignored); CRON: cron's own session lines (pam_unix(cron:session)); cron job changes are audit watches (14-integrity)
 
 
+def toml_value(v):
+    """A role key as a TOML value for @@{key}: bool true/false, int as is, a list an inline array.
+    A str stays raw (the template quotes it, and may not be TOML: a unit file, a script)."""
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, (list, tuple)):
+        return toml_list(v)
+    return str(v)
+
+
 def toml_list(items):
     return "[" + ", ".join(json.dumps(i) if isinstance(i, str) else str(i) for i in items) + "]"
 
@@ -168,12 +178,24 @@ DEFCON_HOST_PROGRAMS = ["kernel", "vh-view", "vh-disk", "vh-updates", "dnscheck"
                         "vh-phase", "vh-aide", "vh-incus", "vh-wg", "vh-backup-pull", "vh-fix"]
 
 
-def program_sources(cfg, on):
-    """[(program, [sender names])] for defcon's [program_sources]: [] when the role is off"""
+def program_sources(cfg, on, mp=None):
+    """[(program, [sender names])] for defcon's [program_sources]: [] when the role is off.
+    0.8.3: a manifest role's handled programs, bound to the containers that log them
+    (logging.programs[].containers, default all of the role's)."""
     ct = lambda r: [C.ct_name(cfg, r)] if on(r) else []   # noqa: E731
     out = [("opencanary", ct("honey") + ct("canary")), ("named", ct("ns")), ("caddy-access", ct("www")), ("znc", ct("znc")),
            ("honey-untrusted", ct("honey"))]
-    return out + [(p, ["@host"]) for p in DEFCON_HOST_PROGRAMS]
+    out += [(p, ["@host"]) for p in DEFCON_HOST_PROGRAMS]
+    taken = {p for p, _ in out}
+    man = {}
+    for r_ in (mp or {}).get("roles", []):
+        for pr in r_["manifest"]["logging"]["programs"]:
+            if pr["disposition"] != "handled" or pr["name"] in taken:
+                continue
+            man.setdefault(pr["name"], [])
+            man[pr["name"]] += [x["name"] for x in r_["units"]
+                                if (not pr.get("containers") or x["suffix"] in pr["containers"]) and x["name"] not in man[pr["name"]]]
+    return out + sorted(man.items())
 
 def build(cfg, serial):
     g = lambda k, d=None: C.opt(cfg, k, d)  # noqa: E731
@@ -626,7 +648,7 @@ def build(cfg, serial):
         defcon_host_name=hostname,
         defcon_canary_name=C.ct_name(cfg, "canary"),   # 0.8.2: the internal canary's source name
         # 0.8.1: trusted program names bound to their senders (the config's container names)
-        defcon_program_sources=[f'{k:<16} = {toml_list(v)}' for k, v in program_sources(cfg, on)],
+        defcon_program_sources=[f'{k:<16} = {toml_list(v)}' for k, v in program_sources(cfg, on, mp)],
         defcon_disk_overdue=g("disk.overdue_minutes", 60) if g("disk.enabled", True) else 0,
         defcon_updates_overdue=g("updates.overdue_hours", 36) if g("updates.enabled", True) else 0,
         defcon_aide_overdue=g("integrity.overdue_hours", 26) if g("integrity.enabled", True) else 0,
@@ -915,7 +937,8 @@ def manifest(cfg, ctx, roles):
     for r_ in ctx["_mplan"]["roles"]:
         mf = r_["manifest"]
         multi = mf.get("containers") is not None
-        keys = {k.split(".", 1)[1]: v for k, v in r_["vals"].items()}
+        # TOML-correct values (bool true/false, lists inline arrays): role templates are mostly TOML
+        keys = {k.split(".", 1)[1]: toml_value(v) for k, v in r_["vals"].items()}
         clash = sorted(set(keys) & set(ctx))
         if clash:
             raise RenderError(f"roles/{r_['name']}: config keys {clash} shadow global template names: rename them")

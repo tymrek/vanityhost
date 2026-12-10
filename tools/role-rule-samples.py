@@ -130,12 +130,16 @@ def main():
                 got = fired(binary, cfg, s)
                 if not any((lv, r["id"]) in got for lv in r["levels"]):
                     bad.append(f"{m['name']}: {r['id']} (levels {r['levels']}) not raised by {s!r}: got {sorted(got)}")
-                # forged: another container; and, for a line the host sends, the role's own
-                fakes = [FORGER] + [c for c in own[:1] if c not in senders(s) and senders(s) - set(own)]
+                # forged: another container, and the role's own containers that don't send it
+                # (a line the host sends; the sibling of a two-container role: 0.8.3)
+                fakes = [FORGER] + [c for c in own if c not in senders(s)]
                 for who in fakes:
                     nf += 1
                     got = fired(binary, cfg, forge(s, who))
                     hit = sorted(lv for lv, rid in got if rid == r["id"])
+                    if (2, "log-forgery") not in got:
+                        bad.append(f"{m['name']}: {r['id']}: a FORGED line from {who!r} raised no log-forgery "
+                                   f"(the program isn't bound to its senders: logging.programs[].containers): got {sorted(got)}")
                     if hit:
                         bad.append(f"{m['name']}: {r['id']} raised (levels {hit}) by a FORGED line from {who!r}: "
                                    f"the rule trusts text, not the sender: {forge(s, who)!r}")
