@@ -30,4 +30,34 @@ one line per change: date, commit, what changed. neon reconciles
 
 ## Open interface questions (for the two-container ircbot)
 
-Written when the framework can express a two-container role; see docs/STATUS.md.
+The framework can't render a two-container role yet (STATUS says when it can). Questions
+found so far, against `docs/design/ircbot.md` §1 and the 2026-12-10 policies:
+
+1. **Internet egress for ircbot-fetch vs. "no NAT on a private bridge".** ircbot.md §1.1 gives
+   `private:ircbot` `nat=true` so ircbot-fetch (no backnet NIC by design) reaches the internet
+   through it. The policy (and `lib/roles.py` since 7da220e) refuses NAT on a role's private
+   bridge. Options: (a) a second, per-container egress bridge (`egress:ircbot`, NAT, one port
+   only, `bridge isolate`, the fetcher's only route out) and `private:ircbot` stays non-NAT for
+   ircbot ↔ ircbot-fetch; (b) the host NATs the fetcher's address explicitly in the `inet`
+   table (a per-address masquerade rule instead of a bridge-wide `ipv4.nat`); (c) an operator
+   exception for this one bridge. Recommendation: (b): one rule, rendered from
+   `network.egress.mode = "internet"` on that container, keeps "the bridge never NATs" true
+   and puts the NAT next to the BOT-OUT rules that already filter that address.
+2. **Per-container egress.** `network.egress` is per role today; ircbot needs `none` for
+   `ircbot` and `internet` (80/443, `deny_private`) for `ircbot-fetch`. Proposal:
+   `[[containers]].egress`, overriding the role's.
+3. **Primary container naming.** ircbot.md §2 wants `suffix = ""` for the primary
+   (`ircbot`, `ircbot-fetch`); `lib/roles.py` requires a suffix on every `[[containers]]`
+   entry. Proposal: allow at most one empty suffix.
+4. **Where the `bridge`-family rules for a private bridge come from.** ircbot.md §1.3 writes
+   them by hand. Proposal: `network.private_bridges[].allow = [{from, to, proto, port}]`,
+   rendered into the `bridge` table (arp, established, the pairs, drop + log); everything
+   else is dropped and logged under the role's `log_prefix`.
+5. **DNS for the fetcher.** ircbot.md uses the private bridge's `.1:53` (dnsmasq on a
+   `private:` bridge). With no NAT and `stop-dns-rebind`, the private bridge needs its own
+   dnsmasq settings: same `raw.dnsmasq` as the backnet? Proposal: yes, rendered for every
+   private bridge that has a container with egress.
+6. **Logging from a container without a backnet NIC.** ircbot-fetch logs to logmon:514
+   through the host's forward chain (ircbot.md §1.3, rule 1). That is routed traffic, so
+   logmon sees the fetcher's private address: defcon's source-IP naming needs the private
+   address → `ircbot-fetch` mapping (render it into defcon.toml `[containers]`).

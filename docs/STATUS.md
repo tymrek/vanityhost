@@ -936,14 +936,22 @@ VM on crash, which stays on 23.10 for now.
       outside events reached logmon before the rows look.
     - Merged: neon/ircbot-design (incl. role-template-design; docs only, check-private
       clean). neon/security-static was already in v0.1.
-21b. **In progress (2026-12-10): role framework, migration step 0** (docs/design/role-template.md):
-    lib/roles.py + tools/test-roles.py (72/72), roles/_template, tools/new-role, tests/passive/65-roles.sh,
-    render's roles-check.json, defcon 0.8.0 source (pin-stale, bot-egress; 53 unit tests), backnet
-    stop-dns-rebind (05-incus + 10-firewall check), vh-ct-update pin ages (--pins-only) + digest pin lines
-    (test_digest 24), [updates].pin_stale_days, security-gate role checks. Committed, NOT pushed, NOT yet
-    run in the lab. Left: build/pin defcon 0.8.0, lab round (05, 08, 12, selftest, coverage rows for
-    pin-stale and dns-rebind, gate with --pip-audit-in-lab), then migration steps 1-7; ircbot build to
-    neon after; Caddy COOP/COEP fix set awaits the operator's go-ahead.
+21b. **In progress (2026-12-10): role framework, migration step 0 + the operator's policies**
+    (docs/design/role-template.md; every change since: docs/design/role-framework-changes.md, which neon
+    reconciles docs/role-developer-guide.md from). Step 0 (fcfb9b0): lib/roles.py, roles/_template,
+    tools/new-role, 65-roles, render's roles-check.json, defcon 0.8.0 rules (pin-stale, pin-ok,
+    bot-egress), backnet stop-dns-rebind, vh-ct-update pin ages + digest pin lines, gate role checks.
+    Policies (7da220e): rule `samples` required and replayed through defcon in the gate
+    (tools/role-rule-samples.py, positive control), default-deny egress (`internet` needs a reason and
+    keeps deny_private), no NAT on private bridges, every non-decoy role backs up, 65-roles checks
+    every running container for database ports beyond loopback. Offline: test-roles 82, test_digest
+    40, defcon 53 unit tests, render variants 37, test-new-config 10 (it failed 5 on origin/v0.1:
+    52security-only carried comments into containers; fixed), shellcheck clean. defcon **0.8.0**
+    built (fcfb9b0, sha256 fc8481ec…5b61) and pinned in private.toml. New coverage rows:
+    22-pin-stale, 22-pin-ok, 22-dns-rebind (a fake upstream answering a private address).
+    test-08's canary-hit failure (2026-12-09) was the test's fixed Content-Length (fixed, 8aeaee6).
+    Lab round for all of this: running. Not built yet: rendering/installing a migrated role
+    (steps 1-7), private per-role bridges, egress rendering; so no two-container role yet.
 21c. **Done (2026-12-10): neon's clusterwatch/digest branches merged** (clusterwatch-windows dbd7cf3,
     clusterwatch-reconnect 90dcb49, clusterwatch-digest-tab e5c0153, digest-styles 90a51d5; check-private
     clean). Conflicts: clusterwatch's SR-36 path check (now only where rsync runs: never on Windows, whose
