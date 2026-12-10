@@ -161,65 +161,19 @@ nothing:
 
 ## Adding a container role
 
-**The role framework (2026-12-10, migration step 0 of docs/design/role-template.md §6).** A
-role's contract is `roles/<name>/manifest.toml`; `lib/roles.py check` validates every manifest
-(unknown keys refused, the cross-field rules, the doc anchors); `tools/new-role NAME [--public]
-[--db sqlite|postgresql|mariadb] [--nesting podman|docker] [--apparmor]` copies the skeleton
-`roles/_template/` (a hardened unit, an AppArmor stub, hooks, passive and lab tests, doc stubs)
-and prints the TODO list; render validates the manifests and writes `roles-check.json`, from
-which `tests/passive/65-roles.sh` checks each enabled role (nesting, database sockets, ports,
-units, limits, accounts, the sandbox); `tools/security-gate.sh` checks the manifests, runs
-shellcheck on role hooks and tests, and refuses unpinned downloads in hooks. The six existing
-roles are still hard-coded (below) until migration steps 1-6 move each into its manifest with a
-zero-diff golden guard; `tools/test-roles.py` covers the validator and new-role. Every `[[defcon_rules]]` entry carries `samples` (verbatim stored lines) that `tools/role-rule-samples.py` replays through defcon in the security gate. Framework changes are logged in `docs/design/role-framework-changes.md`. Until then
-a new role needs both: the manifest, and the steps below.
+See [docs/role-developer-guide.md](role-developer-guide.md) for the complete specification,
+operator policies, `tools/new-role` workflow, `manifest.toml` field reference,
+networking/database/nesting rules, worked `ircbot` example, and merge checklist.
 
-As things stand (07-roles), using **ns** as the example — a container with rendered
-config files, a validator, a reload, and a public forward:
-
-1. **Config.** Add `[roles.<name>]` (`enabled`, `backnet_ip`, and `public_ip` if it is
-   reachable from outside) to `config.example.toml` and `private.toml`, plus a
-   `[<name>]` section for its own settings. In `lib/config.py` add it to `ROLES` (and to
-   `PUBLIC_ROLES` if it has a public address).
-2. **Templates.** Put its files under `templates/<name>/<path>` (ns:
-   `templates/ns/etc/bind/named.conf.options`, `named.conf.local`, `var/lib/bind/db.zone`).
-3. **Render.** In `lib/render.py`: the context values its templates need (ns: `zone_file`,
-   `transfer_acl`, `ns_ip` and the rest under `# ---- ns`), and in `manifest()` one `add("<name>", PATH,
-   TEMPLATE)` per file plus `common("<name>")` (log forwarding, heartbeat, caps, the
-   container baseline). The role is then automatically in srchost.json (logmon names it
-   by its address) and in defcon's `expect_hosts` (heartbeat watched).
-4. **Firewall.** In the `# ---- nftables` block: its `define` (from `back_defs`), what may
-   reach it (a `ct status dnat … accept` for a public forward, an `fwd_wg` line for
-   WireGuard), and nothing else — containers can't reach each other unless
-   `bridge isolate` allows it.
-5. **The phase.** In `phases/07-roles.sh` a `role_<name>` function, as `role_ns`. The
-   container is `$VH_CT_<NAME>` (`[roles.<name>].name`, drawn by new-config), never the
-   literal role; the render target is the role:
-   ```bash
-   local c=$VH_CT_NS
-   ct_ensure "$c" "$VH_BACKNET_BRIDGE" "$VH_ROLES_NS_BACKNET_IP"   # create/start, static address
-   ct_pkg "$c" bind9 bind9-utils || true
-   common_ct "$c" ns                                               # forwarding, heartbeat, caps, baseline
-   ct_install_file "$c" ns /etc/bind/named.conf.options && conf=1
-   … validator (named-checkconf / named-checkzone), ct_restore on failure …
-   … reload only what changed (rndc reconfig / rndc reload) …
-   … a functional check (dig the SOA, expect the rendered serial) …
-   ```
-   call it from `do_apply` (`on ns && role_ns`), and add its public forward to
-   `forwards()` (`forward <bridge> <public_ip> <backnet_ip> tcp:53 udp:53`).
-6. **Golden diff.** New files production doesn't have yet go in `RENDER_ONLY` with the
-   reason; changed production files get `ACCEPTED` hunks (placeholders like
-   `@@{admin_user}` for real names) — or, better, match production.
-7. **Tests.** Extend `lab/test-07-roles.sh` (behaviour from crash through the route guard;
-   idempotency; reboot) and `tools/test-render-variants.py` if it can be switched off.
-8. **Neutral.** Nothing the role installs in its container may say honey, canary, logmon or
-   vanityhost (comments are stripped in a generated config; any other occurrence makes
-   render.py refuse). Host-side scripts reach it as `@@{ct_<name>}`, tests as `ct <name>`
-   (tests/lib.sh maps role -> container). If it has values that would make installs look
-   alike (banners, names, ports), draw them in `tools/new-config` from `lib/profiles.toml`,
-   add them to `drawn()` in `tools/test-new-config.py`, and to `visible()` in lib/config.py.
-9. **Docs** in the same commit: install.md (07 section), config-reference.md (its keys),
-   cheatsheet.md, runbook.md for any new alert.
+In brief (roles framework step 0, commit `9f87848`; changes logged in
+[docs/design/role-framework-changes.md](design/role-framework-changes.md)): run
+`tools/new-role NAME [--public] [--db sqlite|postgresql|mariadb] [--nesting podman|docker] [--apparmor]`
+to scaffold `roles/<name>/` from `roles/_template/`, fill in `manifest.toml` (including
+verbatim `samples` on every `[[defcon_rules]]` entry), hooks, templates, and passive/lab
+tests, and validate with `python3 -I lib/roles.py check`,
+`python3 -I tools/role-rule-samples.py`, and `tools/security-gate.sh`. During step 0, the
+six built-in roles remain hard-coded in `lib/config.py`, `lib/render.py`, and
+`phases/07-roles.sh` until migration steps 1–6 move each into its manifest.
 
 ## Per-install randomisation (neutral configs)
 
