@@ -310,7 +310,8 @@ want=$((want + 2))
 # 6-11, 17: host and container plumbing (SR-08)
 WGIF=$(wg show interfaces 2>/dev/null | awk '{print $1}')
 PK=$(wg genkey | wg pubkey)
-PKRE=${PK//[+/=]/.}   # a regex for the key (base64: + / =)
+PKRE=${PK//[+\/=]/.}   # a regex for the key (base64: + / =; the / escaped, else it ends the pattern
+                         # and a key with "+" never matched itself: 6-wg failed at random until 2026-12-10)
 # the check is run at once, again on every poll (2026-12-10): its 1-min timer (AccuracySec=1min)
 # could fire after the row stopped waiting, and a start that joins a timer run already past its
 # `wg show` sees no new peer. Control: the peer was loaded and vh-wgcheck logged it on the host.

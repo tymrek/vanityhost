@@ -13,7 +13,7 @@
 #   3. controls: apt-get update without the proxy FAILs (no egress); with it, the proxy saw the
 #      container's requests
 #   4. the real vh-ct-update (--settings: just this container, --no-push) logs OK or APPLIED for
-#      it and no FAILED
+#      it and no FAILED; with the proxy line removed (no update path) it logs FAILED stage=update
 # Everything is removed afterwards (container, rules, proxy, state).
 # usage: lab/test-role-updates.sh [--no-restore]
 # shellcheck disable=SC2015  # "A && ok || bad": ok always succeeds
@@ -113,15 +113,19 @@ for _ in $(seq 60); do
 done
 [[ -n $ip ]] || { say bad "$N got no IPv4 address on $BR"; exit 0; }
 # what network.egress.mode = "none" renders: nothing routed out of the container
-nft -f - <<NFT
+if ! nft -f - <<NFT
 table inet vctest {
-  chain forward { type filter hook forward priority -10; policy accept; ip saddr $ip counter drop; }
+  chain forward {
+    type filter hook forward priority -10; policy accept;
+    ip saddr $ip counter drop
+  }
 }
 NFT
+then say bad "couldn't load the test table (egress \"none\" for $ip)"; exit 0; fi
 H=$(nft -e -a insert rule inet edge input iifname "$BR" ip saddr "$ip" tcp dport 3142 accept | grep -oE 'handle [0-9]+' | awk '{print $2}')
 [[ -n $H ]] || { say bad "couldn't open $HOSTIP:3142 to $ip"; exit 0; }
 # control: no egress
-if incus exec "$N" -- timeout 90 apt-get -o Acquire::Retries=0 -o Acquire::http::Timeout=10 update -qq >/dev/null 2>&1; then
+if incus exec "$N" -- timeout 90 apt-get -o Acquire::Retries=0 -o Acquire::http::Timeout=10 -o APT::Update::Error-Mode=any update -qq >/dev/null 2>&1; then
   say bad "apt-get update worked WITHOUT the proxy: $N has egress, the test proves nothing"
 else
   d=$(nft list table inet vctest | grep -oE 'packets [0-9]+' | awk '{print $2}')
@@ -132,7 +136,7 @@ fi
 { incus exec www -- cat /etc/apt/apt.conf.d/52security-only | grep -v '^Acquire::http::Proxy'
   echo "Acquire::http::Proxy \"http://$HOSTIP:3142\";"; } |
   incus exec "$N" -- sh -c 'cat > /etc/apt/apt.conf.d/52security-only'
-if incus exec "$N" -- sh -c 'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq unattended-upgrades >/dev/null' >/dev/null 2>&1; then
+if incus exec "$N" -- sh -c 'apt-get -o APT::Update::Error-Mode=any update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq unattended-upgrades >/dev/null' >/dev/null 2>&1; then
   k=$(grep -c "PROXY $ip " /root/vcproxy.log)
   [[ $k -gt 0 ]] && say ok "through the proxy: apt-get update and unattended-upgrades installed ($k requests from $ip)" ||
     say bad "apt worked but the proxy saw nothing from $ip: another path is open"
@@ -155,6 +159,14 @@ if [[ $rc -eq 0 && $lines =~ (^|$'\n')\ *(OK|APPLIED)\ role=$N\  && $lines != *F
 else
   say bad "vh-ct-update rc=$rc for $N: ${lines:-no line} $(journalctl -t vh-updates --since "@$t0" -o cat --no-pager | tail -n 3 | tr '\n' ' ')"
 fi
+# a lost update path is a FAILED (apt-get update's Error-Mode=any; before it, apt exited 0)
+incus exec "$N" -- sed -i '/^Acquire::http::Proxy/d' /etc/apt/apt.conf.d/52security-only
+t0=$(date +%s)
+/usr/local/sbin/vh-ct-update --settings /root/vcupd-settings.json --no-push >/dev/null 2>&1
+sleep 2
+lines=$(journalctl -t vh-updates --since "@$t0" -o cat --no-pager | grep "role=$N " || true)
+[[ $lines == *"FAILED role=$N stage=update"* ]] && say ok "without its update path: vh-ct-update logs FAILED stage=update for $N" ||
+  say bad "without its update path vh-ct-update logged: ${lines:-nothing} (expected FAILED stage=update)"
 VM
 "$HERE/lab-put.sh" "$SCR/vm.sh" /root/vcupd-test.sh > /dev/null
 BR=$(python3 -I -c 'import tomllib; print(tomllib.load(open("lab/lab.toml", "rb"))["backnet"].get("bridge", "incusbr0"))')
@@ -162,7 +174,7 @@ mark
 while IFS= read -r l; do
   case $l in "R ok "*) ok "${l#R ok }" ;; "R bad "*) bad "${l#R bad }" ;; *) echo "    $l" ;; esac
 done < <(run bash /root/vcupd-test.sh "$NAME" "$BR" 2>&1)
-expect 3 "VM checks"
+expect 4 "VM checks"
 remote_absent "cleanup: no $NAME container, no test table, no proxy" "cleanup left something behind" \
   sh -c "incus list -c n -f csv | grep -qx $NAME || nft list table inet vctest >/dev/null 2>&1 || pgrep -f vcprox[y].py >/dev/null"
 finish "test-role-updates"

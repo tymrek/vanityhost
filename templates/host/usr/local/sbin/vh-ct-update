@@ -199,8 +199,9 @@ def main():
         pins(s, now)
         return 0
 
-    # 1. the host's index
-    rc, _, err = sh("apt-get", "update", "-qq", timeout=600)
+    # 1. the host's index. apt-get update exits 0 when fetches fail (a warning) unless
+    # Error-Mode=any: without it a lost update path looked like success (2026-12-10)
+    rc, _, err = sh("apt-get", "-o", "APT::Update::Error-Mode=any", "update", "-qq", timeout=600)
     if rc != 0:
         log("FAILED", role="host", stage="index", reason=f"apt-get-update-exit-{rc}")
     idx = security_index()
@@ -224,7 +225,7 @@ def main():
             return
         inv0 = invocations(c)
         stage, reason = None, ""
-        rc, _, err = ct(c, "apt-get", "update", "-qq", timeout=600)
+        rc, _, err = ct(c, "apt-get", "-o", "APT::Update::Error-Mode=any", "update", "-qq", timeout=600)
         if rc != 0:
             stage, reason = "update", f"apt-exit-{rc}"
         else:

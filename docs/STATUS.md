@@ -950,8 +950,16 @@ VM on crash, which stays on 23.10 for now.
     built (fcfb9b0, sha256 fc8481ec…5b61) and pinned in private.toml. New coverage rows:
     22-pin-stale, 22-pin-ok, 22-dns-rebind (a fake upstream answering a private address).
     test-08's canary-hit failure (2026-12-09) was the test's fixed Content-Length (fixed, 8aeaee6).
-    Lab round for all of this: running. Not built yet: rendering/installing a migrated role
-    (steps 1-7), private per-role bridges, egress rendering; so no two-container role yet.
+    Addendum (2a4038c): default-deny by default: `network.egress.mode` defaults to "none", the
+    template has no allow, and Decision #1 is revised: security updates come through 12-updates
+    (apt_proxy or backnet NAT), so apt "auto" needs no role egress; only `updates.self_fetch` does.
+    test-roles 85; lab/test-role-updates.sh (a new-role container with no egress gets its updates
+    through a proxy and the real vh-ct-update). Lab round 0 (r11-step0 from r10-installed with
+    0.8.0, 05/08/12 re-applied): selftest 130/2 (65-roles' nesting check misread "unset"; 85-disk
+    stale after the restore's clock jump: both fixed), coverage 77/0 on run 2 (run 1: 6 failures,
+    output lost; rerunning), red team 16/0, test-08 20, test-defcon-050 81, gate 10/10 (with
+    --pip-audit-in-lab). Not built yet: rendering/installing a migrated role (steps 1-7), private
+    per-role bridges, egress rendering; so no two-container role yet.
 21c. **Done (2026-12-10): neon's clusterwatch/digest branches merged** (clusterwatch-windows dbd7cf3,
     clusterwatch-reconnect 90dcb49, clusterwatch-digest-tab e5c0153, digest-styles 90a51d5; check-private
     clean). Conflicts: clusterwatch's SR-36 path check (now only where rsync runs: never on Windows, whose
