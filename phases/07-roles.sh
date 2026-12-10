@@ -716,7 +716,10 @@ role_znc() {
     changed "$c:$dir/znc.pem (self-signed)"
     restart=1
   fi
-  if ct_install_file "$c" znc /etc/systemd/system/znc.service; then
+  local units=0
+  ct_install_file "$c" znc /etc/systemd/system/znc.service && units=1
+  ct_install_file "$c" znc /etc/systemd/system/znc.service.d/zzzz-sandbox.conf && units=1
+  if [[ $units -eq 1 ]]; then
     ct_x "$c" systemctl daemon-reload
     restart=1
   fi

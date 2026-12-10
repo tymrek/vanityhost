@@ -47,4 +47,18 @@ else skip "honey not enabled"; fi
 if on znc; then
   ct znc ss -Hltn "sport = :$VH_ROLES_ZNC_PORT" | grep -q . && ok "znc listening on $VH_ROLES_ZNC_PORT" || bad "znc not listening"
 else skip "znc not enabled"; fi
+# NoNewPrivileges in effect, in systemd's view and the process's own (/proc/PID/status): the
+# image's lxc generator turns it off for every service (zzz-lxc-service.conf); render's
+# zzzz-sandbox.conf drop-in puts the unit's own setting back (fix set 2026-12-10-nnp)
+nnp() { # ROLE UNIT
+  local s pid v
+  s=$(ct "$1" systemctl show -p NoNewPrivileges --value "$2" 2>/dev/null)
+  pid=$(ct "$1" systemctl show -p MainPID --value "$2" 2>/dev/null)
+  # shellcheck disable=SC2016  # awk's $2
+  v=$(ct "$1" awk '/^NoNewPrivs:/ {print $2}' "/proc/${pid:-0}/status" 2>/dev/null)
+  [[ $s == yes && ${pid:-0} != 0 && $v == 1 ]] && ok "$1: $2 runs with NoNewPrivileges (pid $pid)" ||
+    bad "$1: $2 NoNewPrivileges=${s:-?}, the process's NoNewPrivs=${v:-?} (pid ${pid:-?}; the zzzz-sandbox.conf drop-in)"
+}
+nnp logmon defcon.service
+if on znc; then nnp znc znc.service; else skip "znc not enabled (NoNewPrivileges)"; fi
 done_
