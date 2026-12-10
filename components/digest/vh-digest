@@ -751,7 +751,7 @@ def format_latest_file(day, defcon_level, style_label, prose, numbers, footer_bo
 
 
 def write_file_atomic(path, content):
-    """Write content to path atomically via a same-directory temp file + fsync + os.replace."""
+    """Write content to path atomically via a same-directory temp file + fsync + os.replace + dir fsync."""
     parent = os.path.dirname(os.path.abspath(path))
     os.makedirs(parent, mode=0o700, exist_ok=True)
     tmp = os.path.join(parent, f".{os.path.basename(path)}.tmp.{os.getpid()}")
@@ -768,6 +768,11 @@ def write_file_atomic(path, content):
         except OSError:
             pass
         raise
+    dfd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(dfd)
+    finally:
+        os.close(dfd)
 
 
 def main():

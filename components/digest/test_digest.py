@@ -376,11 +376,34 @@ def main():
          and txt2.splitlines()[0] == "VH-DIGEST date=2026-12-02 defcon=2 style=noir detective" else bad)(
             "latest_file: atomic temp+rename replaces inode cleanly on update")
 
+        # write_file_atomic fsyncs both the temp file and the parent directory after rename
+        import stat
+        fsync_calls = []
+        orig_fsync = os.fsync
+
+        def spy_fsync(fd):
+            st = os.fstat(fd)
+            fsync_calls.append((stat.S_ISREG(st.st_mode), stat.S_ISDIR(st.st_mode), st.st_ino))
+            return orig_fsync(fd)
+
+        fsync_target = os.path.join(d, "fsync-dir", "latest.txt")
+        os.fsync = spy_fsync
+        try:
+            m.write_file_atomic(fsync_target, "hello\n")
+        finally:
+            os.fsync = orig_fsync
+        file_ino = os.stat(fsync_target).st_ino
+        dir_ino = os.stat(os.path.dirname(fsync_target)).st_ino
+        (ok if len(fsync_calls) == 2
+         and fsync_calls[0] == (True, False, file_ino)
+         and fsync_calls[1] == (False, True, dir_ino) else bad)(
+            f"write_file_atomic: fsyncs both the temp file and the parent directory ({fsync_calls})")
+
         # Invalid styles config -> exit 2
         r = run(d, base + '[llm]\nstyles = "noir"\n')
         (ok if r.returncode == 2 else bad)(f"config error: non-list [llm].styles -> exit 2 ({r.stderr.strip()[:80]})")
     srv.shutdown()
-    count_ok(37)
+    count_ok(38)
     if FAILED:
         print(f"FAILED: {len(FAILED)}")
         return 1
