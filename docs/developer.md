@@ -161,6 +161,19 @@ nothing:
 
 ## Adding a container role
 
+**The role framework (2026-12-10, migration step 0 of docs/design/role-template.md §6).** A
+role's contract is `roles/<name>/manifest.toml`; `lib/roles.py check` validates every manifest
+(unknown keys refused, the cross-field rules, the doc anchors); `tools/new-role NAME [--public]
+[--db sqlite|postgresql|mariadb] [--nesting podman|docker] [--apparmor]` copies the skeleton
+`roles/_template/` (a hardened unit, an AppArmor stub, hooks, passive and lab tests, doc stubs)
+and prints the TODO list; render validates the manifests and writes `roles-check.json`, from
+which `tests/passive/65-roles.sh` checks each enabled role (nesting, database sockets, ports,
+units, limits, accounts, the sandbox); `tools/security-gate.sh` checks the manifests, runs
+shellcheck on role hooks and tests, and refuses unpinned downloads in hooks. The six existing
+roles are still hard-coded (below) until migration steps 1-6 move each into its manifest with a
+zero-diff golden guard; `tools/test-roles.py` covers the validator and new-role. Until then
+a new role needs both: the manifest, and the steps below.
+
 As things stand (07-roles), using **ns** as the example — a container with rendered
 config files, a validator, a reload, and a public forward:
 

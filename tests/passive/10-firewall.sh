@@ -34,6 +34,10 @@ if [[ ! -r /etc/nftables.conf ]]; then bad "/etc/nftables.conf missing"
 elif grep -qE '^[^#]*flush ruleset' /etc/nftables.conf; then bad "/etc/nftables.conf flushes the whole ruleset"
 else ok "no flush ruleset (Incus keeps its tables)"; fi
 check "nftables.service enabled" systemctl is-enabled --quiet nftables.service
+# Decision #6 (role template): the backnet's dnsmasq refuses rebinding answers (05-incus)
+rd=$(incus network get "${VH_BACKNET_BRIDGE:-x}" raw.dnsmasq 2>/dev/null)
+grep -qx 'stop-dns-rebind' <<<"$rd" && grep -qx "rebind-domain-ok=/${VH_SITE_DOMAIN:-x}/" <<<"$rd" &&
+  ok "backnet dnsmasq: stop-dns-rebind (the site's domain excepted)" || bad "backnet dnsmasq has no stop-dns-rebind (raw.dnsmasq: ${rd:-unset})"
 # SR-16: no DNS server for the honeypot (05-incus: dns.mode=none, raw.dnsmasq port=0); the
 # control: dnsmasq's DHCP socket on the same address is seen
 if [[ ${VH_ROLES_HONEY_ENABLED:-0} == 1 ]]; then

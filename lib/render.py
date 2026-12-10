@@ -4,7 +4,8 @@
 usage: python3 -I lib/render.py [--serial YYYYMMDDNN] CONFIG OUTDIR
 
 Writes OUTDIR/<target>/<absolute install path> for target = host or a role name, and
-OUTDIR/MANIFEST.tsv (target, path, mode, template). OUTDIR must be empty or absent.
+OUTDIR/MANIFEST.tsv (target, path, mode, template) and OUTDIR/roles-check.json (the enabled roles' validated
+manifests, lib/roles.py; tests/passive/65-roles.sh reads it). OUTDIR must be empty or absent.
 The output contains the config's real values: keep it out of git (build/ is ignored).
 
 Templates (templates/) use Python's stdlib string.Template with the delimiter `@@`, so the
@@ -33,6 +34,7 @@ import tomllib
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import config as C  # noqa: E402  (lib/config.py)
+import roles as R  # noqa: E402  (lib/roles.py)
 
 TEMPLATES = os.path.join(os.path.dirname(HERE), "templates")
 HONEYCREDS_PLACEHOLDER = '[ { "username": "REPLACED_AT_INSTALL", "password": "REPLACED_AT_INSTALL" } ]'
@@ -399,6 +401,14 @@ def build(cfg, serial):
             "logmon": C.ct_name(cfg, "logmon"), "out_dir": r("defcon.out_dir").rstrip("/"),
             **{k: uk[k] for k in ("stale_days", "escalate_days", "decoy_stale_days", "decoy_escalate_days",
                                   "host_reboot_days")},
+            # pins outside apt (role manifests, Decision #7): their age is checked every run
+            "pin_stale_days": uk["pin_stale_days"],
+            "pins": [{"role": m["name"], "pin": a["name"], "version": a["version"], "pinned": a["pinned_date"]}
+                     for m in R.discover()[0] if m["name"] in roles or g(f"roles.{m['name']}.enabled", False)
+                     for a in m["artefacts"]] +
+                    [{"role": m["name"], "pin": i["name"], "version": i["ref"].rsplit("@", 1)[1][:19], "pinned": i["pinned_date"]}
+                     for m in R.discover()[0] if m["name"] in roles or g(f"roles.{m['name']}.enabled", False)
+                     for i in m["nesting"]["images"]],
         }
         ctx.update(updates_schedule=uk["schedule"], ct_update_settings_json=json.dumps(usettings, sort_keys=True),
                    updates_proxy_line=f'Acquire::http::Proxy "{uk["apt_proxy"]}";' if uk["apt_proxy"] else "")
@@ -955,6 +965,12 @@ def main(argv):
             if leftover:
                 raise RenderError(f"{src}: unexpanded {leftover.group(0)}")
             rendered.append((target, path, src, mode, text))
+        # role manifests (docs/design/role-template.md): an invalid one fails the render; the
+        # enabled roles' manifests go to roles-check.json for 10-selftest (tests/passive/65-roles.sh)
+        rms, rerrs = R.discover()
+        if rerrs:
+            raise RenderError("role manifests: " + "; ".join(rerrs))
+        roles_check = {"schema_version": 1, "roles": [m for m in rms if C.opt(cfg, f"roles.{m['name']}.enabled", False)]}
     except C.Missing as e:
         print(f"render: required key {e} is missing", file=sys.stderr)
         return 2
@@ -971,6 +987,9 @@ def main(argv):
                 f.write(text)
             os.chmod(dest, int(mode, 8) & 0o700 | 0o400)  # owner-only locally; MANIFEST has the real mode
             mf.write(f"{target}\t{path}\t{mode}\t{src}\n")
+    with open(os.path.join(out, "roles-check.json"), "w", encoding="utf-8") as f:
+        json.dump(roles_check, f, indent=1, sort_keys=True)
+        f.write("\n")
     print(f"render: {len(rendered)} files for {', '.join(['host'] + roles)} -> {out}")
     return 0
 

@@ -312,6 +312,11 @@ def updates_lines(u, now=None):
             n = v.get("last_applied_count", 0)
             line += f" · last applied {v['last_applied'][:10]} ({n} pkg{'s' if n != 1 else ''})"
         out.append(f"  {r:<8} {line}")
+    # pins outside apt (role manifests, Decision #7): one line each, the stale ones in bold
+    safe = lambda x: re.sub(r"[^A-Za-z0-9._+/:-]", "", str(x))[:40]  # noqa: E731
+    for p in u.get("pins", []):
+        line = f"{safe(p.get('role'))}/{safe(p.get('pin'))} {safe(p.get('version'))} pinned {safe(p.get('pinned'))} ({int(p.get('age_days', 0))}d)"
+        out.append(f"  {'pin':<8} " + (f"**{line} · stale: review it** (docs/runbook.md#pin-stale)" if p.get("stale") else line))
     return out
 
 
@@ -324,7 +329,8 @@ def updates_numbers(u):
     return {"containers_behind": sum(1 for v in roles if v.get("status") == "behind"),
             "total_pending_security": sum(int(v.get("pending_security", 0)) for v in roles),
             "failed_count": sum(1 for v in roles if v.get("status") == "failed"),
-            "host_reboot_days": int(h.get("reboot_days", 0)) if h.get("reboot_required") else 0}
+            "host_reboot_days": int(h.get("reboot_days", 0)) if h.get("reboot_required") else 0,
+            "pins_stale": sum(1 for p in u.get("pins", []) if p.get("stale"))}
 
 
 def read_aide(cfg):

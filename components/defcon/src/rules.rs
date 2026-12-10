@@ -276,6 +276,17 @@ impl Rules {
                 push(level, "container-update-failed", role, format!("security update of {role} on {host} failed: {text}"));
             }
             "REBOOT-PENDING" => push(3, "host-reboot-pending", "host", format!("{host} needs a reboot: {text}")),
+            // 0.8.0 (role template Decision #7): a pinned non-apt artefact or nested image whose
+            // pinned_date is older than [updates].pin_stale_days. "PIN-STALE role=R pin=NAME
+            // version=V pinned=YYYY-MM-DD age_days=N threshold_days=T"; PIN-OK records it
+            "PIN-STALE" => {
+                let pin = f("pin").unwrap_or("?");
+                let (Some(d), Some(t)) = (n("age_days"), n("threshold_days")) else { return };
+                if d >= t && t > 0 {
+                    push(3, "pin-stale", &format!("{role}/{pin}"), format!("{role} on {host}: the pin {pin} is {d} days old (over {t}): review and re-pin it: {text}"));
+                }
+            }
+            "PIN-OK" => push(5, "pin-ok", &format!("{role}/{}", f("pin").unwrap_or("?")), text),
             "APPLIED" | "OK" | "SKIPPED" => push(5, "container-updates-ok", role, text),
             _ => {}
         }
@@ -1030,6 +1041,11 @@ impl Rules {
         } else if msg.starts_with("CANARY-OUT:") {
             // the internal canary has no legitimate egress at all (only logmon:514, allowed)
             push(2, "canary-egress", dst, format!("the internal canary tried to connect OUT to {dst} {proto}/{dpt} — possible canary compromise"));
+        } else if msg.starts_with("BOT-OUT:") {
+            // 0.8.0 (the ircbot design, Decision #4): a bot container sent a packet its egress
+            // rules drop (a private or internal address, or anything but its allow list): its
+            // URL fetcher bypassed or the bot compromised
+            push(2, "bot-egress", &src, format!("bot container {src} tried to reach {dst} {proto}/{dpt}: dropped — possible SSRF bypass or a compromised bot"));
         } else if msg.starts_with("HONEY-OUT:") {
             let port: u16 = dpt.parse().unwrap_or(0);
             if !self.cfg.honey_out_ignore_ports.contains(&port) {
@@ -1751,6 +1767,34 @@ mod tests {
             ("user-modified", 2, "www:nobody"), ("user-modified", 4, "www:nobody"), ("user-modified", 2, "www:caddy"),
             ("user-modified", 2, "www:caddy"), ("user-modified", 4, "www:caddy"), ("user-modified", 4, "www:caddy"),
         ]);
+    }
+
+    #[test]
+    fn v080_pin_stale_and_bot_egress() {
+        let cfg = Config { host_name: "irc".into(), ..cfg_lab() };
+        let mut r = Rules::new(&cfg);
+        let mut out = Vec::new();
+        let l = |s: &str| format!("2026-12-10T03:40:00+00:00 {s}");
+        for s in [
+            // vh-ct-update's pin lines (templates/host/usr/local/sbin/vh-ct-update)
+            "irc vh-updates:  PIN-STALE role=ircbot pin=ircbot version=0.1.0 pinned=2026-01-01 age_days=343 threshold_days=180",
+            "irc vh-updates:  PIN-OK role=ircbot pin=ircbot-fetch version=0.1.0 pinned=2026-12-01 age_days=9 threshold_days=180",
+            // a PIN-STALE under the threshold (a clock or config mismatch) and one with the check off: nothing
+            "irc vh-updates:  PIN-STALE role=x pin=y version=1 pinned=2026-12-01 age_days=9 threshold_days=180",
+            "irc vh-updates:  PIN-STALE role=x pin=z version=1 pinned=2020-01-01 age_days=2000 threshold_days=0",
+            // from a container: not the host's update report, ignored
+            "www vh-updates:  PIN-STALE role=www pin=caddy version=2 pinned=2020-01-01 age_days=2000 threshold_days=180",
+            // the bot's dropped egress (the ircbot design's nftables rule)
+            "irc kernel: BOT-OUT: IN=incusbr0 OUT=enp0s3 MAC=00:16:3e:00:00:01:00:16:3e:00:00:02:08:00 SRC=10.10.10.240 DST=169.254.169.254 LEN=60 PROTO=TCP SPT=40000 DPT=80",
+        ] {
+            r.process(&l(s), 1000, &mut out);
+        }
+        let got: Vec<(&str, u8, &str)> = out.iter().map(|e| (e.rule, e.level, e.key.as_str())).collect();
+        assert_eq!(got, vec![
+            ("pin-stale", 3, "ircbot/ircbot"), ("pin-ok", 5, "ircbot/ircbot-fetch"), ("bot-egress", 2, "10.10.10.240"),
+        ]);
+        assert!(out[0].text.contains("343 days old"), "{}", out[0].text);
+        assert!(out[2].text.contains("169.254.169.254 TCP/80"), "{}", out[2].text);
     }
 
     #[test]

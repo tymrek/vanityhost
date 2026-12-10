@@ -16,8 +16,12 @@ Runs as root on the host from vh-ct-update.timer. Settings: /etc/vanityhost/ct-u
      container can't fake its age), one syslog line (local6, tag vh-updates, forwarded to
      logmon, read by defcon): APPLIED / OK / BEHIND / FAILED / SKIPPED, REBOOT-PENDING for the
      host; then updates.json pushed into logmon's defcon out_dir for vh-digest.
-usage: vh-ct-update [--settings FILE] [--scan-only] [--no-push] [--print]
+  6. every pin outside apt (role manifests' [[artefacts]] and [[nesting.images]]: "pins" in the
+     settings) against pin_stale_days on the host's clock: PIN-STALE (defcon pin-stale, DEFCON
+     3) or PIN-OK, and its age in updates.json (the digest's pin lines). 0 days: off.
+usage: vh-ct-update [--settings FILE] [--scan-only] [--pins-only] [--no-push] [--print]
   --scan-only  count and report, upgrade nothing (07-roles refresh-canary runs this)
+  --pins-only  only step 6 (no apt, nothing pushed)
 Exit: 0 ran (failures are reported, not fatal) · 2 usage or settings error.
 """
 import calendar
@@ -191,6 +195,9 @@ def main():
     os.makedirs(STATE, mode=0o750, exist_ok=True)
     now = int(time.time())
     states = {}
+    if "--pins-only" in args:
+        pins(s, now)
+        return 0
 
     # 1. the host's index
     rc, _, err = sh("apt-get", "update", "-qq", timeout=600)
@@ -290,7 +297,8 @@ def main():
 
     # 5. updates.json into logmon's out_dir, for the digest
     summary = {"checked_at": now, "scan_only": scan_only, "host": states["host"],
-               "roles": {r: states[r] for r in [a[0] for a in auto] + [d[0] for d in s["decoys"]] if r in states}}
+               "roles": {r: states[r] for r in [a[0] for a in auto] + [d[0] for d in s["decoys"]] if r in states},
+               "pins": pins(s, now)}
     out = os.path.join(STATE, "updates.json")
     save(out, summary)
     if "--no-push" not in args and s.get("logmon"):
@@ -300,6 +308,26 @@ def main():
         if not ok:
             log("FAILED", role="logmon", stage="push", reason="updates.json-not-pushed")
     return 0
+
+
+def pins(s, now):
+    """6. each pin's age (days, on the host's clock) against pin_stale_days; a line each"""
+    limit = int(s.get("pin_stale_days", 180))
+    out = []
+    for p in s.get("pins", []):
+        try:
+            t = calendar.timegm(time.strptime(p["pinned"], "%Y-%m-%d"))
+        except (KeyError, ValueError):
+            log("PIN-STALE", role=p.get("role", "?"), pin=p.get("pin", "?"), version=p.get("version", "?"),
+                pinned="invalid", age_days=99999, threshold_days=limit or 1)
+            continue
+        age = max(0, (now - t) // 86400)
+        stale = limit > 0 and age >= limit
+        log("PIN-STALE" if stale else "PIN-OK", role=p["role"], pin=p["pin"], version=p["version"],
+            pinned=p["pinned"], age_days=age, threshold_days=limit)
+        out.append({"role": p["role"], "pin": p["pin"], "version": p["version"], "pinned": p["pinned"],
+                    "age_days": age, "stale": stale})
+    return out
 
 
 def windowed():

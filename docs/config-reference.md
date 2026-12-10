@@ -257,6 +257,7 @@ Caddy HTTP/3 UDP buffers.
 | `[backnet].cidr` | CIDR | `"10.10.10.0/24"` | Backnet IPv4 range (IPv6 disabled). |
 | `[backnet].host_ip` | IPv4 | `"10.10.10.218"` | Bridge address on the host. |
 | `[backnet].nat` | bool | `true` | `ipv4.nat` on the backnet bridge (containers → internet; never → WireGuard). |
+| *(not a key)* | | | 05-incus sets `raw.dnsmasq` on the backnet to `stop-dns-rebind` + `rebind-domain-ok=/[site].domain/`: an upstream answer with a private address is refused (DNS rebinding; the role template's Decision #6). 10-firewall checks it. |
 | `[honeynet].bridge` | string | `"honeynet"` | Isolated bridge for `honey` (`ipv4.nat` is always `false` and `dns.mode=none` and `raw.dnsmasq=port=0`: no DNS server for the honeypot, SR-16; not configurable). |
 | `[honeynet].cidr` | CIDR | `"10.10.20.0/24"` | Honeynet IPv4 range. |
 | `[honeynet].host_ip` | IPv4 | `"10.10.20.218"` | Honeynet bridge address on the host. |
@@ -401,6 +402,7 @@ of the 00:00 snapshots or `[backup].schedule`.
 | `host_reboot_days` | int | `14` | `/run/reboot-required` on the host this long: `host-reboot-pending` DEFCON 3. |
 | `overdue_hours` | int | `36` | defcon's `updates_overdue_hours`: no `vh-updates` line this long, `updates-check-overdue` DEFCON 3; 2×, DEFCON 2. |
 | `apt_proxy` | URL | `""` | `Acquire::http::Proxy` in the containers' drop-in; required with `[backnet].nat = false`. |
+| `pin_stale_days` | int | `180` | A pin outside apt (a role manifest's `[[artefacts]]` / `[[nesting.images]]` `pinned_date`) older than this: vh-ct-update logs `PIN-STALE`, defcon ≥ 0.8.0 [pin-stale](runbook.md#pin-stale) DEFCON 3, the digest a bold pin line. `0` turns it off. |
 
 ## Host config: `[disk]` (13-disk)
 

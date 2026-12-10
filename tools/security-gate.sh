@@ -11,6 +11,10 @@
 #                     KNOWN_PIP below FAILs (those are filed: SR-30)
 #   check-private     every commit (tools/check-private.py commits --all)
 #   golden-diff mask  tools/test-golden-diff-mask.py
+#   roles             lib/roles.py check (every manifest, roles/_template included); shellcheck on
+#                     every roles/*/hooks/*.sh and roles/*/tests/*.sh; no curl/wget in a hook
+#                     without sha256sum -c, no pip install without --require-hashes --no-deps
+#                     (docs/design/role-template.md §2.6, Decision #8)
 #   --pip-audit-in-lab  run pip-audit in the lab VM (crash has none): needs the lab running
 # A missing tool is a FAIL, never a skip. Exit: 0 all passed · 1 a check failed · 2 usage.
 set -uo pipefail
@@ -61,6 +65,33 @@ print(" ".join(f"{p['"'"'name'"'"']}:{v['"'"'id'"'"']}" for p in deps for v in p
 fi
 python3 -I tools/check-private.py commits --all > /dev/null 2>&1 && ok "check-private: every commit" || bad "check-private commits --all"
 python3 -I tools/test-golden-diff-mask.py > /dev/null 2>&1 && ok "golden-diff masking" || bad "tools/test-golden-diff-mask.py"
-[[ $N -ge 6 ]] || bad "only $N checks ran (expected 6)"
+# role manifests and hooks (Decision #8)
+out=$(python3 -I lib/roles.py check 2>&1) && out2=$(python3 -I lib/roles.py check _template 2>&1) &&
+  ok "roles: every manifest valid ($(tail -n 1 <<<"$out" | sed 's/^roles.py: //'); the skeleton too)" ||
+  bad "roles: lib/roles.py check: $(grep -m 3 FAIL <<<"$out${out2:-}" | tr '\n' ' ')"
+mapfile -t rsh < <(find roles -path 'roles/*/hooks/*.sh' -o -path 'roles/*/tests/*.sh' | sort)
+if [[ ${#rsh[@]} -eq 0 ]]; then bad "roles: no hook or test script found (roles/_template has both): the shellcheck proves nothing"
+elif need shellcheck; then
+  out=$(shellcheck -x "${rsh[@]}" 2>&1) && ok "roles: shellcheck clean (${#rsh[@]} hook/test scripts)" || bad "roles: shellcheck: $(grep -c '^In ' <<<"$out") findings (shellcheck -x roles/*/hooks/*.sh roles/*/tests/*.sh)"
+fi
+unpinned=$(python3 -I - <<'PY'
+import glob, re
+bad = []
+for f in sorted(glob.glob("roles/*/hooks/*.sh")):
+    text = open(f, encoding="utf-8").read()
+    code = [ln for ln in text.splitlines() if not ln.lstrip().startswith("#")]
+    for i, ln in enumerate(code):
+        if re.search(r"\b(curl|wget)\b", ln) and "sha256sum -c" not in "\n".join(code):
+            bad.append(f"{f}: curl/wget without sha256sum -c")
+        if re.search(r"\bpip3?\s+install\b", ln) and not ("--require-hashes" in ln and "--no-deps" in ln):
+            bad.append(f"{f}: pip install without --require-hashes --no-deps")
+print("\n".join(sorted(set(bad))))
+PY
+)
+nh=$(find roles -path 'roles/*/hooks/*.sh' | wc -l)
+if [[ $nh -eq 0 ]]; then bad "roles: no hook found (roles/_template has one): the download scan proves nothing"
+elif [[ -z $unpinned ]]; then ok "roles: no unpinned download in $nh hook(s)"
+else bad "roles: unpinned downloads: $(tr '\n' ' ' <<<"$unpinned")"; fi
+[[ $N -ge 9 ]] || bad "only $N checks ran (expected 9)"
 echo "security-gate: $((N - F)) passed, $F failed"
 [[ $F -eq 0 ]]

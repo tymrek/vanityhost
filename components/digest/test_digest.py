@@ -250,9 +250,24 @@ def main():
         m = importlib.util.module_from_spec(importlib.util.spec_from_loader("vhd", ld))
         ld.exec_module(m)
         nums = m.updates_numbers(upd)
-        (ok if nums == {"containers_behind": 1, "total_pending_security": 4, "failed_count": 1, "host_reboot_days": 4}
+        (ok if nums == {"containers_behind": 1, "total_pending_security": 4, "failed_count": 1, "host_reboot_days": 4, "pins_stale": 0}
          and planted not in json.dumps(nums) and "znc" not in json.dumps(nums) else bad)(
             f"updates: the model sees integer counts only, no planted text or names ({nums})")
+        # pins (role template Decision #7): one line each, the stale one bold with its runbook
+        # anchor; a hostile version string comes out filtered; the model sees only the count
+        upd["pins"] = [{"role": "ircbot", "pin": "ircbot", "version": "0.1.0", "pinned": "2026-01-01", "age_days": 343, "stale": True},
+                       {"role": "ircbot", "pin": "ircbot-fetch", "version": "0.1.0**[x](http://e)", "pinned": "2026-12-01",
+                        "age_days": 9, "stale": False}]
+        with open(uj, "w") as f:
+            json.dump(upd, f)
+        r = run(d, base)
+        want = ["  pin      **ircbot/ircbot 0.1.0 pinned 2026-01-01 (343d) · stale: review it** (docs/runbook.md#pin-stale)",
+                "  pin      ircbot/ircbot-fetch 0.1.0xhttp://e pinned 2026-12-01 (9d)"]
+        miss = [w for w in want if w not in r.stdout]
+        nums = m.updates_numbers(upd)
+        (ok if r.returncode == 0 and not miss and "](http" not in r.stdout and nums["pins_stale"] == 1 else bad)(
+            f"updates: a line per pin, stale in bold, text filtered, pins_stale counted{' (missing: ' + repr(miss) + ')' if miss else ''} {nums}")
+        del upd["pins"]
         upd["checked_at"] = now - 40 * 3600
         with open(uj, "w") as f:
             json.dump(upd, f)
@@ -286,7 +301,7 @@ def main():
         r = run(d, base + 'ssh_key = "/tmp/it\'s a key"\n')
         (ok if r.returncode != 0 and "quotes, backslashes and control characters" in r.stderr else bad)("an apostrophe in ssh_key: config error (SR-36)")
     srv.shutdown()
-    count_ok(23)
+    count_ok(24)
     if FAILED:
         print(f"FAILED: {len(FAILED)}")
         return 1

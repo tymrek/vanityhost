@@ -1,0 +1,92 @@
+# roles/@@{role}/manifest.toml: the role's contract (docs/design/role-template.md §1). Unknown
+# keys are refused; lib/roles.py check validates it (tools/new-role ran it once). Every TODO
+# below is yours: fill it in or delete the block, then run
+#   python3 -I lib/roles.py check @@{role}
+schema_version = 1
+name        = "@@{role}"
+description = "TODO: one line, what @@{role} does"
+kind        = "service"                 # service | decoy | infra
+phase       = "07-roles"
+after       = []                        # roles installed before this one (logmon is implicit)
+
+[container]
+image        = ""                       # "" = [incus].image (Debian stable)
+packages     = []                       # Debian packages (--no-install-recommends)
+verify_units = ["@@{role}.service"]     # enabled, started, checked by vh-ct-update and 10-selftest
+mask_units   = []
+
+[container.limits]
+memory    = "256MiB"
+cpu       = "1"
+processes = 128
+
+[network]
+bridges = [{ role = "backnet", device = "eth0", ip_key = "backnet_ip" }]
+
+[network.ports]
+listen    = []                          # every listening socket: { proto, port, bind }
+public    = []                          # DNAT on [roles.@@{role}].public_ip (tools/new-role --public)
+wireguard = []
+backnet   = []
+
+[network.egress]
+mode = "restricted"                     # none | restricted | internet; restricted drops private
+                                        # and internal addresses first (deny_private)
+
+[[network.egress.allow]]
+proto = "tcp"
+ports = [80, 443]
+dest  = "internet"
+note  = "TODO: what it fetches; also Debian security updates (apt)"
+
+[[accounts]]
+name  = "@@{role}"
+home  = "/var/lib/@@{role}"
+shell = "/usr/sbin/nologin"
+
+[logging]
+forward   = true
+heartbeat = true
+
+[[logging.programs]]
+name        = "@@{role}"
+facility    = "daemon"
+forward_by_name = true                  # daemon isn't a forwarded facility: forward by name
+disposition = "handled"
+rule_ids    = ["@@{role}-error"]
+
+[[defcon_rules]]
+id      = "@@{role}-error"
+levels  = [3]
+program = "@@{role}"
+summary = "TODO: what @@{role} logs that someone must look at"
+
+[database]
+mode = "none"                           # none | sqlite | socket-server (tools/new-role --db)
+
+[nesting]
+enabled = false                         # tools/new-role --nesting podman|docker
+
+[backup]
+enabled = true
+paths   = [{ path = "/etc/@@{role}", mode = "plain" }]
+
+[updates]
+apt_strategy = "auto"
+
+[sandbox]
+systemd_profile = "strict"              # the hardened unit in templates/etc/systemd/system
+
+[config_schema]
+[config_schema.role_keys]
+backnet_ip = { type = "ipv4", required = true }
+
+[selftest]
+passive_script = "roles/@@{role}/tests/passive.sh"
+lab_test       = "roles/@@{role}/tests/lab.sh"
+min_checks     = 3
+
+[docs]
+runbook_anchors    = ["@@{role}-error"]   # merge docs/runbook.stub.md into docs/runbook.md
+config_ref_section = "roles-@@{role}"      # merge docs/config-reference.stub.md
+cheatsheet_section = "@@{role}"            # merge docs/cheatsheet.stub.md

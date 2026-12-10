@@ -1,0 +1,21 @@
+# AppArmor profile for /usr/local/bin/@@{role} (tools/new-role --apparmor; deleted otherwise).
+# sandbox.apparmor_profile names this file; 07-roles loads it in the container.
+abi <abi/3.0>,
+include <tunables/global>
+
+/usr/local/bin/@@{role} {
+  include <abstractions/base>
+  include <abstractions/nameservice>
+
+  /usr/local/bin/@@{role} mr,
+  /etc/@@{role}/** r,
+  /var/lib/@@{role}/** rwk,
+  /run/@@{role}/** rwk,
+
+  network inet stream,
+  network inet6 stream,
+  network unix stream,
+
+  deny /etc/shadow r,
+  deny /proc/sys/** w,
+}

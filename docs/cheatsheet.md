@@ -103,4 +103,8 @@ only these, through vh-view).
 | `sudo phases/restore.sh -c CONFIG files --from DIR` | (new server, before install.sh) the config files and host secrets back |
 | `sudo phases/restore.sh -c CONFIG apply --from DIR` | (after install.sh) site, Caddy data, zone (serial raised), ZNC, alerts file, summaries |
 | `python3 -I components/backup/test_backup.py` · `lab/test-backup.sh` | the offline tests · the lab cases |
+| `python3 -I lib/roles.py check [NAME]` · `list` | validate the role manifests (roles/*/manifest.toml; `_template` for the skeleton) · their install order |
+| `tools/new-role NAME [--public] [--db E] [--nesting R] [--apparmor] [--dry-run]` | a new role from roles/_template; prints its TODO list (docs/developer.md#adding-a-container-role) |
+| `python3 -I tools/test-roles.py` | the manifest validator and new-role (offline) |
+| `sudo /usr/local/sbin/vh-ct-update --pins-only` | (host) the pin-age check alone: PIN-STALE / PIN-OK lines |
 | `python3 -I tools/test-sshkeys.py` | lib/sshkeys.py (the forced-command key parser of 08, 09, 11) against real ssh-keygen keys (SR-26, SR-35) |

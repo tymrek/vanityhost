@@ -1,0 +1,44 @@
+# @@{role}: fully locked down to start with; relax only what the role demonstrably needs, with
+# a comment saying why (sandbox.systemd_profile = "strict": 65-roles checks NoNewPrivileges and
+# ProtectSystem on it)
+[Unit]
+Description=@@{role_description}
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=@@{role}
+Group=@@{role}
+ExecStart=/usr/local/bin/@@{role} --config /etc/@@{role}/config.toml
+Restart=on-failure
+RestartSec=5
+SyslogIdentifier=@@{role}
+UMask=0027
+StateDirectory=@@{role}
+RuntimeDirectory=@@{role}
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

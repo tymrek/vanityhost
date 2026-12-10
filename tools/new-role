@@ -1,0 +1,180 @@
+#!/usr/bin/env python3
+"""new-role: start a new vanityhost role from roles/_template (docs/design/role-template.md §4).
+
+usage: tools/new-role NAME [--public] [--db sqlite|postgresql|mariadb]
+                           [--nesting podman|docker] [--apparmor] [--dry-run]
+
+  NAME        2-16 lowercase letters and digits, starting with a letter (no - or _: it becomes
+              VH_ROLES_<NAME>_*, a TOML bare key, a unit name and a container name)
+  --public    a public address: [network.ports.public] (443/tcp) and role_keys.public_ip
+  --db E      sqlite (embedded) or postgresql / mariadb (a socket server: a Unix socket, never
+              a TCP port), with its dump command and the sealed dump in the backup
+  --nesting R podman or docker inside the container (journald logs, host network, a
+              digest-pinned image stub, the nested-runtime sandbox profile)
+  --apparmor  keep the AppArmor profile stub (deleted otherwise)
+  --dry-run   print what would be created, create nothing
+
+Refuses (exit 2, nothing created): an invalid or reserved name, a role that exists, an unknown
+engine or runtime. Copies roles/_template to roles/NAME through a temporary directory and one
+rename (never a half-made role), fills in the placeholders, runs lib/roles.py check on the new
+manifest (its doc anchors aren't merged yet: those errors are the TODO list), and prints the
+TODO checklist. Exit: 0 created · 1 created, but the check found something beyond the TODOs ·
+2 refused.
+"""
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "lib"))
+import roles  # noqa: E402
+
+DB = {
+    "sqlite": ('mode         = "sqlite"\nengine       = "sqlite3"\npath         = "/var/lib/{n}/{n}.db"\n'
+               'dump_command = ["sqlite3", "-readonly", "/var/lib/{n}/{n}.db", ".dump"]\n', ["sqlite3"]),
+    "postgresql": ('mode         = "socket-server"\nengine       = "postgresql"\npath         = "/var/lib/postgresql"\n'
+                   'socket       = "/run/postgresql/.s.PGSQL.5432"\ndump_command = ["runuser", "-u", "postgres", "--", "pg_dumpall"]\n',
+                   ["postgresql"]),
+    "mariadb": ('mode         = "socket-server"\nengine       = "mariadb"\npath         = "/var/lib/mysql"\n'
+                'socket       = "/run/mysqld/mysqld.sock"\ndump_command = ["mariadb-dump", "--all-databases", "--single-transaction"]\n',
+                ["mariadb-server"]),
+}
+
+
+def die(msg, rc=2):
+    sys.stderr.write(f"new-role: {msg}\n")
+    sys.exit(rc)
+
+
+def parse(argv):
+    o = {"name": None, "public": False, "db": None, "nesting": None, "apparmor": False, "dry": False}
+    it = iter(argv)
+    for a in it:
+        if a == "--public":
+            o["public"] = True
+        elif a == "--apparmor":
+            o["apparmor"] = True
+        elif a == "--dry-run":
+            o["dry"] = True
+        elif a in ("--db", "--nesting"):
+            v = next(it, None)
+            if v is None:
+                die(f"{a} needs a value")
+            o[a[2:]] = v
+        elif a in ("-h", "--help"):
+            sys.stdout.write(__doc__)
+            sys.exit(0)
+        elif a.startswith("-"):
+            die(f"unknown option {a}")
+        elif o["name"] is None:
+            o["name"] = a
+        else:
+            die(f"one NAME only ({a}?)")
+    if o["name"] is None:
+        sys.stderr.write(__doc__)
+        sys.exit(2)
+    if o["db"] is not None and o["db"] not in DB:
+        die(f"--db {o['db']}: sqlite, postgresql or mariadb")
+    if o["nesting"] is not None and o["nesting"] not in ("podman", "docker"):
+        die(f"--nesting {o['nesting']}: podman or docker")
+    return o
+
+
+def check_name(n):
+    if not re.fullmatch(roles.NAME_RE, n):
+        die(f"{n!r}: 2-16 lowercase letters and digits, starting with a letter (no '-' or '_')")
+    if n in roles.RESERVED or n in roles.LEGACY_ROLES:
+        die(f"{n!r} is reserved" + (" (an existing role)" if n in roles.LEGACY_ROLES else ""))
+    if os.path.exists(os.path.join(ROOT, "roles", n)):
+        die(f"roles/{n} already exists (never overwritten)")
+
+
+def edit_manifest(text, n, o):
+    def block(name, body):   # replace the body of [name] up to the next table header
+        nonlocal text
+        m = re.search(rf"(?ms)^\[{re.escape(name)}\]\n.*?(?=^\[|\Z)", text)
+        if not m:
+            die(f"roles/_template/manifest.toml has no [{name}]: the template and new-role disagree", 1)
+        text = text[:m.start()] + f"[{name}]\n" + body + "\n" + text[m.end():]
+    if o["public"]:
+        text = text.replace('public    = []                          # DNAT on [roles.%s].public_ip (tools/new-role --public)' % n,
+                            'public    = [{ proto = "tcp", port = 443, source = "any" }]   # DNAT on [roles.%s].public_ip' % n)
+        text = text.replace('backnet_ip = { type = "ipv4", required = true }',
+                            'backnet_ip = { type = "ipv4", required = true }\npublic_ip  = { type = "ipv4", required = true }')
+    if o["db"]:
+        body, pkgs = DB[o["db"]]
+        block("database", body.format(n=n))
+        text = text.replace('packages     = []', f'packages     = {pkgs!r}'.replace("'", '"'))
+        text = text.replace('paths   = [{ path = "/etc/%s", mode = "plain" }]' % n,
+                            'paths   = [{ path = "/etc/%s", mode = "plain" }]\n\n[backup.db_dump]\nfilename = "%s.sql"\nmode     = "sealed"' % (n, n))
+    if o["nesting"]:
+        block("nesting", f'enabled      = true\nruntime      = "{o["nesting"]}"\nlog_driver   = "journald"\nnetwork_mode = "host"\n\n'
+                         '[[nesting.images]]\nname        = "TODO-image"\n'
+                         'ref         = "docker.io/library/TODO@sha256:' + "0" * 64 + '"   # TODO: the real digest\n'
+                         'pinned_date = "TODO-YYYY-MM-DD"')
+        text = text.replace('systemd_profile = "strict"              # the hardened unit in templates/etc/systemd/system',
+                            'systemd_profile = "nested-runtime"')
+        text = text.replace('apt_strategy = "auto"', 'apt_strategy    = "auto"\nnon_apt_routine = "verify-digest"')
+    if o["apparmor"]:
+        text = text.replace('systemd_profile = "', f'apparmor_profile = "roles/{n}/templates/etc/apparmor.d/vanityhost.{n}"\nsystemd_profile = "', 1)
+    return text
+
+
+def main(argv):
+    o = parse(argv)
+    n = o["name"]
+    check_name(n)
+    src = os.path.join(ROOT, "roles", "_template")
+    files = []
+    for d, _, fs in os.walk(src):
+        for f in fs:
+            rel = os.path.relpath(os.path.join(d, f), src)
+            if "apparmor.d" in rel and not o["apparmor"]:
+                continue
+            files.append(rel)
+    files.sort()
+    dest_rel = [r.replace("@@{role}", n) for r in files]
+    if o["dry"]:
+        print(f"new-role: would create roles/{n}/ with:")
+        for r in dest_rel:
+            print(f"  roles/{n}/{r}")
+        return 0
+    tmp = tempfile.mkdtemp(prefix=f".new-{n}-", dir=os.path.join(ROOT, "roles"))
+    try:
+        for rel, out in zip(files, dest_rel):
+            text = open(os.path.join(src, rel), encoding="utf-8").read()
+            text = text.replace("@@{role_description}", f"vanityhost role {n}")
+            text = text.replace("@@{role}", n).replace("@@{ROLE}", n.upper())
+            if rel == "manifest.toml":
+                text = edit_manifest(text, n, o)
+            p = os.path.join(tmp, out)
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(text)
+            shutil.copymode(os.path.join(src, rel), p)
+        os.rename(tmp, os.path.join(ROOT, "roles", n))   # one step: the role is there whole or not at all
+    except BaseException:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+    print(f"new-role: created roles/{n}/ ({len(dest_rel)} files)")
+    r = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "lib", "roles.py"), "check", n],
+                       capture_output=True, text=True)
+    todo_only = all(re.search(r": (docs\.|selftest\.(lab_test|passive_script).*no such file)|TODO", ln) or not ln.startswith("FAIL")
+                    for ln in r.stdout.splitlines())
+    print(r.stdout.rstrip())
+    print(f"""
+TODO for {n} (then: python3 -I lib/roles.py check {n}):
+  1. manifest.toml: the description, packages, ports, egress, accounts and every TODO
+  2. pin every non-apt artefact (version, sha256 per arch, pinned_date){' and the nested image digest' if o['nesting'] else ''}
+  3. merge docs/runbook.stub.md, config-reference.stub.md and cheatsheet.stub.md into docs/
+     (lib/roles.py checks the anchors) and delete the stubs
+  4. defcon rules for the programs it logs (or ignore them with a reason)
+  5. tests/lab.sh: real events, then run it in the lab""")
+    return 0 if todo_only else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

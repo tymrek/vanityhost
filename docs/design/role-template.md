@@ -2,6 +2,16 @@
 
 Status: **decisions recorded (2026-12-04)** — design only; operator answers to §7 are recorded in §8 and folded into §1–§6 below.
 
+**Implementation (2026-12-10): migration step 0 done** — `lib/roles.py` (the §1 schema and the
+cross-field rules; `tools/test-roles.py`), `roles/_template/`, `tools/new-role`,
+`tests/passive/65-roles.sh` (from render's `roles-check.json`), defcon 0.8.0 (`pin-stale`,
+`bot-egress`; role-scoped ignores were already `host:program` in 0.7.1, the render maps a role
+to its container's host name; `own()` scoped to logmon since 0.7.1), the backnet's
+`stop-dns-rebind`, vh-ct-update's pin ages (PIN-STALE / PIN-OK, `updates.json` → the digest's
+pin lines), and the three security-gate checks. Steps 1-7 (znc, ns, www, canary, honey,
+logmon, cleanup) follow. Where the implementation differs: `selftest.lab_test` may also be
+`lab/test-<r>.sh`; `secrets[].backup_exclude` is in the schema (§1.10 mentions it).
+
 Goal: define a declarative role manifest (`roles/<role>/manifest.toml`), a compliant skeleton (`roles/_template/`), and a scaffolder (`tools/new-role NAME`) so every new container role (`ircbot`, `tarpit`, form handler, `gitsite`, `wp-private`, `panel`, …) starts compliant with vanityhost's role developer rules by construction rather than from memory. Because `manifest.toml` defines what a role is, it also serves as the module interface for the queued "roles as self-contained modules" architecture.
 
 ---

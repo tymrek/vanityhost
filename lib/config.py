@@ -21,7 +21,7 @@ ROLES = ("www", "ns", "logmon", "canary", "znc", "honey")
 # [updates] (12-updates): the defaults when a key (or the whole table) is absent
 UPDATES_DEFAULTS = {"enabled": True, "schedule": "03:30", "needrestart": True, "stale_days": 7, "escalate_days": 14,
                     "decoy_stale_days": 35, "decoy_escalate_days": 60, "host_reboot_days": 14, "overdue_hours": 36,
-                    "apt_proxy": ""}
+                    "apt_proxy": "", "pin_stale_days": 180}
 # [disk] (13-disk): the defaults when a key (or the whole table) is absent
 DISK_DEFAULTS = {"enabled": True, "interval": "15min", "du_interval_minutes": 60, "warn_pct": 80, "crit_pct": 90,
                  "inode_warn_pct": 80, "inode_crit_pct": 90, "clear_hysteresis_pct": 5,
@@ -406,6 +406,9 @@ def check(cfg):
                 bad.append("updates: need escalate_days >= stale_days")
             if ints["decoy_escalate_days"] < ints["decoy_stale_days"]:
                 bad.append("updates: need decoy_escalate_days >= decoy_stale_days")
+        psd = uv("pin_stale_days")
+        if not isinstance(psd, int) or isinstance(psd, bool) or psd < 0:
+            bad.append(f"updates.pin_stale_days must be an integer >= 0 (0: off; is {psd!r})")
         sched = str(uv("schedule"))
         if not re.fullmatch(r"([01][0-9]|2[0-3]):[0-5][0-9]", sched):
             bad.append(f"updates.schedule {sched!r}: HH:MM")

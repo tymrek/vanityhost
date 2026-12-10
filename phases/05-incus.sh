@@ -17,7 +17,9 @@
 #   2. Storage pool [incus].storage_pool, driver dir. An existing pool with another driver
 #      is refused (never deleted or converted).
 #   3. [backnet].bridge: ipv4.address [backnet].host_ip/<prefix of cidr>, ipv4.nat
-#      [backnet].nat, ipv6.address none.
+#      [backnet].nat, ipv6.address none, raw.dnsmasq stop-dns-rebind with rebind-domain-ok for
+#      [site].domain (a public name answering with a private address is refused: DNS
+#      rebinding against a URL-fetching role; the role template's Decision #6).
 #      [honeynet].bridge (when roles.honey is enabled): the same, ipv4.nat always false and
 #      no DNS for the honeypot (SR-16: its dnsmasq forwarded recursive queries to the
 #      internet, a way out of a no-egress network): dns.mode=none (no instance names) and
@@ -133,8 +135,11 @@ address_free() { # ADDR BRIDGE: refuse if another interface already holds ADDR
 
 networks() {
   address_free "$VH_BACKNET_HOST_IP" "$VH_BACKNET_BRIDGE"
+  # Decision #6 (role template): dnsmasq refuses upstream answers in private ranges (DNS
+  # rebinding: a public name that resolves to a backnet address), the site's own domain excepted
   bridge "$VH_BACKNET_BRIDGE" "ipv4.address=$VH_BACKNET_HOST_IP/$(prefix_of "$VH_BACKNET_CIDR")" \
-    "ipv4.nat=$(bool "$VH_BACKNET_NAT")" "ipv6.address=none"
+    "ipv4.nat=$(bool "$VH_BACKNET_NAT")" "ipv6.address=none" \
+    "raw.dnsmasq=stop-dns-rebind"$'\n'"rebind-domain-ok=/$VH_SITE_DOMAIN/"
   if [[ ${VH_ROLES_HONEY_ENABLED:-0} == 1 ]]; then
     address_free "$VH_HONEYNET_HOST_IP" "$VH_HONEYNET_BRIDGE"
     bridge "$VH_HONEYNET_BRIDGE" "ipv4.address=$VH_HONEYNET_HOST_IP/$(prefix_of "$VH_HONEYNET_CIDR")" \

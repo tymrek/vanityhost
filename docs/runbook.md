@@ -116,6 +116,18 @@ and DHCP. It has no legitimate egress at all.
 Unexplained egress = the canary is compromised: stop it (`incus stop canary`), snapshot it
 first, then DEFCON 1 thinking for whatever reached it.
 
+## bot-egress
+
+**Fires (DEFCON 2, defcon ≥ 0.8.0):** a bot container (a role whose egress logs `BOT-OUT:`,
+the ircbot design) sent a packet its rules drop: a private, link-local or internal address
+(`deny_private`), or anything outside its `egress.allow`. Its URL fetcher refuses those
+addresses itself (and logs that at DEFCON 4), so a packet reaching the firewall means the
+application check was bypassed or the bot runs code it shouldn't.
+**Do:** `scopelog` / logmon's `<host>/kernel.log`: the source (which container), destination
+and port. 169.254.169.254, a backnet address or the host: an SSRF attempt that got past the
+fetcher, so read the bot's own log for the URL that caused it. Unexplained: stop the container
+(`incus stop <c>`), snapshot it first, treat as compromised.
+
 ## honeypot-egress
 
 **Fires:** the public honeypot sent a new outbound connection (`HONEY-OUT`, a SYN; stale
@@ -727,6 +739,23 @@ An ordinary successful request (DEFCON 5).
 
 ## backup-export-ok
 The nightly export finished (DEFCON 5): bytes, files, parts and the manifest's sha256.
+
+## pin-stale
+
+**Fires (DEFCON 3, defcon ≥ 0.8.0):** `vh-ct-update` found a pinned artefact outside apt (a
+role manifest's `[[artefacts]]` or `[[nesting.images]]` entry: a binary, tarball, constraints
+file or image digest) whose `pinned_date` is older than `[updates].pin_stale_days` (default
+180; 0 turns the check off). Apt keeps Debian packages current; nothing keeps a pin current
+except someone reviewing it.
+**Do:** check the upstream project for security releases since the pinned version. A newer
+release: build or fetch it, verify it, update the version, sha256 (or digest) and `pinned_date`
+in the manifest (or config.toml), run the role's lab test, then the phase. Nothing new and
+still sound: set `pinned_date` to today (the review is the point) and say so in the commit.
+
+## pin-ok
+
+DEFCON 5 (defcon ≥ 0.8.0): a pin's age is under `[updates].pin_stale_days`. Recorded; the
+digest shows every pin's age.
 
 ## container-updates-ok
 

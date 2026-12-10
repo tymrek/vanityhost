@@ -936,6 +936,14 @@ VM on crash, which stays on 23.10 for now.
       outside events reached logmon before the rows look.
     - Merged: neon/ircbot-design (incl. role-template-design; docs only, check-private
       clean). neon/security-static was already in v0.1.
+21b. **In progress (2026-12-10): role framework, migration step 0** (docs/design/role-template.md):
+    lib/roles.py + tools/test-roles.py (72/72), roles/_template, tools/new-role, tests/passive/65-roles.sh,
+    render's roles-check.json, defcon 0.8.0 source (pin-stale, bot-egress; 53 unit tests), backnet
+    stop-dns-rebind (05-incus + 10-firewall check), vh-ct-update pin ages (--pins-only) + digest pin lines
+    (test_digest 24), [updates].pin_stale_days, security-gate role checks. Committed, NOT pushed, NOT yet
+    run in the lab. Left: build/pin defcon 0.8.0, lab round (05, 08, 12, selftest, coverage rows for
+    pin-stale and dns-rebind, gate with --pip-audit-in-lab), then migration steps 1-7; ircbot build to
+    neon after; Caddy COOP/COEP fix set awaits the operator's go-ahead.
 22. Next: P1 (the pilot customer) per docs/ROADMAP.md; the production fix sets are waiting to be applied.
 23. After P1: **P2, customer console** (added to `docs/ROADMAP.md` 2026-11-30). A restricted
    viewer user (`restrict,command="vh-view"`; the dispatcher allows only
