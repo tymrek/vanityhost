@@ -139,7 +139,10 @@ def main():
         ("both [container] and [[containers]]", put(["containers"], [{"suffix": "a"}, {"suffix": "b"}]), r"exactly one of \[container\]"),
         ("restricted egress without an allow list", put(["network", "egress", "allow"], []), r"egress\.allow: required"),
         ("an allow list with mode internet", put(["network", "egress", "mode"], "internet"), r"only with mode = \"restricted\""),
-        ("egress none with apt auto", lambda m: (m["network"]["egress"].update(mode="none", allow=[])), r"can't fetch packages"),
+        ("self_fetch updates with egress none", lambda m: (m["network"]["egress"].update(mode="none", allow=[]),
+                                                           m["updates"].update(self_fetch=True)), r"self_fetch = true"),
+        ("apt auto on a decoy", lambda m: m.update(kind="decoy", network={"egress": {"mode": "none", "log_prefix": "CANARY-OUT: "}},
+            backup={"enabled": False}, updates={"apt_strategy": "auto", "non_apt_routine": "verify-pin"}), r"never for a decoy"),
         ("an ignored program without a reason", put(["logging", "programs", 1, "reason"], "noise"), r"needs its reason"),
         ("a handled program without rule_ids", put(["logging", "programs", 0, "rule_ids"], []), r"names the defcon rules"),
         ("a rule id that is no rule", put(["logging", "programs", 0, "rule_ids"], ["ircbot-ssrf-blocked", "no-such-rule"]), r"neither in defcon_rules nor a core rule"),
@@ -237,6 +240,17 @@ def main():
     ms, e = roles.discover()
     ok(f"every roles/*/manifest.toml in the repo validates ({len(ms)})") if not e else bad(f"repo roles: {e}")
 
+    # Decision #1 revised (2026-12-10): apt auto needs no role egress; the default is "none"
+    m = copy.deepcopy(GOOD)
+    m["network"]["egress"] = {"mode": "none"}
+    e = errs_of(m)
+    ok("egress none with apt auto: valid (updates come through 12-updates)") if not e else bad(f"egress none with apt auto refused: {e}")
+    m = copy.deepcopy(GOOD)
+    m["network"].pop("egress")
+    mm, e = roles.load_one("x", "ircbot", roles.docs_anchors(), toml(m))
+    ok("network.egress.mode defaults to \"none\"") if mm and mm["network"]["egress"]["mode"] == "none" and not \
+        [x for x in e if "egress" in x] else bad(f"egress default: {mm and mm['network']['egress']} {e}")
+
     # tools/new-role, in a throwaway copy of the repo (never writes into roles/ here)
     import shutil
     import subprocess
@@ -255,8 +269,10 @@ def main():
             left = [ln for ln in r.stdout.splitlines() if "@@{" in ln]
             d = os.path.join(tmp, "roles", args[0])
             unfilled = [f for dd, _, fs in os.walk(d) for f in fs if "@@{" in open(os.path.join(dd, f), encoding="utf-8").read() or "@@{" in f]
-            if r.returncode == 0 and os.path.isfile(os.path.join(d, "manifest.toml")) and not unfilled and not left:
-                ok(f"new-role {' '.join(args)}: created, placeholders filled, only TODOs left")
+            mtext = open(os.path.join(d, "manifest.toml"), encoding="utf-8").read() if os.path.isfile(os.path.join(d, "manifest.toml")) else ""
+            egress_none = re.search(r'^\[network\.egress\]\nmode = "none"', mtext, re.M) and not re.search(r"^\[\[network\.egress\.allow\]\]", mtext, re.M)
+            if r.returncode == 0 and mtext and not unfilled and not left and egress_none:
+                ok(f"new-role {' '.join(args)}: created, placeholders filled, egress \"none\" with no allow, only TODOs left")
             else:
                 bad(f"new-role {' '.join(args)}: rc={r.returncode} unfilled={unfilled} {r.stdout[-300:]} {r.stderr[-200:]}")
         aa = os.path.isfile(os.path.join(tmp, "roles", "demob", "templates", "etc", "apparmor.d", "vanityhost.demob"))
@@ -304,7 +320,7 @@ def main():
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
-    want = 2 + 2 + len(cases) + 3 + 2 + 5 + 1 + 5 + 1
+    want = 2 + 2 + 2 + len(cases) + 3 + 2 + 5 + 1 + 5 + 1
     total = N["ok"] + N["bad"]
     if total != want:
         bad(f"ran {total} checks, expected {want}")

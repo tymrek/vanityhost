@@ -112,6 +112,8 @@ def edit_manifest(text, n, o):
                             'paths   = [{ path = "/etc/%s", mode = "plain" }]\n\n[backup.db_dump]\nfilename = "%s.sql"\nmode     = "sealed"' % (n, n))
     if o["nesting"]:
         block("nesting", f'enabled      = true\nruntime      = "{o["nesting"]}"\nlog_driver   = "journald"\nnetwork_mode = "host"\n\n'
+                         '# images: pulled inside the container needs updates.self_fetch = true and an egress allow\n'
+                         '# for the registry; otherwise the host brings them in (no role egress)\n'
                          '[[nesting.images]]\nname        = "TODO-image"\n'
                          'ref         = "docker.io/library/TODO@sha256:' + "0" * 64 + '"   # TODO: the real digest\n'
                          'pinned_date = "TODO-YYYY-MM-DD"')

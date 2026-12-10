@@ -434,6 +434,12 @@ vm_restore() { # [NAME]
   # or hours later): set it from crash now, so logs and tests see the right time.
   printf '%s\n' "$(cat "$BUILD/credentials")" |
     vm_ssh "sudo -S -p '' date -u -s @$(date -u +%s) >/dev/null" || say "warning: could not set the VM clock"
+  # Timers on monotonic time (OnUnitActiveSec=: vh-diskcheck) don't see the jump: their last
+  # wall-clock result is hours old and 85-disk says so. Run them once now, like a real host
+  # that never time-travelled would have.
+  printf '%s\n' "$(cat "$BUILD/credentials")" |
+    vm_ssh "sudo -S -p '' sh -c 'systemctl cat vh-diskcheck.service >/dev/null 2>&1 && systemctl start --no-block vh-diskcheck.service; true'" ||
+    say "warning: could not run vh-diskcheck after the clock jump"
   # The jump fires timers systemd now thinks it missed (Persistent=, OnCalendar=: dpkg-db-backup,
   # apt-listchanges, ...). Let them finish before anyone measures anything.
   # shellcheck disable=SC2016  # runs in the VM

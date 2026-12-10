@@ -30,14 +30,12 @@ wireguard = []
 backnet   = []
 
 [network.egress]
-mode = "restricted"                     # none | restricted | internet; restricted drops private
-                                        # and internal addresses first (deny_private)
-
-[[network.egress.allow]]
-proto = "tcp"
-ports = [80, 443]
-dest  = "internet"
-note  = "TODO: what it fetches; also Debian security updates (apt)"
+mode = "none"                           # default-deny. Debian security updates don't need egress:
+                                        # 12-updates (vh-ct-update) brings them through the
+                                        # cluster's update path ([updates].apt_proxy or backnet NAT).
+                                        # If the program itself fetches something: mode =
+                                        # "restricted" and one [[network.egress.allow]] per
+                                        # destination (proto, ports, dest, note)
 
 [[accounts]]
 name  = "@@{role}"
@@ -75,7 +73,8 @@ enabled = true
 paths   = [{ path = "/etc/@@{role}", mode = "plain" }]
 
 [updates]
-apt_strategy = "auto"
+apt_strategy = "auto"                   # 12-updates runs apt in the container (no role egress needed)
+self_fetch   = false                    # true only if the role's own processes download updates
 
 [sandbox]
 systemd_profile = "strict"              # the hardened unit in templates/etc/systemd/system

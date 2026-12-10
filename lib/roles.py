@@ -130,7 +130,8 @@ NETWORK = {
                 [{"role": "backnet", "device": "eth0", "ip_key": "backnet_ip"}], None),
     "ports": ({"listen": (("list", LISTEN), [], None), "public": (("list", PUBLIC), [], None),
                "wireguard": (("list", WGPORT), [], None), "backnet": (("list", BNPORT), [], None)}, {}, None),
-    "egress": ({"mode": ("str", "restricted", one_of("none", "restricted", "internet")),
+    # default-deny (2026-12-10): a role gets outbound access only for what it declares
+    "egress": ({"mode": ("str", "none", one_of("none", "restricted", "internet")),
                 "deny_private": ("bool", None, None), "allow_dns_host": ("bool", None, None),
                 "log_prefix": ("str", "FWD-DROP: ", one_of(*KERNEL_PREFIXES)),
                 "input_log_prefix": ("str", "FWD-DROP: ", one_of(*KERNEL_PREFIXES)),
@@ -188,6 +189,9 @@ BACKUP = {"enabled": ("bool", True, None),
           "db_dump": ({"filename": ("str", REQ, rx(r"^[A-Za-z0-9._-]+$")), "mode": ("str", "sealed", one_of("plain", "sealed"))}, None, None)}
 UPDATES = {"apt_strategy": ("str", "auto", one_of("auto", "manual-refresh", "rebuild-only")),
            "order": ("str", "normal", one_of("normal", "last")),
+           # the role's own processes download updates (pip, podman auto-update, a pull inside
+           # the container): only then does it need egress for updates (Decision #1, 2026-12-10)
+           "self_fetch": ("bool", False, None),
            "non_apt_routine": ("str", "", rx(r"^(|verify-pin|verify-freeze|verify-digest|script:roles/[a-z][a-z0-9]{1,15}/hooks/[a-z0-9-]+\.sh)$")),
            "post_verify": (("list", {"kind": ("str", REQ, one_of("version-prefix", "command")),
                                      "cmd": ("list[str]", REQ, None), "expect_prefix": ("str", "", None)}), [], None)}
@@ -483,8 +487,17 @@ def cross(m, errs, docs):
     up = m["updates"]
     if up["order"] == "last" and n != "logmon":
         errs.append("updates.order = \"last\": reserved for logmon")
-    if eg["mode"] == "none" and up["apt_strategy"] == "auto":
-        errs.append("updates.apt_strategy = \"auto\": a role without egress can't fetch packages (manual-refresh or rebuild-only)")
+    # Decision #1, revised 2026-12-10: Debian security updates never depend on a role's own
+    # egress. auto (vh-ct-update, 12-updates) and manual-refresh (the operator) run apt in the
+    # container through the cluster's update path: [updates].apt_proxy, or the backnet's NAT
+    # (lib/config.py check FAILs updates without either); rebuild-only fetches nothing in
+    # place. Only a role whose own processes fetch (updates.self_fetch) needs egress for it.
+    if up["self_fetch"] and eg["mode"] == "none":
+        errs.append("updates.self_fetch = true: the role fetches its own updates, so network.egress can't be \"none\" (allow the source)")
+    if m["kind"] == "decoy" and up["apt_strategy"] == "auto":
+        errs.append("updates.apt_strategy = \"auto\": never for a decoy (no automated updates path to a honeypot: manual-refresh)")
+    if m["kind"] == "decoy" and up["self_fetch"]:
+        errs.append("updates.self_fetch: never for a decoy (a decoy has no egress)")
     if m["kind"] == "decoy" and m["backup"]["enabled"]:
         errs.append("backup.enabled: a decoy carries no state worth a backup (false)")
     if m["kind"] != "decoy" and not m["backup"]["enabled"]:

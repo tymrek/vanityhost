@@ -19,9 +19,11 @@ J=${RENDER:?}/roles-check.json
 [[ -f $J ]] || { bad "no $J (render older than lib/roles.py?)"; done_; }
 
 mark
+# unset prints an empty line; the "rc=" suffix proves incus answered at all
 n=$(incus profile get default security.nesting 2>/dev/null; echo "rc=$?")
-[[ $n == $'rc=0' || $n == $'false\nrc=0' ]] && ok "the default profile doesn't nest (security.nesting unset)" ||
-  bad "the default profile has security.nesting=${n%$'\n'rc=*}: nesting is per role, never on the default profile"
+n=${n//$'\n'/ }
+[[ $n == 'rc=0' || $n == ' rc=0' || $n == 'false rc=0' ]] && ok "the default profile doesn't nest (security.nesting ${n% rc=0})" ||
+  bad "the default profile: security.nesting / incus answer '$n': nesting is per role, never on the default profile"
 expect 1 "default profile"
 
 # policy (2026-12-10): databases live inside their role's container on a Unix socket; no running
