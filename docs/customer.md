@@ -35,8 +35,10 @@ your real details separately.
   off-box backups are **Planned**
   ([ROADMAP.md#p1--first-customer-pilot-between-m1-and-m2](ROADMAP.md#p1--first-customer-pilot-between-m1-and-m2)).
   Always keep your own copy of your website files.
-- **Customer status console (Planned):** a read-only Windows desktop view showing your
-  own web traffic, blocked probes, DNS health and site status is **Planned**
+- **Customer status console:** a read-only desktop log viewer (`clusterwatch`,
+  including a standalone Windows build — see [§7. Windows](#7-windows)) connects over
+  WireGuard as the restricted `viewer` account. Dedicated per-peer customer WireGuard
+  scoping is **Planned**
   ([ROADMAP.md#p2--customer-console-after-p1](ROADMAP.md#p2--customer-console-after-p1)).
 
 ---
@@ -177,3 +179,71 @@ you:
 - **Never delay reporting a lost, stolen, or compromised device** that holds a WireGuard
   config or key for your server. Revoking a single device takes minutes once your operator
   knows.
+
+---
+
+## 7. Windows
+
+If your operator gives you the Windows `clusterwatch.exe` viewer to inspect your server's
+read-only logs from a Windows 10 or Windows 11 PC, follow these steps.
+
+### Prerequisites
+
+1. **Windows 10 (1809 or newer) or Windows 11 (64-bit).** `clusterwatch.exe` is a single
+   self-contained executable — you do not need to install any Visual C++ runtime.
+2. **Windows OpenSSH Client** (`C:\Windows\System32\OpenSSH\ssh.exe`): included by default
+   on modern Windows 10/11. If `clusterwatch.exe` reports that `ssh.exe` is missing, open
+   **Settings → System → Optional features**, click **Add a feature**, and install
+   **OpenSSH Client**.
+3. **WireGuard for Windows:** install the official WireGuard app from
+   <https://www.wireguard.com/install/> and import the `.conf` file your operator gave you
+   (see [§2. Connecting with WireGuard](#2-connecting-with-wireguard)). Remember the
+   tunnel name shown in the WireGuard app (for example `example`).
+
+### Installation and configuration
+
+1. **Save the program:** put `clusterwatch.exe` in a convenient folder such as
+   `C:\Users\<you>\AppData\Local\Programs\clusterwatch\clusterwatch.exe` (or your
+   Desktop).
+2. **Save your SSH key and server fingerprint:**
+   - Place the private key file your operator authorised for the restricted `viewer`
+     account in `%USERPROFILE%\.ssh\viewer_ed25519`.
+   - Add the server's SSH public host key line (provided by your operator) to
+     `%USERPROFILE%\.ssh\known_hosts`. `clusterwatch` always verifies the server's host
+     key and will refuse to connect if the key is missing or has changed.
+3. **Create the configuration file** at `%APPDATA%\clusterwatch\config.toml` (press
+   `Win+R`, type `%APPDATA%`, create a `clusterwatch` folder, and save `config.toml`
+   inside it). Use the values your operator gives you — below is an example with
+   placeholders:
+
+   ```toml
+   title = "clusterwatch · example.com"
+
+   # Restricted read-only viewer account over WireGuard
+   ssh_host = "viewer@10.20.0.1"
+   ssh_args = ["-i", "%USERPROFILE%\\.ssh\\viewer_ed25519"]
+
+   # Exact tunnel name from WireGuard for Windows (set "" to skip the check)
+   wg_interface = "example"
+
+   # Leave empty on customer Windows installs
+   heartbeat_remote = ""
+   ```
+
+4. **Turn on WireGuard first:** open **WireGuard for Windows** and click **Activate** on
+   your tunnel. `clusterwatch` checks whether the tunnel is active, but never tries to
+   start or change WireGuard on its own.
+5. **Verify the connection (optional):** open PowerShell in the folder containing
+   `clusterwatch.exe` and run:
+
+   ```powershell
+   .\clusterwatch.exe --check 10
+   ```
+
+   Each enabled log tab should print `OK` or `QUIET`. If any tab reports `FAIL`, copy the
+   output and send it to your operator.
+6. **Launch `clusterwatch.exe`:** double-click `clusterwatch.exe` (or run it from
+   PowerShell). The status bar will show `WireGuard: up` and `heartbeat: off` (heartbeat
+   pulls require `rsync` and operator-only access to the monitoring container, so they are
+   disabled on customer Windows installs). Use **Ctrl+C** or the **Copy** buttons to copy
+   log lines, and right-click a URL to open it in your default Windows browser.
