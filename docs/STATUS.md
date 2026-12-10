@@ -1029,6 +1029,16 @@ VM on crash, which stays on 23.10 for now.
       got the canary's old .230 lease back, where CANARY-OUT drops apt). All three fixed.
     - **Lab round 10 (r15-defcon082), green:** selftest 133/0, red team passed, test-07 all 9 cases (62),
       test-09 26, test-roles-pair 18 twice, coverage 77/0, gate 10/10. v0.1 pushed, main fast-forwarded.
+    - **Round 11 (local v0.1, NOT pushed; stopped 2026-12-10):** merged code/ircbot-merge (defcon 0.8.3
+      pinned) and code/nnp (zzzz-sandbox.conf for defcon.service and znc.service; 60-services checks
+      /proc NoNewPrivs); artefact arch keys fixed (addendum 8 bug 1). Results: test-roles 108/0;
+      test-log-loss 16/16 (nothing lost, 13 s late after a logmon restart: 3c-gpasswd-A was most
+      likely late, not lost); **test-backnet-snat FAIL** (Incus still masquerades with nat = false);
+      ircbot lab stopped at its config check (bot_channels a list, fixed, not rerun); **M1 FAIL** at
+      14-integrity (`systemctl enable --now auditd.service`). Snapshot r16-defcon083 was taken after
+      the M1 failure: invalid. Fix sets 2026-12-10-nnp, -dhcp-range, -backnet-snat drafted in
+      ~/cluster_docs/fixes, not lab-tested. Branches: code/panel (CSR flow, defcon 0.8.4, peers_key),
+      code/r11 (addendum 8 bugs 2-4). Report: .prompts/reports/code-2026-12-10-round10-merges.md.
     - Branch `code/ircbot-merge` (worktree, not merged into v0.1, not lab-tested): neon/role-dev-guide-2,
       neon/ircbot with defcon 0.8.3 (manifest programs bound via logging.programs[].containers), TOML
       role keys, ircbot-fetch DNS hardening + seccomp bind fix (addendum 4); DHCP pools on every bridge
