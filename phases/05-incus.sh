@@ -30,6 +30,9 @@
 #      Every enabled manifest role's private bridge (roles-install.json, lib/mroles.py):
 #      vhp<label> at its host_ip/<prefix>, ipv4.nat false, ipv6.address none, raw.dnsmasq
 #      stop-dns-rebind (docs/config-reference.md#manifest-roles).
+#      Every bridge gets ipv4.dhcp.ranges ([backnet]/[honeynet].dhcp_range, default .100-.199
+#      in a /24; a private /29 its last usable address): without it dnsmasq leases any address,
+#      and a container launched without a fixed one could take a reserved address (addendum 7).
 #      Each key is compared and only a differing one is set; keys not managed here are
 #      left alone. A bridge whose address is taken by another interface is refused.
 #   4. Profile default: config boot.autostart, snapshots.schedule, snapshots.expiry
@@ -142,12 +145,12 @@ networks() {
   # Decision #6 (role template): dnsmasq refuses upstream answers in private ranges (DNS
   # rebinding: a public name that resolves to a backnet address), the site's own domain excepted
   bridge "$VH_BACKNET_BRIDGE" "ipv4.address=$VH_BACKNET_HOST_IP/$(prefix_of "$VH_BACKNET_CIDR")" \
-    "ipv4.nat=$(bool "$VH_BACKNET_NAT")" "ipv6.address=none" \
+    "ipv4.nat=$(bool "$VH_BACKNET_NAT")" "ipv6.address=none" "ipv4.dhcp.ranges=$VH_BACKNET_DHCP_RANGE" \
     "raw.dnsmasq=stop-dns-rebind"$'\n'"rebind-domain-ok=/$VH_SITE_DOMAIN/"
   if [[ ${VH_ROLES_HONEY_ENABLED:-0} == 1 ]]; then
     address_free "$VH_HONEYNET_HOST_IP" "$VH_HONEYNET_BRIDGE"
     bridge "$VH_HONEYNET_BRIDGE" "ipv4.address=$VH_HONEYNET_HOST_IP/$(prefix_of "$VH_HONEYNET_CIDR")" \
-      "ipv4.nat=false" "ipv6.address=none" "dns.mode=none" "raw.dnsmasq=port=0"
+      "ipv4.nat=false" "ipv6.address=none" "ipv4.dhcp.ranges=$VH_HONEYNET_DHCP_RANGE" "dns.mode=none" "raw.dnsmasq=port=0"
   elif incus network show "$VH_HONEYNET_BRIDGE" >/dev/null 2>&1; then
     say "roles.honey is disabled; bridge $VH_HONEYNET_BRIDGE exists and is left alone (07-roles removes roles)"
   fi
@@ -158,14 +161,15 @@ networks() {
 # never NAT'd (lib/roles.py refuses nat = true), no IPv6, dnsmasq refusing private answers;
 # who may talk to whom on it is nftables-isolate.nft's (03-firewall), egress the forward chain's
 private_bridges() {
-  local name hip prefix role n=0 want
+  local name hip prefix role range n=0 want
   want=$(python3 -I -B "$ROOT/lib/mroles.py" steps "$RENDER/roles-install.json" bridges) ||
     fail "lib/mroles.py: can't read roles-install.json"
-  while IFS=$'\t' read -r name hip prefix role <&3; do   # fd 3: incus reads stdin
+  while IFS=$'\t' read -r name hip prefix role range <&3; do   # fd 3: incus reads stdin
     [[ -n $name ]] || continue
+    [[ -n $range ]] || fail "bridge $name: no DHCP range from lib/mroles.py"
     address_free "$hip" "$name"
     bridge "$name" "ipv4.address=$hip/$prefix" "ipv4.nat=false" "ipv6.address=none" \
-      "raw.dnsmasq=stop-dns-rebind"
+      "ipv4.dhcp.ranges=$range" "raw.dnsmasq=stop-dns-rebind"
     [[ $(incus network get "$name" ipv4.nat) == false ]] || fail "bridge $name: ipv4.nat is not false"
     say "bridge $name: role $role's private bridge ($hip/$prefix, no NAT)"
     n=$((n + 1))

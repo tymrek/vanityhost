@@ -258,10 +258,12 @@ Caddy HTTP/3 UDP buffers.
 | `[backnet].cidr` | CIDR | `"10.10.10.0/24"` | Backnet IPv4 range (IPv6 disabled). |
 | `[backnet].host_ip` | IPv4 | `"10.10.10.218"` | Bridge address on the host. |
 | `[backnet].nat` | bool | `true` | `ipv4.nat` on the backnet bridge (containers → internet; never → WireGuard). |
+| `[backnet].dhcp_range` | `"A-B"` | offsets .100–.199 of the cidr | `ipv4.dhcp.ranges`: dnsmasq's dynamic pool. Every container has a fixed address (a dhcp-host reservation, valid outside the pool), so the pool only serves a container launched without one, and must not hold a reserved address: `config.py check` FAILs a fixed address (the host, any `[roles.*]` `*_ip` in the net) inside it, `tools/new-config` never draws one there, 30-containers checks the live setting and that no container is in or from the pool. A private role bridge (`vhp<label>`, a /29) gets its last usable address as its pool; lib/mroles.py refuses a role address there. |
 | *(not a key)* | | | 05-incus sets `raw.dnsmasq` on the backnet to `stop-dns-rebind` + `rebind-domain-ok=/[site].domain/`: an upstream answer with a private address is refused (DNS rebinding; the role template's Decision #6). 10-firewall checks it. |
 | `[honeynet].bridge` | string | `"honeynet"` | Isolated bridge for `honey` (`ipv4.nat` is always `false` and `dns.mode=none` and `raw.dnsmasq=port=0`: no DNS server for the honeypot, SR-16; not configurable). |
 | `[honeynet].cidr` | CIDR | `"10.10.20.0/24"` | Honeynet IPv4 range. |
 | `[honeynet].host_ip` | IPv4 | `"10.10.20.218"` | Honeynet bridge address on the host. |
+| `[honeynet].dhcp_range` | `"A-B"` | offsets .100–.199 | As `[backnet].dhcp_range`. |
 | `[incus].storage_pool` | string | `"default"` | Incus storage pool name (driver must be `dir`). |
 | `[incus].image` | string | `"images:debian/13"` | Container image used to create new containers. |
 | `[incus].autostart` | bool | `true` | `boot.autostart` on Incus `default` profile. |

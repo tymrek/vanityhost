@@ -299,12 +299,15 @@ def main():
             ("a shipped default", with_("wireguard.listen_port", 51820), "config.neutral"),
             ("the canary's basicLogin skin (no redirect.html in OpenCanary 0.9.10)",
              with_("canary.services.http.skin", "basicLogin"), "config.canary"),
+            ("a fixed address inside the backnet's DHCP pool",
+             with_("roles.www.backnet_ip", lambda v, c: str(__import__("ipaddress").ip_network(c["backnet"]["cidr"]).network_address + 150)),
+             "config.backnet.dhcp"),
             ("a range overlapping routed_networks",
              with_("admin.routed_networks", lambda v, c: (v or []) + [c["backnet"]["cidr"]]), "config.routed"),
         ):
             fails = [r[1] for r in C.check(c) if r[0] == "FAIL"]
             (ok if want in fails else bad)(f"config.py check FAILs {what} ({want})" + ("" if want in fails else f": got {fails}"))
-    count_ok(13)
+    count_ok(14)
     if FAILED:
         print(f"FAILED: {len(FAILED)}")
         return 1

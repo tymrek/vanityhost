@@ -17,6 +17,27 @@ if on honey; then
   [[ $(incus config device get "$VH_CT_HONEY" eth0 network) == "$VH_HONEYNET_BRIDGE" ]] && ok "honey on $VH_HONEYNET_BRIDGE" || bad "honey not on $VH_HONEYNET_BRIDGE"
 fi
 [[ $(incus config device get "$VH_CT_CANARY" eth0 ipv4.address) == "$VH_ROLES_CANARY_BACKNET_IP" ]] && ok "canary at $VH_ROLES_CANARY_BACKNET_IP" || bad "canary address"
+# addendum 7: a bounded DHCP pool, and no container leases from it (each has a fixed address
+# outside it), so a container launched without one can't take a reserved address
+mark
+ip2n() { local IFS=.; read -r a b c d <<<"$1"; echo $(( (a << 24) + (b << 16) + (c << 8) + d )); }
+pools=("$VH_BACKNET_BRIDGE=$VH_BACKNET_DHCP_RANGE")
+on honey && pools+=("$VH_HONEYNET_BRIDGE=$VH_HONEYNET_DHCP_RANGE")
+for br in "${pools[@]}"; do
+  b=${br%%=*} want=${br#*=}
+  have=$(incus network get "$b" ipv4.dhcp.ranges)
+  [[ -n $want && $have == "$want" ]] && ok "$b: DHCP pool $have" || bad "$b: ipv4.dhcp.ranges '${have:-unset}', want '$want' (re-run 05-incus)"
+  lo=$(ip2n "${want%-*}") hi=$(ip2n "${want#*-}") dyn=""
+  while read -r c; do
+    [[ -n $c ]] || continue
+    [[ $(incus config device get "$c" eth0 network 2>/dev/null) == "$b" ]] || continue
+    a=$(incus config device get "$c" eth0 ipv4.address 2>/dev/null || true)
+    if [[ -z $a ]]; then dyn+=" $c(no fixed address)"
+    elif (( $(ip2n "$a") >= lo && $(ip2n "$a") <= hi )); then dyn+=" $c($a)"; fi
+  done < <(incus list -f csv -c n)
+  [[ -z $dyn ]] && ok "$b: every container has a fixed address outside the pool" || bad "$b: containers in or from the DHCP pool:$dyn"
+done
+expect "$(( 2 * ${#pools[@]} ))" "DHCP pool checks"
 mark
 for u in incus-user.socket incus-user.service; do
   [[ $(systemctl is-enabled "$u" 2>/dev/null) == masked ]] && ok "$u masked" || bad "$u not masked"

@@ -21,6 +21,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import roles as R  # noqa: E402
+import config as C  # noqa: E402  (dhcp_range; config imports mroles only inside check)
 
 # what deny_private drops before any internet accept (the uplink's own block is added):
 # RFC 1918, CGNAT, loopback, link-local, multicast and the "this network" block
@@ -121,8 +122,9 @@ def plan(cfg, ms):
             bn = bridge_name(b["label"])
             if bn in {x["name"] for x in out_bridges} or bn in (backnet, opt(cfg, "honeynet.bridge")):
                 errs.append(f"private bridge {b['label']!r} -> {bn}: the name is taken")
+            lo, hi = C.dhcp_range(net)
             pb = {"name": bn, "role": n, "label": b["label"], "cidr": str(net), "host_ip": hip,
-                  "prefix": net.prefixlen}
+                  "prefix": net.prefixlen, "dhcp_range": f"{lo}-{hi}"}
             pbs[b["label"]] = pb
             out_bridges.append(pb)
             taken[hip] = f"{bn} (host side)"
@@ -152,6 +154,14 @@ def plan(cfg, ms):
                     continue
                 if ip in taken:
                     errs.append(f"roles.{n}.{b['ip_key']} {ip}: already used by {taken[ip]}")
+                # addendum 7: never inside the bridge's dynamic DHCP pool
+                try:
+                    lo, hi = (C.dhcp_range(cidr, opt(cfg, f"{b['role']}.dhcp_range")) if b["role"] in ("backnet", "honeynet")
+                              else C.dhcp_range(cidr))
+                    if lo <= ipaddress.ip_address(ip) <= hi:
+                        errs.append(f"roles.{n}.{b['ip_key']} {ip}: inside {b['role']}'s DHCP pool {lo}-{hi}")
+                except ValueError:
+                    pass   # config.py check reports a bad range
                 taken[ip] = ct
                 nics.append({"device": b["device"], "network": netname, "bridge_role": b["role"], "ip": ip})
             units.append({"suffix": u["suffix"], "name": ct, "u": u, "nics": nics})
@@ -411,7 +421,7 @@ def steps(path, what):
         d = json.load(f)
     out = []
     if what == ["bridges"]:
-        out = [[b["name"], b["host_ip"], str(b["prefix"]), b["role"]] for b in d["bridges"]]
+        out = [[b["name"], b["host_ip"], str(b["prefix"]), b["role"], b.get("dhcp_range", "")] for b in d["bridges"]]
     elif what == ["units"]:
         out = [[r["name"], u["name"]] for r in d["roles"] for u in r["units"]]
     elif len(what) == 2 and what[0] == "unit":
