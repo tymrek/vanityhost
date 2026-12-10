@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # 13-disk: host and per-container disk alerting (docs/design/disk-alerting.md).
 #
 # usage: phases/13-disk.sh [-c CONFIG] [apply|status|check]     (as root)

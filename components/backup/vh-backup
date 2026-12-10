@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT OR Apache-2.0
 """vh-backup: the puller of vanityhost's off-box backup (docs/design/backup.md).
 
 Runs on the operator's always-on home box (or workstation), never on the server. Each run

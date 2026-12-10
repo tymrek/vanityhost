@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT OR Apache-2.0
 """vh-digest: the nightly digest of a vanityhost cluster, on the operator's workstation.
 
 Pulls defcon's hourly summary files and heartbeat from logmon (read-only rsync over

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # 04-wireguard: the admin tunnel ([wireguard].interface, default wg0): address, listen
 # port, peers; the private key is loaded by PostUp and never appears in the config.
 #

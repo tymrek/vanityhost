@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # 03-firewall: nftables tables inet edge, ip edge_nat and bridge isolate, with auto-revert.
 #
 # usage: phases/03-firewall.sh [-c CONFIG] [apply|confirm|status]     (as root)

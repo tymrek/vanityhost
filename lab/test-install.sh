@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # test-install.sh: install.sh's refusals, from snapshot 01-base (the happy path is
 # lab/test-m1-acceptance.sh).
 #

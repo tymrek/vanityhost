@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # lab-defcon.sh: put the defcon binary built on crash (components/defcon; tools/build-defcon.sh)
 # into the lab VM at [defcon].binary_file (lab/lab.toml). 08-defcon then checks its sha256
 # against [defcon].binary_sha256.

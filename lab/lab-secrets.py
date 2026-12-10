@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT OR Apache-2.0
 """lab-secrets.py: lab-only secrets inside the lab VM, created if absent, never printed.
 
 Run by lab/lab-secrets.sh (as root in the VM, via `vbox-lab.sh run python3 -I -c ...`).

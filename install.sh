@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # install.sh: install (or re-apply) a vanityhost host from one config, phase by phase.
 #
 # usage: sudo ./install.sh [-c CONFIG] [--from NN] [--only NN] [--no-preflight]

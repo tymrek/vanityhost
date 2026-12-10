@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # test-integrity.sh: 14-integrity's AIDE side in the lab (docs/security-review.md §2b, SR-05),
 # with real file changes, never forged vh-aide lines. The auditd side (real writes on the
 # host and inside www and logmon, a rule change while locked, a phase's planned change) is

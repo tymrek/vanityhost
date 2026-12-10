@@ -3,6 +3,7 @@ name = "clusterwatch"
 version = "0.1.11"
 rust-version = "1.88"   # dependency MSRV (image 0.25.10, icu_* 2.4.0, sha2 0.11); Debian 13's packaged rustc is older: use rustup stable
 edition = "2021"
+license = "MIT OR Apache-2.0"
 description = "Desktop log viewer for a vanityhost cluster (tabs per source, activity highlight, WireGuard aware; settings from a config file)"
 
 [dependencies]

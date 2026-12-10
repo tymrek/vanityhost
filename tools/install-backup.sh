@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # install-backup.sh: install vh-backup (components/backup), the backup PULLER, for the
 # current user: on the operator's always-on home box (an arm64 board is fine) or a
 # workstation. Nothing system-wide, no sudo.

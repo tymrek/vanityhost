@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT OR Apache-2.0
 """Offline tests of vh-backup: fake exports (the manifest format of vh-backup-export) pulled
 from a local directory (rsync without ssh), a real restic (the pinned 0.19.1), a real age,
 and a local webhook stub. No network, no host.

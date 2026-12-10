@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT OR Apache-2.0
 """mroles.py: the install plan for the enabled manifest roles (roles/<name>/manifest.toml).
 
 lib/roles.py validates a manifest on its own; this module joins the enabled manifests with

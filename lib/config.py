@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT OR Apache-2.0
 """vanityhost config reader. Read-only; never writes anything.
 
 usage:

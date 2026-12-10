@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # shellcheck disable=SC2015  # "A && ok || bad": ok always succeeds
 # 82-updates: container security updates (12-updates), once it has run: the host timer, a
 # check in the last 36 h, the containers' own apt timers masked in every container, the

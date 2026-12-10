@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # shellcheck shell=bash
 # preflight.sh: read-only readiness check for a vanityhost install.
 #

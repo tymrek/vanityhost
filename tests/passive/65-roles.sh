@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # shellcheck disable=SC2015  # "A && ok || bad": ok always succeeds
 # 65-roles: the checks every role manifest implies (docs/design/role-template.md §2.5), for the
 # enabled roles in $RENDER/roles-check.json (lib/render.py writes it from roles/*/manifest.toml):

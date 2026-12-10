@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # shellcheck disable=SC2015  # "A && ok || bad": ok always succeeds
 # 20-access: SSH, WireGuard and the viewer user: the ways in, and that they're narrow.
 # shellcheck source=tests/lib.sh

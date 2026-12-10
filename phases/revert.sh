@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # shellcheck shell=bash
 # shellcheck disable=SC2034  # REV_APPLY_SHA256 is set for the phase that sources this file
 # phases/revert.sh: apply now, confirm from a new SSH session, or roll back on a timer.

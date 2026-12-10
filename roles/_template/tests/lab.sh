@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # shellcheck disable=SC2015  # "A && ok || bad": ok always succeeds
 # roles/@@{role}/tests/lab.sh: @@{role}'s real-event lab test. Restores the lab snapshot,
 # pushes the tree, applies 07-roles twice (the second run: 0 changed), then makes REAL events

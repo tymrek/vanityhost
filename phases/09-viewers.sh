@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # 09-viewers: the read-only log viewers on the host, their sudoers rules, and the restricted
 # viewer user clusterwatch connects as.
 #

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # shellcheck shell=bash
 # lab/installlib.sh: install.sh in the lab VM until it is done, as an operator runs it.
 # Sourced after LAB=(…/vbox-lab.sh), HERE, indent(). Used by test-m1-acceptance.sh and

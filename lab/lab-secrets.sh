@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # lab-secrets.sh: create the lab VM's lab-only secrets (lab/lab-secrets.py) if absent, and
 # the viewer user's key and the digest's pull key (generated on crash, public halves put in the VM).
 # Never prints them. Paths come from lab/lab.toml [secrets].

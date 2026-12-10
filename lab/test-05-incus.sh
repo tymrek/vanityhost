@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # test-05-incus.sh: the 05-incus lab cases, each starting from snapshot 04-wireguard.
 #
 # usage: lab/test-05-incus.sh [CASE...]      CASE = 1, 2 or 3 (default: all three)

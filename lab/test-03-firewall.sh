@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # test-03-firewall.sh: the 03-firewall lab cases, each starting from snapshot 02-uplink.
 #
 # usage: lab/test-03-firewall.sh [CASE...]      CASE = 1, 2 or 3 (default: all three)

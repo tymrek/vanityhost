@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # 02-uplink: the secondary public addresses on the uplink NIC ([uplink].interface).
 #
 # usage: phases/02-uplink.sh [-c CONFIG] [apply|confirm|status]     (as root)

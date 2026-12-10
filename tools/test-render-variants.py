@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT OR Apache-2.0
 """Role-off render tests, on config.example.toml (no private values).
 
 usage: python3 -I tools/test-render-variants.py

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # build-defcon.sh: build defcon from its git repo and pin the result.
 #
 # usage: tools/build-defcon.sh [--src DIR] [--fixset DIR] [--tarballs DIR]

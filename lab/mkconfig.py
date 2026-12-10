@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT OR Apache-2.0
 """Generate lab/lab.toml from private.toml + lab/lab.override.toml.
 
 usage: python3 -I lab/mkconfig.py [BASE] [OVERRIDE] [OUT]

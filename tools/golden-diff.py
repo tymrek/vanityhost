@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT OR Apache-2.0
 """Golden test: render a config and diff it against an as-built snapshot.
 
 usage: python3 -I tools/golden-diff.py [--serial YYYYMMDDNN] [-q] CONFIG SNAPDIR [OUTDIR]

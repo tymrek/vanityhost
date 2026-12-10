@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # 10-selftest: does the installed host do what the earlier phases promised?
 #
 # usage: phases/10-selftest.sh [-c CONFIG] [apply [--report-only]|redteam|coverage|status]     (as root)

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # shellcheck disable=SC2015  # "A && ok || bad": ok always succeeds
 # 40-logging: the log pipeline end to end (heartbeats arrive, named by source address) and
 # the local caps (Incus snapshots copy whole containers: logs must stay small).

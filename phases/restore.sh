@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # restore.sh: put a backup (vh-backup restore --to DIR) back on a host (docs/design/backup.md
 # §6; the operator's steps: docs/sysop.md#restore). Not a numbered phase: install.sh never
 # runs it.

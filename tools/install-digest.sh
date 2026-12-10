@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # install-digest.sh: install vh-digest (components/digest) for the current user on the
 # operator's workstation. Nothing system-wide, no sudo.
 #

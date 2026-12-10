@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # test-new-config.sh: per-install randomisation, end to end. Two configs are generated from
 # the same input; they differ in everything drawn; each installs on a fresh lab VM through
 # install.sh (the confirms as in M1) and passes 10-selftest (incl. 70-fingerprint) and the

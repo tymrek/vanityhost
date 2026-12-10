@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # shellcheck disable=SC2015  # "A && ok || bad": ok always succeeds
 # 10-firewall: the vanityhost nftables tables and the rules the 2026-11-29 findings depend on.
 # shellcheck source=tests/lib.sh

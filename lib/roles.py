@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT OR Apache-2.0
 """vanityhost role manifests (docs/design/role-template.md). Read-only; never writes anything
 but the JSON file it is asked for.
 

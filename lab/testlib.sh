@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # shellcheck shell=bash
 # lab/testlib.sh: sourced by the lab tests (after their own run/indent). The rule: a test
 # that ran no check, or fewer than it expects, FAILs; a swallowed error is a FAIL; nothing

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT OR Apache-2.0
 """test_digest: vh-digest offline (no logmon, no real model, nothing leaves this machine).
 
 usage: python3 -I components/digest/test_digest.py

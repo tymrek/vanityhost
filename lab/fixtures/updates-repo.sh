@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # updates-repo.sh: local Debian repositories for lab/test-container-updates.sh (run as root on
 # the lab host). Unsigned, used with [trusted=yes]; their Release files carry the labels
 # unattended-upgrades and vh-ct-update select on:

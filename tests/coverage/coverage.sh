@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # shellcheck disable=SC2015,SC2016,SC2034,SC2153,SC2317  # "A && ok || bad"; single quotes expand later: the rows' triggers are strings eval'd by row(), which use these variables and functions; VH_COVERAGE_EXT_* come from lab/test-coverage.sh
 # coverage: the real-event coverage harness for docs/security-review.md §1. Every row makes a
 # REAL event happen (a login, a useradd, a dropped packet, a segfault; never a forged

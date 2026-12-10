@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # 14-integrity: host auditd file watches and the nightly AIDE run (docs/security-review.md
 # §2b, SR-05). Host only: the containers' files are watched through their rootfs paths
 # (a write from inside an unprivileged container is a host audit record: lab proof in §2b).

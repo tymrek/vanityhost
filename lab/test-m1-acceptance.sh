@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # test-m1-acceptance.sh: M1 acceptance (docs/ROADMAP.md): a fresh lab VM + lab/lab.toml →
 # install.sh → every test passes; a second install.sh changes nothing.
 #

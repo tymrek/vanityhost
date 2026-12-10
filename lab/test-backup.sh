@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # test-backup.sh: the off-box backup end to end (docs/design/backup.md §8): 11-backup's
 # export on the lab VM, vh-backup on crash pulling it over WireGuard, the alerts, restore.sh.
 #

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT OR Apache-2.0
 """test-new-config: tools/new-config without the lab (offline, no private values).
 
 usage: python3 -I tools/test-new-config.py [PAIRS]      (default 20 pairs)

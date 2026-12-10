@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # wg-lab.sh: the crash end of the LAB WireGuard tunnel, interface wg-lab (approved
 # 2026-12-01). Never the production tunnel: that one isn't read, changed or restarted.
 #

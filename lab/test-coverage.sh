@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # test-coverage.sh: the real-event coverage harness (docs/security-review.md §1) in the lab,
 # from snapshot 10-selftest with the pinned defcon (lab.toml) in --dry-run.
 #   1. From crash, events that must come from outside (route-guarded): a probe of a closed

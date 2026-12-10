@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # test-role-updates.sh: a role made by tools/new-role (network.egress.mode = "none", no allow,
 # updates.apt_strategy = "auto") gets its Debian security updates in the lab with no egress of
 # its own: through the cluster's update path ([updates].apt_proxy) and the real vh-ct-update

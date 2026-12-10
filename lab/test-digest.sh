@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # test-digest.sh: the digest's pull access (08-defcon step 6) and vh-digest end to end, from
 # snapshot 10-selftest (a full install of lab/lab.toml, 04-wireguard confirmed).
 #

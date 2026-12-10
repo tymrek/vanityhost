@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # 05-incus: the Incus daemon, its storage pool, the two bridges and the default profile.
 # No containers: those are 06-logmon and 07-roles.
 #

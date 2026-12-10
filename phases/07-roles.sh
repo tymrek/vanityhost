@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # 07-roles: the role containers, their Incus forwards, and log forwarding, caps and
 # heartbeat on the host and in every role container.
 #

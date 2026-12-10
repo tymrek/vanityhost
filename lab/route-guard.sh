@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # route-guard.sh: refuse lab targets that would reach production.
 #
 # usage: lab/route-guard.sh [-p PROD_CONFIG] TARGET...

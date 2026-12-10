@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # 11-backup: the host side of the off-box backup (docs/design/backup.md). The host only
 # EXPORTS; the puller (vh-backup, the operator's home box or workstation) pulls the export
 # read-only over WireGuard into its restic repository. No key that decrypts or writes a

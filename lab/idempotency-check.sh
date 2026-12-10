@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # idempotency-check.sh: run a phase in the lab VM and prove the run changed nothing.
 #
 # usage: lab/idempotency-check.sh PHASE [ARGS...]     e.g. lab/idempotency-check.sh 01-base

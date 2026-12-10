@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # test-04-wireguard.sh: the 04-wireguard lab cases, each starting from snapshot 03-firewall.
 #
 # usage: lab/test-04-wireguard.sh [CASE...]      CASE = 1, 2, 3 or 4 (default: all four)

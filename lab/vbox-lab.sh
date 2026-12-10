@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # vbox-lab.sh: the vanityhost lab as a VirtualBox VM on crash, driven by lab/lab.toml.
 #
 # usage: lab/vbox-lab.sh [-c LAB_CONFIG] COMMAND

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # shellcheck disable=SC2015  # "A && ok || bad": ok always succeeds
 # 70-fingerprint: a generated ("neutral") install gives nothing away to someone inside a
 # container: hostnames are the drawn names; no file they can read names a role or the

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # 01-base: hostname, packages, admin user, sshd hardening, sysctl, unattended-upgrades,
 # time sync.
 #

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT OR Apache-2.0
 """Render every file the install phases will put on the host and in the containers.
 
 usage: python3 -I lib/render.py [--serial YYYYMMDDNN] CONFIG OUTDIR

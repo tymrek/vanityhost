@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # shellcheck shell=bash
 # phases/ct.sh: Incus container helpers for the phases that build containers (06-logmon,
 # 07-roles). Sourced after phases/lib.sh; uses its say/changed/unchanged/fail and $RENDER.
@@ -75,7 +76,9 @@ ct_pkg() {
     ct_x "$c" dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'install ok installed' || missing+=("$p")
   done
   if [[ ${#missing[@]} -eq 0 ]]; then unchanged "$c: packages: $*"; return 1; fi
-  ct_x "$c" env DEBIAN_FRONTEND=noninteractive apt-get update -qq >/dev/null || fail "$c: apt-get update"
+  local err
+  err=$(ct_x "$c" env DEBIAN_FRONTEND=noninteractive apt-get update -qq 2>&1 >/dev/null) ||
+    fail "$c: apt-get update: $(grep -E '^(E|W|Err):' <<<"$err" | tail -n 3 | tr '\n' ' ')"
   ct_x "$c" env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
     -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "${missing[@]}" >/dev/null ||
     fail "$c: apt-get install ${missing[*]}"

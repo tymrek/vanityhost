@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # shellcheck disable=SC2015  # "A && ok || bad": ok always succeeds
 # security-gate.sh: the dependency and secrets part of the pre-go-live gate
 # (docs/security-review.md §5 item 6, docs/security-review-results.md §7). Run on crash.

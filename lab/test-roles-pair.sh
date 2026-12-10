@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # test-roles-pair.sh: a two-container role built end to end in the lab by the framework itself
 # (lib/mroles.py, render, 05-incus, 07-roles), from lab/fixtures/roles/vcpair: the shape of
 # docs/design/ircbot.md without its programs (docs/design/role-framework-changes.md).
@@ -124,6 +125,7 @@ class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         u = urllib.parse.urlsplit(self.path)
         if u.scheme != "http" or u.hostname not in ALLOW:
+            print("REFUSED", self.client_address[0], self.path, flush=True)
             self.send_error(403); return
         print("PROXY", self.client_address[0], u.hostname, flush=True)
         try:
@@ -155,7 +157,7 @@ trap 'kill $PP 2>/dev/null; nft delete table ip vcobs 2>/dev/null' EXIT
 
 while read -r ph act; do
   if ! "phases/$ph.sh" -c "$CFG" "$act" < /dev/null > "/root/vcpair-$ph-$act.log" 2>&1; then
-    say bad "phases/$ph.sh $act failed: $(grep -E 'FAIL' "/root/vcpair-$ph-$act.log" | tail -n 3 | tr '\n' ' ') proxy: $(grep -E '^UPSTREAM' /root/vcproxy.log | tail -n 3 | tr '\n' ' ')"
+    say bad "phases/$ph.sh $act failed: $(grep -E 'FAIL' "/root/vcpair-$ph-$act.log" | tail -n 3 | tr '\n' ' ') proxy: $(grep -cE '^PROXY ' /root/vcproxy.log) request(s), by source: $(awk '$1 == "PROXY" {print $2}' /root/vcproxy.log | sort | uniq -c | tr '\n' ' ')$(grep -E '^(UPSTREAM|REFUSED)' /root/vcproxy.log | tail -n 3 | tr '\n' ' ')"
     tail -n 15 "/root/vcpair-$ph-$act.log" | sed 's/^/    /'
     exit 0
   fi

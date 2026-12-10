@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # test-container-updates.sh: 12-updates and defcon 0.5.1's vh-updates rules in the lab
 # (docs/design/container-updates.md §10), from snapshot 10-selftest; defcon in --dry-run.
 # Updates come from two local repositories (lab/fixtures/updates-repo.sh) whose Release files

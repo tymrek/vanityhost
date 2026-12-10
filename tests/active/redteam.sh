@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # shellcheck disable=SC2015,SC2016  # "A && ok || bad": ok always succeeds; single quotes expand in awk or the container
 # redteam: the 2026-11-29 red-team round, automated. Every case does what an attacker (or a
 # mistake) would, then checks the system reacted: the firewall dropped and logged it, logmon

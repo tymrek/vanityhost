@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT OR Apache-2.0
 """test-sshkeys.py: lib/sshkeys.py against real keys from ssh-keygen (SR-26, SR-35).
 usage: python3 -I tools/test-sshkeys.py      Exit 0 all passed · 1 a check failed."""
 import os, subprocess, sys, tempfile

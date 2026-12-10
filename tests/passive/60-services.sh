@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # shellcheck disable=SC2015  # "A && ok || bad": ok always succeeds
 # 60-services: each role answers on its own address (from the host, over the backnet).
 # shellcheck source=tests/lib.sh

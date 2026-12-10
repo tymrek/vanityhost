@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # shellcheck disable=SC2015  # "A && ok || bad": ok always succeeds
 # 85-disk: disk alerting (13-disk), when [disk].enabled: the timer, a fresh check covering /
 # and the storage pool's filesystem, the digest's copy in logmon, no filesystem over its

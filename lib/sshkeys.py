@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT OR Apache-2.0
 """sshkeys.py: turn an operator's authorized_keys source into forced-command lines (SR-26, SR-35).
 
 usage: python3 -I lib/sshkeys.py [--need-one] OPTIONS SRC OUT

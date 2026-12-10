@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # 08-defcon: defcon (0.4.1) in logmon, with an explicit defcon.toml and a capped unit.
 #
 # usage: phases/08-defcon.sh [-c CONFIG] [apply|status]     (as root)

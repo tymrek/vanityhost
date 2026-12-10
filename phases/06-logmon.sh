@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # 06-logmon: the logmon container and its rsyslog receiver.
 #
 # usage: phases/06-logmon.sh [-c CONFIG] [apply|status]     (as root)

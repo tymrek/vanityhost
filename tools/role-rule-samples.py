@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT OR Apache-2.0
 """role-rule-samples.py: the forged-line test for every defcon rule a role ships
 (docs/design/role-template.md, policy 2026-12-10). Each [[defcon_rules]] sample is replayed,
 alone, through the real defcon (--replay, sends nothing) with a rendered defcon.toml; the

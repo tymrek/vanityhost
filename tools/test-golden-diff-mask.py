@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT OR Apache-2.0
 """Secrets never reach golden-diff's output.
 
 usage: python3 -I tools/test-golden-diff-mask.py

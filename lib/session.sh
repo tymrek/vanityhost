@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # shellcheck shell=bash
 # shellcheck disable=SC2034  # VH_SESSION_* are set for the code that sources this file
 # session.sh: how did the person running this reach the host?

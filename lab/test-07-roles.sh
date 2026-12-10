@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # test-07-roles.sh: the 07-roles lab cases, each starting from snapshot 06-logmon.
 #
 # usage: lab/test-07-roles.sh [CASE...]      CASE = 1 to 9 (default: all)
@@ -28,7 +29,7 @@
 #      lookups and log traffic, no FWD-DROP with DPT=5355 and none for multicast or
 #      broadcast (dropped unlogged) in the VM's kernel log for 5 min; a unicast block
 #      (www -> ns tcp/22) is still logged
-#   7  the internal canary: listens on 22/80/445/3306 at its backnet address; a probe from
+#   7  the internal canary: listens on 22/80/445/3306 at its backnet address, GET / is a 200; a probe from
 #      www is logged at logmon with www's real address, one from crash over the tunnel
 #      with crash's tunnel address; a non-existent backnet address gets "No route to host"
 #      in the prober and no FWD-DROP (ARP fails, the packet is never bridged), the control
@@ -296,6 +297,10 @@ case7() {
   [[ $out == "22 80 445 3306 " ]] && ok "canary listens on ssh 22, http 80, smb 445, mysql 3306" || bad "canary ports: $out"
   out=$(run incus config device get canary eth0 ipv4.address)
   [[ $out == "$CANARY" ]] && ok "canary on the backnet at $CANARY" || bad "canary address $out"
+  # the page itself, not just the port (production, 2026-12-10: OpenCanary 0.9.10's basicLogin
+  # skin has no redirect.html, so every GET / was a 500 while port 80 listened)
+  out=$(run incus exec www -- timeout 6 bash -c "exec 3<>/dev/tcp/$CANARY/80; printf 'GET / HTTP/1.0\r\nHost: $CANARY\r\n\r\n' >&3; head -n 1 <&3" 2>/dev/null | tr -d '\r')
+  [[ $out == "HTTP/1."?" 200"* ]] && ok "canary's login page: GET / -> ${out#HTTP/1.? }" || bad "canary's login page: GET / -> '${out:-no answer}', not 200"
 
   # 1. from www (backnet): the hit is logged with www's real source address
   canary_http www "$tag-www" | indent

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # 12-updates: Debian-security updates inside the containers (docs/design/container-updates.md).
 #
 # usage: phases/12-updates.sh [-c CONFIG] [apply|status|run]     (as root)

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # lab-put.sh: copy a file from crash into the lab VM, root-owned, at DEST (binaries included:
 # `vbox-lab.sh run` can't carry one, its stdin is sudo's password).
 #

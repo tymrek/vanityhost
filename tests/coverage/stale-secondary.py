@@ -1,4 +1,5 @@
 #!/usr/bin/python3 -I
+# SPDX-License-Identifier: MIT OR Apache-2.0
 """stale-secondary.py ADDR ZONE SERIAL SECONDS: a DNS server on ADDR:53/udp that answers SOA
 queries for ZONE with SERIAL (older than the primary's), for SECONDS, then exits. The
 coverage harness's row 19b-stale (SR-13): the host's real `dnscheck --syslog` asks it (one of

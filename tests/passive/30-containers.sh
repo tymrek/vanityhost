@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # shellcheck disable=SC2015  # "A && ok || bad": ok always succeeds
 # 30-containers: every role container running, on the right bridge, and the bridges as designed.
 # shellcheck source=tests/lib.sh

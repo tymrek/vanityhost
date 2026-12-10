@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # shellcheck disable=SC2015  # "A && ok || bad": ok always succeeds
 # 88-integrity: file watches and AIDE (14-integrity), when it has run: auditd active, the
 # rules locked (-e 2) and the loaded watches equal to the installed rules file (else a

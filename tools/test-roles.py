@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT OR Apache-2.0
 """Offline tests for lib/roles.py (docs/design/role-template.md §1, §2.1).
 
 usage: python3 -I tools/test-roles.py

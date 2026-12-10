@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT OR Apache-2.0
 """Refuse real infrastructure values in anything git would publish.
 
 usage (from the git hooks in .githooks/):

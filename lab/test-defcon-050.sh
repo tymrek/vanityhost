@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # test-defcon-050.sh: defcon 0.5.0 in the lab, from snapshot 10-selftest; defcon runs with
 # --dry-run (alerts are read from its journal in logmon). Test lines are REAL forwarded log
 # lines (real commands on the host -> rsyslog -> logmon), never written into logmon's files by hand.

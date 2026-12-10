@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # shellcheck shell=bash
 # tests/lib.sh: sourced by every test in tests/passive and tests/active. Run by
 # phases/10-selftest.sh as root on the host, with the config exported as VH_* and the

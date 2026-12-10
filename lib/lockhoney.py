@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT OR Apache-2.0
 """lockhoney.py: roles/honey/requirements.lock from roles/honey/constraints.txt (SR-23).
 
 usage: python3 -I lib/lockhoney.py [--check] [CONSTRAINTS [LOCK]]

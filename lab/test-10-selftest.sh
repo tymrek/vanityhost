@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # test-10-selftest.sh: the 10-selftest lab cases, each starting from snapshot 09-viewers.
 #
 # usage: lab/test-10-selftest.sh [CASE...]      CASE = 1 to 6 (default: all)

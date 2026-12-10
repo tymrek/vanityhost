@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # test-02-uplink.sh: the 02-uplink lab cases, each starting from snapshot 01-base.
 #
 # usage: lab/test-02-uplink.sh [CASE...]      CASE = 1, 2, 3 or 4 (default: all four)

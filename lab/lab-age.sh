@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # shellcheck disable=SC2016  # the single-quoted script expands in the VM
 # lab-age: Debian's packaged age (age, age-keygen) for the lab tools on crash, instead of an
 # unpinned upstream binary. The .deb comes from the lab VM's apt (`apt-get download`: the

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # test-wg-lab.sh: a real handshake through the lab tunnel (crash wg-lab <-> VM wg0).
 #
 # usage: lab/test-wg-lab.sh        (as you; run as root, it also reads wg-lab's handshake)
