@@ -288,6 +288,13 @@ def ports(ps):
     return str(ps[0]) if len(ps) == 1 else "{ " + ", ".join(str(p) for p in ps) + " }"
 
 
+def arch_key(machine):
+    """the key manifests pin artefacts under (lib/roles.py: x86_64, aarch64), from `uname -m`
+    or a Debian architecture name (2026-12-10: it was looked up as amd64/arm64, so no pinned
+    artefact was ever found)"""
+    return {"amd64": "x86_64", "arm64": "aarch64"}.get(machine, machine)
+
+
 def addrs(ds):
     return ds[0] if len(ds) == 1 else "{ " + ", ".join(ds) + " }"
 
@@ -445,7 +452,7 @@ def steps(path, what):
                     out.append(["secret", sc["host_file"] or "", sc["dest_path"], sc["owner"], sc["group"], sc["mode"],
                                 "1" if sc["required"] else "0"])
                 for a in u["artefacts"]:
-                    arch = {"x86_64": "amd64", "aarch64": "arm64"}.get(os.uname().machine, os.uname().machine)
+                    arch = arch_key(os.uname().machine)
                     sha = a["sha256_resolved"].get(arch, "")   # none for this architecture: 07-roles refuses
                     out.append(["artefact", a["name"], a["host_file"], sha or "", a["install_path"]])
                 out += [["mask", x] for x in u["mask_units"]]

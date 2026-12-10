@@ -434,7 +434,20 @@ def main():
         if not errs and [(x["owner"], x["group"], x["mode"]) for x in sec] == [(svc, svc, "0600"), ("root", "ircbot", "0640")] else \
         bad(f"secrets defaults: {errs} {[(x['owner'], x['group'], x['mode']) for x in sec]}")
 
-    want = 2 + 2 + 2 + 2 + 9 + len(cases) + 3 + 2 + 5 + 1 + 5 + 1 + 2 + 1 + 1 + 1
+    # artefacts are pinned under x86_64/aarch64 (the validator's keys); 07-roles looks them up by
+    # `uname -m` through mroles.arch_key (addendum 8 bug 1: it asked for amd64/arm64 and found none)
+    import mroles
+    m = copy.deepcopy(GOOD)
+    m["artefacts"][0]["sha256"] = {"x86_64": "a" * 64, "aarch64": "b" * 64}
+    _, e = roles.load_one("<test>", "ircbot", DOCS, toml(m))
+    got = {mach: m["artefacts"][0]["sha256"].get(mroles.arch_key(mach)) for mach in ("x86_64", "amd64", "aarch64", "arm64")}
+    ok("artefact sha256 found for x86_64/amd64 and aarch64/arm64 (mroles.arch_key = the validator's keys)") \
+        if not e and got == {"x86_64": "a" * 64, "amd64": "a" * 64, "aarch64": "b" * 64, "arm64": "b" * 64} else bad(f"arch keys: {e} {got}")
+    src = open(os.path.join(ROOT, "lib", "mroles.py")).read()
+    ok("mroles steps resolves the artefact through arch_key(uname -m)") if 'arch = arch_key(os.uname().machine)' in src \
+        else bad("mroles steps doesn't use arch_key")
+
+    want = 2 + 2 + 2 + 2 + 9 + len(cases) + 3 + 2 + 5 + 1 + 5 + 1 + 2 + 1 + 1 + 1 + 2
     total = N["ok"] + N["bad"]
     if total != want:
         bad(f"ran {total} checks, expected {want}")
