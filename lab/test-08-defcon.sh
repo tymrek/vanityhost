@@ -93,7 +93,10 @@ case1() {
   for _ in $(seq 60); do run incus exec www -- timeout 2 bash -c "</dev/tcp/$CANARY/80" >/dev/null 2>&1 && { up=1; break; }; sleep 2; done
   [[ $up -eq 1 ]] && ok "OpenCanary listens on $CANARY:80" || bad "OpenCanary never listened on $CANARY:80 in 2 min: the canary checks below prove nothing"
   t0=$(run date -u +%s)
-  run incus exec www -- timeout 6 bash -c "exec 3<>/dev/tcp/$CANARY/80; printf 'POST /index.html HTTP/1.0\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 20\r\n\r\nusername=$tag&p=1' >&3; head -c 50 <&3" >/dev/null 2>&1 || true
+  # the body's real length (2026-12-10: a fixed 20 matched only a 5-digit $RANDOM; a shorter
+  # body left the server waiting, no login was logged, and the check failed ~1 run in 3)
+  local body="username=$tag&p=1"
+  run incus exec www -- timeout 6 bash -c "exec 3<>/dev/tcp/$CANARY/80; printf 'POST /index.html HTTP/1.0\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: ${#body}\r\n\r\n$body' >&3; head -c 50 <&3" >/dev/null 2>&1 || true
   alert "$t0" "DEFCON 1.*" && alert "$t0" "canary-hit" && ok "canary hit from www -> DEFCON 1 canary-hit" || bad "no DEFCON 1 canary-hit"
   alert "$t0" "Runbook: docs/runbook.md#canary-hit" && ok "the page names its runbook entry (docs/runbook.md#canary-hit)" || bad "no runbook anchor in the page"
   # container unicast block
