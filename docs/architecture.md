@@ -109,7 +109,7 @@ flowchart TB
 2. **Validate & render:** `install.sh` runs `lib/config.py check config.toml` (fail closed on any `FAIL`) and `lib/render.py` before modifying the host.
 3. **Preflight:** On a fresh host, `preflight.sh -c config.toml` verifies Debian 13, kernel modules (`nf_conntrack_bridge`, `nft_meta_bridge`, `wireguard`), NIC/routing, free ports, SSH access, clock, disk, and RAM.
 4. **Phases (`01`–`14`):** `install.sh` applies `phases/01-base.sh` through `phases/14-integrity.sh` in order. Phases `02-uplink`, `03-firewall`, and `04-wireguard` arm a PID-1 rollback timer and stop (exit `3`) until confirmed from a second SSH session (`04` over WireGuard) while the first stays open.
-5. **Self-test:** `10-selftest` runs all passive checks (`10-firewall` … `65-roles` … `88-integrity`); re-run `10-selftest.sh apply --report-only` after `14-integrity` to cover phases `11`–`14`. Active `redteam` checks are run on demand (lab or with `VH_SELFTEST_PAGES_OK=1`).
+5. **Self-test:** `10-selftest` runs all passive checks (`10-firewall` … `65-roles` … `88-integrity`); install.sh runs it last, after `14-integrity`, so it covers phases `11`–`14`. Active `redteam` checks are run on demand (lab or with `VH_SELFTEST_PAGES_OK=1`).
 
 ---
 

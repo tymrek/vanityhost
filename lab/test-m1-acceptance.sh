@@ -14,7 +14,7 @@
 #   2. install.sh, run again in a NEW SSH session each time it stops for a confirm (exit 3)
 #      — over the tunnel (crash wg-lab -> the VM's tunnel address) when it asks for that —
 #      while the session that applied stays open, until it exits 0 (at most 6 runs). It
-#      validates the config, runs preflight first and 10-selftest last.
+#      validates the config, runs preflight first and 10-selftest last (after 14-integrity).
 #   3. Every phase is recorded in /var/lib/vanityhost/state; the red-team round passes
 #      (10-selftest redteam; defcon is in --dry-run in the lab).
 #   4. A second install.sh: lab/idempotency-check.sh install (every phase "done: 0
@@ -66,10 +66,15 @@ if [[ $rc -eq 0 ]]; then
   hr "3. every phase recorded; the red-team round"
   st=$(run cat /var/lib/vanityhost/state)
   missing=""
-  for p in 01-base 02-uplink 03-firewall 04-wireguard 05-incus 06-logmon 07-roles 08-defcon 09-viewers 10-selftest; do
+  for p in 01-base 02-uplink 03-firewall 04-wireguard 05-incus 06-logmon 07-roles 08-defcon 09-viewers \
+           10-selftest 11-backup 12-updates 13-disk 14-integrity; do
     grep -q "^$p" <<<"$st" || missing+=" $p"
   done
-  [[ -z $missing ]] && ok "all ten phases recorded (10-selftest passed inside install.sh)" || bad "not recorded:$missing"
+  [[ -z $missing ]] && ok "all 14 phases recorded (10-selftest passed inside install.sh)" || bad "not recorded:$missing"
+  # 10-selftest runs last, after 14-integrity, so it checks the whole install
+  order=$(run sh -c "grep -oE -- '---- [0-9]{2}-[a-z-]+\$' /var/log/vanityhost-install.log | tail -n 2 | cut -c6- | tr '\n' ' '")
+  [[ $order == "14-integrity 10-selftest " ]] && ok "install.sh ran 10-selftest last (after 14-integrity)" ||
+    bad "the last phases install.sh ran: '$order', not '14-integrity 10-selftest'"
   out=$(run phases/10-selftest.sh -c "$CFG" redteam 2>&1) && r=0 || r=$?
   printf '%s\n' "$out" | grep -E 'passed|FAIL' | indent
   [[ $r -eq 0 ]] && ok "the red-team round passes" || bad "the red-team round failed"

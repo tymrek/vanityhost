@@ -33,9 +33,10 @@ it for the same host (new-config refuses to overwrite it).
 **What it does:** validates the config (`lib/config.py check` must have no FAIL rows, and the
 whole config must render) before anything runs; on a fresh host runs `preflight.sh` (read-only;
 a FAIL stops it); then runs every `phases/[0-9][0-9]-*.sh` script in numeric order (`01-base`
-through `14-integrity`, each idempotent). Because `10-selftest` runs before `11-backup`–`14-integrity`,
-run `sudo phases/10-selftest.sh -c config.toml apply --report-only` once `14-integrity`
-finishes to verify `80-backup`, `82-updates`, `85-disk`, and `88-integrity` as well.
+through `14-integrity`, each idempotent), except `10-selftest`, which install.sh runs **last**
+(after `14-integrity`, also with `--from NN`), so its checks cover the whole install
+(`80-backup`, `82-updates`, `85-disk`, `88-integrity` included). It keeps its number: the state
+files of installed hosts, the docs and the fix sets name it.
 Everything is logged to `/var/log/vanityhost-install.log`.
 
 **The three confirms (`02-uplink`, `03-firewall`, `04-wireguard`).** Each of these phases can
@@ -98,8 +99,8 @@ Every phase is idempotent and records itself in `/var/lib/vanityhost/state`.
 | 07-roles | canary, honey, ns, www, znc containers plus any enabled manifest roles (`roles/*/manifest.toml`); Incus forwards; `zzzz-sandbox.conf` drop-ins; log forwarding, heartbeats | 06 |
 | 08-defcon | defcon in logmon (pinned binary, `[program_sources]` sender bindings, spool pull user) | 07, a pinned defcon binary |
 | 09-viewers | viewer scripts, sudoers, the restricted viewer user (`vh-view`) | 07 (08 for defconlog) |
-| 10-selftest | passive checks (`10-firewall` … `65-roles` … `88-integrity`) and optional `redteam` | all |
-| 11-backup | the nightly sealed export and its read-only pull user (`[backup].enabled`) | 10, age recipients, the puller's key |
+| 10-selftest | passive checks (`10-firewall` … `65-roles` … `88-integrity`) and optional `redteam`; install.sh runs it last | all (11–14 too) |
+| 11-backup | the nightly sealed export and its read-only pull user (`[backup].enabled`) | 09, age recipients, the puller's key |
 | 12-updates | Debian-security updates in www/ns/znc/logmon and enabled manifest roles (`apt_strategy = "auto"`, logmon last), canary/honey counted from the host, non-apt pin age checks (`PIN-STALE`/`PIN-OK`); never reboots (`[updates].enabled`, on by default) | 08; `[updates].apt_proxy` or `[backnet].nat` |
 | 13-disk | disk alerting: `vh-diskcheck` every 15 min (bytes, inodes, fill date from live growth, per-container sizes; `[disk].enabled`, on by default) | 08 |
 | 14-integrity | file integrity: host auditd watches on the host's and every container's sensitive files, locked until reboot (`-e 2`); AIDE nightly at 04:30 (`[integrity].enabled`, on by default; nothing in the containers) | 08; LAST (it locks the audit rules) |

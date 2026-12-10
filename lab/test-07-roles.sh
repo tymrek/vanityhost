@@ -9,7 +9,7 @@
 #            reaches logmon (www/caddy-access.log)
 #      ns    SOA from crash (a configured secondary in the lab) with the rendered serial;
 #            AXFR to crash works
-#      honey FTP banner on its public address; the event reaches logmon
+#      honey FTP banner on its public address, its HTTP page GET / is a 200; the event reaches logmon
 #            (honey/opencanary.log); OpenCanary's venv is Python 3.13 and opencanary
 #            0.9.10; opencanary.conf 0600 with the honeycreds filled (placeholder gone;
 #            nothing printed); eth0 on the honeynet; no egress
@@ -139,6 +139,9 @@ case1() {
   echo "    ftp banner: $out"
   grep -q "FTP server ready" <<<"$out" && ok "honey: FTP banner on $HONEY_PUB:21" || bad "honey: no FTP banner"
   in_logmon honey/opencanary.log "$tag" && ok "honey: the FTP login attempt reached logmon (honey/opencanary.log)" || bad "honey: no event at logmon"
+  # the HTTP page answers (OpenCanary 0.9.10's basicLogin skin 500s on GET /: nasLogin only)
+  out=$(timeout 8 bash -c "exec 3<>/dev/tcp/$HONEY_PUB/80; printf 'GET / HTTP/1.0\r\nHost: $HONEY_PUB\r\n\r\n' >&3; head -n 1 <&3" 2>/dev/null | tr -d '\r') || true
+  [[ $out == "HTTP/1."?" 200"* ]] && ok "honey: login page GET / on $HONEY_PUB:80 -> ${out#HTTP/1.? }" || bad "honey: login page GET / -> '${out:-no answer}', not 200"
   out=$(run bash -c "incus exec honey -- sh -c '
     echo py: \$(/opt/opencanary/bin/python -c \"import sys; print(\\\"%d.%d\\\" % sys.version_info[:2])\")
     echo oc: \$(/opt/opencanary/bin/pip show opencanary | awk \"/^Version:/ {print \\\$2}\")

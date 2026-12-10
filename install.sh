@@ -11,8 +11,9 @@
 # First it validates the config (lib/config.py check: no FAIL rows; a full render), before
 # anything runs. Then, before the first phase of a fresh host (no 01-base in
 # /var/lib/vanityhost/state), preflight.sh, stopping on a FAIL. Then phases/01-base …
-# 10-selftest in order (`apply`), each idempotent: on an installed host a full run changes
-# nothing.
+# 14-integrity in number order (`apply`), except 10-selftest, which runs LAST so that it
+# checks the whole install (11-backup … 14-integrity included); each phase is idempotent: on
+# an installed host a full run changes nothing. --from NN still ends with 10-selftest.
 #
 # 02-uplink, 03-firewall and 04-wireguard can lock you out, so their apply only arms a
 # rollback timer, and the change must be confirmed from a NEW SSH session (04: one that
@@ -99,7 +100,11 @@ if [[ $PREFLIGHT -eq 1 && -z $ONLY && $FROM == 01 ]] && ! grep -qs '^01-base' "$
   fi
 fi
 
-for p in phases/[0-9][0-9]-*.sh; do
+# 10-selftest last: it checks what 11-14 install (its number stays: state files, docs, fix sets)
+PHASES=()
+for p in phases/[0-9][0-9]-*.sh; do [[ $p == phases/10-selftest.sh ]] || PHASES+=("$p"); done
+PHASES+=(phases/10-selftest.sh)
+for p in "${PHASES[@]}"; do
   script=$(basename "$p")
   nn=${script:0:2}
   name=${script%.sh}

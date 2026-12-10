@@ -209,6 +209,17 @@ def main():
         bad(f"lib/profiles.toml: Windows-only profile(s) on a Linux stack: {'; '.join(win)}")
     else:
         ok(f"lib/profiles.toml: all {len(pool)} decoy profiles are plausible on Linux (no MSSQL, RDP, IIS, Microsoft banner)")
+    # OpenCanary skins (production, 2026-12-10: basicLogin has no redirect.html, every GET / a 500)
+    skins = [(f"{kind}.{name}.{svc}", sk) for kind in ("honey", "canary")
+             for name, p in prof.get(kind, {}).items() for svc, v in p.get("services", {}).items()
+             if isinstance(v, dict) for sk in v.get("skin", [])]
+    badsk = [f"{w}: {sk}" for w, sk in skins if sk not in C.HTTP_SKINS]
+    if len(skins) < 4:
+        bad(f"lib/profiles.toml: only {len(skins)} skin value(s) read (read failed?)")
+    else:
+        (ok if not badsk else bad)(f"lib/profiles.toml: every one of {len(skins)} skin values serves a page {C.HTTP_SKINS}"
+                                   if not badsk else f"lib/profiles.toml: broken skin(s): {badsk}")
+    drawn_skins, drawn_badsk = 0, []
     drawn_win, n_drawn = [], 0
     routed = [ipaddress.ip_network(n) for n in ("10.0.0.0/9", "192.168.0.0/16")]
     same_any = {}
@@ -226,6 +237,12 @@ def main():
             for tag, c in (("A", ca), ("B", cb)):
                 for kind in ("honey", "canary"):
                     n_drawn += 1
+                    for svc in ("http", "https"):
+                        sk = c.get(kind, {}).get("services", {}).get(svc, {}).get("skin")
+                        if sk is not None:
+                            drawn_skins += 1
+                            if sk not in C.HTTP_SKINS:
+                                drawn_badsk.append(f"pair {k} {tag} {kind}.{svc}: {sk}")
                     w = windows_only(c.get(kind, {}).get("services", {}))
                     if w:
                         drawn_win.append(f"pair {k} {tag} {kind} ({c.get('generated', {}).get(kind + '_profile')}): {', '.join(w)}")
@@ -259,6 +276,11 @@ def main():
             bad("a Windows-only decoy was drawn: " + "; ".join(drawn_win[:3]))
         else:
             ok(f"{2 * pairs} configs: every drawn honeypot and canary is plausible on Linux")
+        if drawn_skins < 2 * pairs:
+            bad(f"skin check: {drawn_skins} drawn skins looked at, expected at least {2 * pairs} (every canary has http)")
+        else:
+            (ok if not drawn_badsk else bad)(f"{2 * pairs} configs: all {drawn_skins} drawn http skins serve a page"
+                                             if not drawn_badsk else "a broken skin was drawn: " + "; ".join(drawn_badsk[:3]))
         r = run(os.path.join(ROOT, "tools", "new-config"), "-i", inp, "-o", a)
         (ok if r.returncode == 1 and "randomised once" in r.stderr else bad)("new-config refuses to overwrite a generated config")
 
@@ -275,12 +297,14 @@ def main():
             ("a container named after its role", with_("roles.honey.name", "honey"), "config.neutral"),
             ("a giveaway word in a decoy name", with_("canary.smb_share", "canary-share"), "config.neutral"),
             ("a shipped default", with_("wireguard.listen_port", 51820), "config.neutral"),
+            ("the canary's basicLogin skin (no redirect.html in OpenCanary 0.9.10)",
+             with_("canary.services.http.skin", "basicLogin"), "config.canary"),
             ("a range overlapping routed_networks",
              with_("admin.routed_networks", lambda v, c: (v or []) + [c["backnet"]["cidr"]]), "config.routed"),
         ):
             fails = [r[1] for r in C.check(c) if r[0] == "FAIL"]
             (ok if want in fails else bad)(f"config.py check FAILs {what} ({want})" + ("" if want in fails else f": got {fails}"))
-    count_ok(10)
+    count_ok(13)
     if FAILED:
         print(f"FAILED: {len(FAILED)}")
         return 1
