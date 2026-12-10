@@ -42,9 +42,12 @@ On Linux, `clusterwatch` checks `wg_interface` with `ip link show`, starts
 `wg_unit` with `systemctl start` if down, pulls `logmon`'s heartbeat with
 `rsync` (when `heartbeat_remote` is set), optionally shows a non-scrolling
 **Digest** tab when `digest_file` is set (polled every 60 s; turns red when a
-new digest has DEFCON 3 or worse, cleared once viewed; hidden when unset), and
-mirrors text selections to the X11 PRIMARY selection via `arboard`. See
-`docs/sysop.md#clusterwatch` and `tools/install-clusterwatch.sh`.
+new digest has DEFCON 3 or worse, cleared once viewed and remembered across
+restarts as a SHA-256 hash in `$XDG_STATE_HOME/clusterwatch/digest-seen` or
+`~/.local/state/clusterwatch/digest-seen`, and `%LOCALAPPDATA%\clusterwatch\digest-seen`
+on Windows; hidden when unset), and mirrors text selections to the X11 PRIMARY
+selection via `arboard`. See `docs/sysop.md#clusterwatch` and
+`tools/install-clusterwatch.sh`.
 
 ## Windows
 

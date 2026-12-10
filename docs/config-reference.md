@@ -85,7 +85,7 @@ defaults are the example values (`components/clusterwatch/clusterwatch.example.t
 | `wg_unit` | string | `"wg-quick@wg0"` | Started (`systemctl start`, via polkit) when `wg_interface` is down at launch. `""` = never start anything. |
 | `heartbeat_remote` | string | `"logmon@10.10.10.224:defcon/heartbeat"` | `rsync` source of logmon's heartbeat file (DEFCON level, disk use) for the status bar. `""` = no health data. |
 | `heartbeat_key` | string | `"~/.ssh/logmon_ed25519"` | SSH key for that `rsync`. |
-| `digest_file` | string | `""` | Path to the local digest file written atomically by `vh-digest` (e.g. `"~/.local/state/vh-digest/latest.txt"`). When set, adds a non-scrolling **Digest** tab polled every 60 s that turns red on a new DEFCON 3 or worse digest until viewed; when empty (`""`), the tab is hidden (keeps customer/Windows builds free of an empty tab). |
+| `digest_file` | string | `""` | Path to the local digest file written atomically by `vh-digest` (e.g. `"~/.local/state/vh-digest/latest.txt"`). When set, adds a non-scrolling **Digest** tab polled every 60 s that turns red on a new DEFCON 3 or worse digest until viewed (the seen SHA-256 hash is persisted in `$XDG_STATE_HOME/clusterwatch/digest-seen` / `~/.local/state/clusterwatch/digest-seen` on Linux, `%LOCALAPPDATA%\clusterwatch\digest-seen` on Windows); when empty (`""`), the tab is hidden (keeps customer/Windows builds free of an empty tab). |
 
 ---
 
