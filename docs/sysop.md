@@ -19,8 +19,11 @@ viewer on the host over SSH:
 | defcon · logmon | `defconlog` | streams |
 | Attack check | `attackcheck 10` | every 60 s |
 | DNS · ns | `dnscheck` | every 300 s |
+| Digest | local `digest_file` (optional) | mtime poll every 60 s (hidden when unset) |
 
-Tabs light up on new activity (red for problems, cleared once viewed). When a streaming
+Tabs light up on new activity (red for problems, cleared once viewed; the optional
+**Digest** tab turns red when a new digest has DEFCON 3 or worse and shows both the
+styled prose and plain facts block, never displaying a half-written file). When a streaming
 SSH connection drops and reconnects, clusterwatch skips the overlapping `-n 20` backlog
 lines already shown, inserts a single dim `--- reconnected ---` marker line (without
 bumping unread counts), and appends only lines that arrived during the gap or after.

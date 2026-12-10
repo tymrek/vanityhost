@@ -20,3 +20,7 @@ wg_unit      = "wg-quick@wg0"
 # "" = no health data.
 heartbeat_remote = "logmon@10.10.10.224:defcon/heartbeat"
 heartbeat_key    = "~/.ssh/logmon_ed25519"
+
+# Local digest file written atomically by vh-digest (e.g. "~/.local/state/vh-digest/latest.txt").
+# "" (default) hides the Digest tab (keeps customer/Windows consoles clean).
+digest_file = ""

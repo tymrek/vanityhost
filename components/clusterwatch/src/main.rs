@@ -21,6 +21,7 @@ use std::time::Duration;
 const MAX_LINES: usize = 5000;
 const RECONNECT_BACKLOG: usize = 20;
 const RECONNECTED_MARKER: &str = "\u{1b}[90m--- reconnected ---\u{1b}[0m";
+const DIGEST_POLL_SECS: u64 = 60;
 
 /// The tabs: title, viewer command on the host, how it runs.
 const TABS: [(&str, &str, Kind); 6] = [
@@ -51,6 +52,8 @@ struct Config {
     heartbeat_remote: String,
     /// ssh key for the heartbeat rsync (~ is expanded).
     heartbeat_key: String,
+    /// Local file written atomically by vh-digest ("" = hide the Digest tab).
+    digest_file: String,
 }
 
 impl Default for Config {
@@ -65,6 +68,7 @@ impl Default for Config {
                 wg_unit: "wg-quick@wg0".into(),
                 heartbeat_remote: "logmon@10.10.10.224:defcon/heartbeat".into(),
                 heartbeat_key: "~/.ssh/logmon_ed25519".into(),
+                digest_file: String::new(),
             }
         }
         // Windows (customer console): WireGuard tunnel names match the imported .conf filename
@@ -80,6 +84,7 @@ impl Default for Config {
                 wg_unit: String::new(),
                 heartbeat_remote: String::new(),
                 heartbeat_key: String::new(),
+                digest_file: String::new(),
             }
         }
     }
@@ -154,6 +159,173 @@ fn default_config_path() -> String {
     default_config_path_for(cfg!(windows), appdata.as_deref(), xdg.as_deref(), &home())
 }
 
+fn default_digest_seen_path_for(
+    is_windows: bool,
+    localappdata: Option<&str>,
+    xdg_state: Option<&str>,
+    home: &str,
+) -> PathBuf {
+    if is_windows {
+        let base = match localappdata.filter(|s| !s.is_empty()) {
+            Some(ad) => ad.trim_end_matches(['/', '\\']).to_string(),
+            None => format!("{}\\AppData\\Local", home.trim_end_matches(['/', '\\'])),
+        };
+        PathBuf::from(format!("{base}\\clusterwatch\\digest-seen"))
+    } else {
+        let base = match xdg_state.filter(|s| !s.is_empty()) {
+            Some(x) => x.trim_end_matches('/').to_string(),
+            None => format!("{}/.local/state", home.trim_end_matches('/')),
+        };
+        PathBuf::from(format!("{base}/clusterwatch/digest-seen"))
+    }
+}
+
+fn default_digest_seen_path() -> PathBuf {
+    let localappdata = std::env::var("LOCALAPPDATA").ok();
+    let xdg_state = std::env::var("XDG_STATE_HOME").ok();
+    default_digest_seen_path_for(cfg!(windows), localappdata.as_deref(), xdg_state.as_deref(), &home())
+}
+
+/// Pure-Rust FIPS 180-4 SHA-256 returning 64 lowercase hex characters (zero external crates).
+fn sha256_hex(data: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    ];
+    let mut msg = Vec::with_capacity(data.len() + 72);
+    msg.extend_from_slice(data);
+    msg.push(0x80);
+    while msg.len() % 64 != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&((data.len() as u64).wrapping_mul(8)).to_be_bytes());
+    for chunk in msg.as_chunks::<64>().0 {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                chunk[4 * i],
+                chunk[4 * i + 1],
+                chunk[4 * i + 2],
+                chunk[4 * i + 3],
+            ]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        for (slot, delta) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
+            *slot = slot.wrapping_add(delta);
+        }
+    }
+    let mut out = String::with_capacity(64);
+    for word in h {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{word:08x}");
+    }
+    out
+}
+
+fn is_sha256_hex(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Load the last-seen Digest SHA-256 hash. Missing, unreadable, oversized, or corrupt -> `None`.
+fn load_digest_seen(path: &Path) -> Option<String> {
+    let meta = std::fs::metadata(path).ok()?;
+    if meta.len() > 256 {
+        return None;
+    }
+    let raw = std::fs::read_to_string(path).ok()?;
+    let trimmed = raw.trim();
+    if is_sha256_hex(trimmed) {
+        Some(trimmed.to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+
+static DIGEST_SEEN_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Persist the seen Digest SHA-256 hash atomically (temp file in same directory + rename).
+/// Directory mode 0700 and file mode 0600 on Unix.
+fn save_digest_seen(path: &Path, hash: &str) -> std::io::Result<()> {
+    if !is_sha256_hex(hash) {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid sha256 hash"));
+    }
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))?;
+    }
+    let seq = DIGEST_SEEN_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("digest-seen");
+    let tmp = parent.join(format!(".{name}.tmp.{}.{seq}", std::process::id()));
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let write_res = (|| -> std::io::Result<()> {
+        use std::io::Write;
+        let mut f = opts.open(&tmp)?;
+        f.write_all(hash.to_ascii_lowercase().as_bytes())?;
+        f.write_all(b"\n")?;
+        f.sync_all()?;
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    #[cfg(unix)]
+    if let Ok(d) = std::fs::File::open(parent) {
+        let _ = d.sync_all();
+    }
+    Ok(())
+}
+
+fn persist_digest_seen_async(path: PathBuf, hash: String) {
+    thread::spawn(move || {
+        let _ = save_digest_seen(&path, &hash);
+    });
+}
+
 /// `--config FILE`, else `%APPDATA%\clusterwatch\config.toml` on Windows or
 /// `$XDG_CONFIG_HOME` (or `~/.config`)/clusterwatch/config.toml on Linux.
 /// A missing file is an error: clusterwatch never guesses where to connect.
@@ -173,6 +345,7 @@ fn load_config() -> Result<(Config, String), String> {
     if !cfg!(windows) && !c.heartbeat_remote.is_empty() && !rsync_e_safe(&c.heartbeat_key) {
         return Err(format!("{path}: heartbeat_key {:?}: quotes, backslashes and control characters aren't allowed in the path: rename the file", c.heartbeat_key));
     }
+    c.digest_file = expand(&c.digest_file);
     c.ssh_args = c.ssh_args.iter().map(|a| expand(a)).collect();
     Ok((c, path))
 }
@@ -187,6 +360,7 @@ enum Msg {
     Line(String),
     Marker(String),
     Replace(Vec<String>),
+    ReplaceDigest { lines: Vec<String>, alert_sig: String },
     Status(String),
 }
 
@@ -314,6 +488,152 @@ impl ReconnectDeduper {
 enum Kind {
     Stream,
     Every(u64),
+    File,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ParsedDigest {
+    date: String,
+    defcon: u8,
+    style: String,
+    alert_sig: String,
+    lines: Vec<String>,
+}
+
+/// Parse the atomic file written by `vh-digest` (`latest_file`).
+///
+/// Format:
+///   VH-DIGEST date=YYYY-MM-DD defcon=N style=...
+///   <styled text>
+///   --- facts ---
+///   <plain facts block>
+///   <footer line>
+///   VH-DIGEST-END
+///
+/// Returns `None` if the header, facts section, or closing `VH-DIGEST-END` sentinel is missing
+/// so a half-written or truncated file is never displayed.
+fn parse_digest(raw: &str) -> Option<ParsedDigest> {
+    let raw_lines: Vec<&str> = raw.lines().collect();
+    if raw_lines.len() < 4 {
+        return None;
+    }
+    let header = raw_lines[0].strip_prefix("VH-DIGEST ")?;
+    let last_nonempty = raw_lines.iter().rposition(|l| !l.trim().is_empty())?;
+    if raw_lines[last_nonempty].trim() != "VH-DIGEST-END" {
+        return None;
+    }
+
+    let mut date: Option<String> = None;
+    let mut defcon: Option<u8> = None;
+    let mut style = String::new();
+    let mut rest = header.trim();
+    while !rest.is_empty() {
+        if let Some(s) = rest.strip_prefix("style=") {
+            style = s.trim().to_string();
+            break;
+        }
+        let (tok, tail) = match rest.split_once(' ') {
+            Some((t, r)) => (t, r.trim_start()),
+            None => (rest, ""),
+        };
+        if let Some((k, v)) = tok.split_once('=') {
+            match k {
+                "date" if !v.is_empty() => date = Some(v.to_string()),
+                "defcon" => {
+                    let lvl: u8 = v.parse().ok()?;
+                    if (1..=5).contains(&lvl) {
+                        defcon = Some(lvl);
+                    }
+                }
+                _ => {}
+            }
+        }
+        rest = tail;
+    }
+
+    let date = date?;
+    let defcon = defcon?;
+    let body = &raw_lines[1..last_nonempty];
+    if !body.iter().any(|l| l.trim() == "--- facts ---") {
+        return None;
+    }
+
+    let mut lines = Vec::with_capacity(body.len() + 2);
+    let style_suffix = if style.is_empty() || style == "none" {
+        String::new()
+    } else {
+        format!(" · style: {style}")
+    };
+    lines.push(format!("=== Digest · {date} · DEFCON {defcon}{style_suffix} ==="));
+    for l in body {
+        lines.push((*l).to_string());
+    }
+    // Trim trailing blank lines just before VH-DIGEST-END.
+    while lines.last().is_some_and(|l| l.is_empty()) {
+        lines.pop();
+    }
+
+    let alert_sig = if defcon <= 3 {
+        let raw_sig = format!("{date}|{defcon}|{style}|{}|{}", raw.len(), body.join("\n"));
+        sha256_hex(raw_sig.as_bytes())
+    } else {
+        String::new()
+    };
+
+    Some(ParsedDigest { date, defcon, style, alert_sig, lines })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum DigestPoll {
+    Missing,
+    Unchanged,
+    Incomplete,
+    Error(String),
+    Updated(ParsedDigest),
+}
+
+struct DigestWatcher {
+    path: PathBuf,
+    last_stamp: Option<(Option<std::time::SystemTime>, u64)>,
+    loaded_once: bool,
+}
+
+impl DigestWatcher {
+    fn new(path: PathBuf) -> Self {
+        Self { path, last_stamp: None, loaded_once: false }
+    }
+
+    fn poll(&mut self) -> DigestPoll {
+        let meta = match std::fs::metadata(&self.path) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                self.last_stamp = None;
+                return DigestPoll::Missing;
+            }
+            Err(e) => return DigestPoll::Error(format!("cannot stat digest file: {e}")),
+        };
+        let stamp = (meta.modified().ok(), meta.len());
+        if self.loaded_once && self.last_stamp == Some(stamp) {
+            return DigestPoll::Unchanged;
+        }
+        let raw = match std::fs::read_to_string(&self.path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                self.last_stamp = None;
+                return DigestPoll::Missing;
+            }
+            Err(e) => return DigestPoll::Error(format!("cannot read digest file: {e}")),
+        };
+        match parse_digest(&raw) {
+            Some(parsed) => {
+                self.last_stamp = Some(stamp);
+                self.loaded_once = true;
+                DigestPoll::Updated(parsed)
+            }
+            // Do not update last_stamp so a subsequent poll picks up the finished file.
+            None => DigestPoll::Incomplete,
+        }
+    }
 }
 
 struct Tab {
@@ -327,8 +647,10 @@ struct Tab {
     anchor: Option<u64>,
     unread: usize,
     alert: bool,
-    /// The problem lines the user has already looked at. The tab goes red again only
-    /// when that set changes (a new problem, or a count going up).
+    /// The current alert signature (non-zero problem lines or DEFCON <= 3 digest).
+    current_sig: String,
+    /// The alert signature the user has already looked at. The tab goes red again only
+    /// when `current_sig` changes (a new problem, count going up, or a new DEFCON <= 3 digest).
     seen_problems: String,
     status: String,
     rx: mpsc::Receiver<Msg>,
@@ -358,6 +680,7 @@ struct App {
     sel: usize,
     health: Arc<Mutex<Health>>,
     children: Arc<Mutex<Vec<Child>>>,
+    digest_seen_path: PathBuf,
     dark: bool,
     wg_msg: String,
     /// Kept alive for the whole run: on X11 the process itself serves the
@@ -730,6 +1053,46 @@ fn spawn_every(remote: Vec<String>, secs: u64, tx: mpsc::Sender<Msg>, ctx: egui:
     });
 }
 
+fn spawn_digest(path: PathBuf, tx: mpsc::Sender<Msg>, ctx: egui::Context) {
+    thread::spawn(move || {
+        let mut watcher = DigestWatcher::new(path.clone());
+        let mut shown_any = false;
+        loop {
+            match watcher.poll() {
+                DigestPoll::Updated(d) => {
+                    shown_any = true;
+                    let status = format!("{} · DEFCON {} · polled every {} s", d.date, d.defcon, DIGEST_POLL_SECS);
+                    if tx.send(Msg::ReplaceDigest { lines: d.lines, alert_sig: d.alert_sig }).is_err() {
+                        return;
+                    }
+                    let _ = tx.send(Msg::Status(status));
+                    ctx.request_repaint();
+                }
+                DigestPoll::Missing => {
+                    if !shown_any {
+                        let _ = tx.send(Msg::ReplaceDigest {
+                            lines: vec![format!("Waiting for digest file: {}", path.display())],
+                            alert_sig: String::new(),
+                        });
+                    }
+                    let _ = tx.send(Msg::Status(format!("no file yet · checks every {DIGEST_POLL_SECS} s")));
+                    ctx.request_repaint();
+                }
+                DigestPoll::Incomplete => {
+                    let _ = tx.send(Msg::Status("digest file incomplete (waiting for complete write)".into()));
+                    ctx.request_repaint();
+                }
+                DigestPoll::Error(e) => {
+                    let _ = tx.send(Msg::Status(e));
+                    ctx.request_repaint();
+                }
+                DigestPoll::Unchanged => {}
+            }
+            thread::sleep(Duration::from_secs(DIGEST_POLL_SECS));
+        }
+    });
+}
+
 fn spawn_health(h: Arc<Mutex<Health>>, ctx: egui::Context) {
     thread::spawn(move || loop {
         let up = wg_up();
@@ -982,7 +1345,7 @@ impl App {
         let wg_msg = if !wg_up() { start_wg() } else { String::new() };
         #[cfg(windows)]
         let wg_msg = String::new();
-        let tabs = TABS
+        let mut tabs: Vec<Tab> = TABS
             .into_iter()
             .map(|(title, cmd, kind)| {
                 let (tx, rx) = mpsc::channel();
@@ -990,17 +1353,46 @@ impl App {
                 match kind {
                     Kind::Stream => spawn_stream(remote, tx, children.clone(), ctx.clone()),
                     Kind::Every(s) => spawn_every(remote, s, tx, ctx.clone()),
+                    Kind::File => unreachable!("TABS only holds Stream and Every"),
                 }
-                Tab { title, lines: VecDeque::new(), next_seq: 0, picked: BTreeSet::new(), anchor: None, unread: 0, alert: false, seen_problems: String::new(), status: "starting".into(), rx, filter: String::new(), follow: true, kind, pinned: true, offset: 0.0, view_h: 0.0, jump: None }
+                Tab { title, lines: VecDeque::new(), next_seq: 0, picked: BTreeSet::new(), anchor: None, unread: 0, alert: false, current_sig: String::new(), seen_problems: String::new(), status: "starting".into(), rx, filter: String::new(), follow: true, kind, pinned: true, offset: 0.0, view_h: 0.0, jump: None }
             })
             .collect();
+        let digest_seen_path = default_digest_seen_path();
+        if !cfg().digest_file.is_empty() {
+            let (tx, rx) = mpsc::channel();
+            spawn_digest(PathBuf::from(&cfg().digest_file), tx, ctx.clone());
+            let initial_seen = load_digest_seen(&digest_seen_path).unwrap_or_default();
+            tabs.push(Tab {
+                title: "Digest",
+                lines: VecDeque::new(),
+                next_seq: 0,
+                picked: BTreeSet::new(),
+                anchor: None,
+                unread: 0,
+                alert: false,
+                current_sig: String::new(),
+                seen_problems: initial_seen,
+                status: "loading".into(),
+                rx,
+                filter: String::new(),
+                follow: false,
+                kind: Kind::File,
+                pinned: false,
+                offset: 0.0,
+                view_h: 0.0,
+                jump: None,
+            });
+        }
         spawn_health(health.clone(), ctx);
-        let sel = std::env::args().skip_while(|a| a != "--tab").nth(1).and_then(|n| n.parse::<usize>().ok()).unwrap_or(0).min(5);
+        let max_tab = tabs.len().saturating_sub(1);
+        let sel = std::env::args().skip_while(|a| a != "--tab").nth(1).and_then(|n| n.parse::<usize>().ok()).unwrap_or(0).min(max_tab);
         App {
             tabs,
             sel,
             health,
             children,
+            digest_seen_path,
             dark: true,
             wg_msg,
             #[cfg(target_os = "linux")]
@@ -1076,25 +1468,62 @@ impl App {
                     }
                     Msg::Replace(v) => {
                         let sig = problem_signature(&v);
-                        if sig.is_empty() {
-                            t.seen_problems.clear();
-                        }
-                        // Viewing the tab right now counts as seeing it.
-                        if i == self.sel {
-                            t.seen_problems = sig.clone();
-                        }
-                        t.alert = !sig.is_empty() && sig != t.seen_problems;
-                        // Keep the selection across a refresh only if nothing is selected;
-                        // otherwise hold the old content so a copy in progress isn't lost.
-                        if t.picked.is_empty() {
-                            t.lines = v.into_iter().enumerate().map(|(i, l)| (i as u64, l)).collect();
-                            t.next_seq = t.lines.len() as u64;
+                        let _ = apply_replace(t, v, sig, i == self.sel);
+                    }
+                    Msg::ReplaceDigest { lines, alert_sig } => {
+                        if let Some(hash) = apply_replace(t, lines, alert_sig, i == self.sel) {
+                            persist_digest_seen_async(self.digest_seen_path.clone(), hash);
                         }
                     }
                     Msg::Status(s) => t.status = s,
                 }
             }
         }
+    }
+}
+
+/// Apply a full-tab replacement (`Kind::Every` or `Kind::File`).
+/// Returns `Some(hash)` when the Digest tab (`Kind::File`) just acknowledged a new DEFCON <= 3
+/// digest while already selected, so the caller can persist the seen hash off the UI thread.
+fn apply_replace(t: &mut Tab, v: Vec<String>, sig: String, is_selected: bool) -> Option<String> {
+    if sig.is_empty() {
+        // For Kind::File, keep persisted seen_problems intact if the file was momentarily missing;
+        // a real DEFCON 4/5 digest simply sets alert = false.
+        if t.kind != Kind::File {
+            t.seen_problems.clear();
+        }
+    }
+    let mut newly_seen = None;
+    // Viewing the tab right now counts as seeing it.
+    if is_selected && !sig.is_empty() && sig != t.seen_problems {
+        t.seen_problems = sig.clone();
+        if t.kind == Kind::File {
+            newly_seen = Some(sig.clone());
+        }
+    }
+    t.alert = !sig.is_empty() && sig != t.seen_problems;
+    t.current_sig = sig;
+    // Keep the selection across a refresh only if nothing is selected;
+    // otherwise hold the old content so a copy in progress isn't lost.
+    if t.picked.is_empty() {
+        t.lines = v.into_iter().enumerate().map(|(i, l)| (i as u64, l)).collect();
+        t.next_seq = t.lines.len() as u64;
+    }
+    newly_seen
+}
+
+/// Clear an active alert when the tab is viewed; returns `Some(hash)` for the Digest tab so
+/// the seen SHA-256 hash can be persisted asynchronously.
+fn acknowledge_alert(t: &mut Tab) -> Option<String> {
+    if !t.alert {
+        return None;
+    }
+    t.seen_problems = t.current_sig.clone();
+    t.alert = false;
+    if t.kind == Kind::File && !t.seen_problems.is_empty() {
+        Some(t.seen_problems.clone())
+    } else {
+        None
     }
 }
 
@@ -1233,15 +1662,13 @@ impl eframe::App for App {
         let drag_from = &mut self.drag_from;
         let drag_multi = &mut self.drag_multi;
         let mut new_filter: Option<String> = None;
+        let mut persist_seen: Option<String> = None;
         let text_sel = egui::text_selection::LabelSelectionState::load(ctx).has_selection();
         egui::CentralPanel::default().show(ctx, |ui| {
             let t = &mut self.tabs[self.sel];
             t.unread = 0;
-            if t.alert {
-                // Looking at the tab acknowledges what it shows now.
-                let v: Vec<String> = t.lines.iter().map(|(_, l)| l.clone()).collect();
-                t.seen_problems = problem_signature(&v);
-                t.alert = false;
+            if let Some(hash) = acknowledge_alert(t) {
+                persist_seen = Some(hash);
             }
             let f = t.filter.to_lowercase();
             let idx: Vec<usize> = if f.is_empty() {
@@ -1498,6 +1925,9 @@ impl eframe::App for App {
                 t.anchor = None;
             }
         });
+        if let Some(hash) = persist_seen {
+            persist_digest_seen_async(self.digest_seen_path.clone(), hash);
+        }
         if clear_now {
             let t = &mut self.tabs[self.sel];
             t.lines.clear();
@@ -1698,7 +2128,7 @@ fn print_help() {
            clusterwatch --help | --version\n\n\
          OPTIONS:\n  \
            --config FILE      TOML config file (default: {})\n  \
-           --tab N            initial tab index (0..5)\n  \
+           --tab N            initial tab index (0..5, or 6 for Digest when digest_file is set)\n  \
            --check [SECONDS]  headless connection check for all tabs (default 20 s), no window\n  \
            -h, --help         print this help and exit\n  \
            -V, --version      print version and exit",
@@ -1828,12 +2258,16 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::{
-        ansi_color, default_config_path_for, expand_path_for, find_ips, find_urls,
-        format_copy_note, format_gui_error, locate_windows_ssh, parse_sc_query_running,
-        strip_ansi, valid_wg_name, windows_ssh_candidates, ReconnectDeduper, ReconnectEvent,
-        RECONNECTED_MARKER,
+        acknowledge_alert, ansi_color, apply_replace, default_config_path_for,
+        default_digest_seen_path_for, expand_path_for, find_ips, find_urls, format_copy_note,
+        format_gui_error, is_sha256_hex, load_digest_seen, locate_windows_ssh, parse_digest,
+        parse_sc_query_running, save_digest_seen, sha256_hex, strip_ansi, valid_wg_name,
+        windows_ssh_candidates, Config, DigestPoll, DigestWatcher, Kind, ReconnectDeduper,
+        ReconnectEvent, Tab, RECONNECTED_MARKER,
     };
+    use std::collections::{BTreeSet, VecDeque};
     use std::path::{Path, PathBuf};
+    use std::sync::mpsc;
 
     #[test]
     fn sr36_rsync_e_paths() {
@@ -2157,5 +2591,381 @@ SERVICE_NAME: WireGuardTunnel$vanityhost
         assert!(ansi_color("90").is_some());
         assert!(ansi_color("2").is_some());
         assert_eq!(strip_ansi(RECONNECTED_MARKER), "--- reconnected ---");
+    }
+
+    fn sample_digest(date: &str, defcon: u8, style: &str, prose: &str, facts: &str) -> String {
+        format!(
+            "VH-DIGEST date={date} defcon={defcon} style={style}\n\n\
+             {prose}\n\n\
+             --- facts ---\n\
+             {facts}\n\n\
+             prose: ollama m1 · style: {style} · numbers: computed · vh-digest 0.2.0\n\
+             VH-DIGEST-END\n"
+        )
+    }
+
+    fn dummy_digest_tab() -> Tab {
+        let (_tx, rx) = mpsc::channel();
+        Tab {
+            title: "Digest",
+            lines: VecDeque::new(),
+            next_seq: 0,
+            picked: BTreeSet::new(),
+            anchor: None,
+            unread: 0,
+            alert: false,
+            current_sig: String::new(),
+            seen_problems: String::new(),
+            status: String::new(),
+            rx,
+            filter: String::new(),
+            follow: false,
+            kind: Kind::File,
+            pinned: false,
+            offset: 0.0,
+            view_h: 0.0,
+            jump: None,
+        }
+    }
+
+    fn temp_digest_path(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "clusterwatch-digest-test-{}-{}",
+            std::process::id(),
+            tag
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("latest.txt")
+    }
+
+    #[test]
+    fn digest_tab_hidden_by_default() {
+        assert!(Config::default().digest_file.is_empty());
+    }
+
+    #[test]
+    fn digest_file_missing_then_appears_then_updates() {
+        let path = temp_digest_path("lifecycle");
+        let mut w = DigestWatcher::new(path.clone());
+
+        // 1. Missing file
+        assert_eq!(w.poll(), DigestPoll::Missing);
+
+        // 2. File appears with DEFCON 4 (no red alert)
+        let d1 = sample_digest(
+            "2026-12-08",
+            4,
+            "shipping forecast",
+            "Fair visibility, 300 routine probes.",
+            "Day 2026-12-08 UTC, 24/24 hours of data\nDEFCON 4 (hostile-routine): 300",
+        );
+        std::fs::write(&path, &d1).unwrap();
+        let p1 = match w.poll() {
+            DigestPoll::Updated(p) => p,
+            other => panic!("expected Updated, got {other:?}"),
+        };
+        assert_eq!(p1.date, "2026-12-08");
+        assert_eq!(p1.defcon, 4);
+        assert_eq!(p1.style, "shipping forecast");
+        assert!(p1.alert_sig.is_empty());
+        assert!(p1.lines.iter().any(|l| l.contains("Fair visibility")));
+        assert!(p1.lines.iter().any(|l| l == "--- facts ---"));
+        assert!(p1.lines.iter().any(|l| l.contains("DEFCON 4 (hostile-routine): 300")));
+        assert!(!p1.lines.iter().any(|l| l.contains("VH-DIGEST-END")));
+
+        // Unchanged poll does not re-emit
+        assert_eq!(w.poll(), DigestPoll::Unchanged);
+
+        // Apply to a background Digest tab -> not red for DEFCON 4
+        let mut tab = dummy_digest_tab();
+        apply_replace(&mut tab, p1.lines, p1.alert_sig, false);
+        assert!(!tab.alert);
+
+        // 3. File updates to DEFCON 3 (turns red when not viewed, clears once viewed)
+        let d2 = sample_digest(
+            "2026-12-09",
+            3,
+            "noir detective",
+            "Rain on the glass, 2 notable hits and 410 routine probes.",
+            "Day 2026-12-09 UTC, 24/24 hours of data\nDEFCON 3 (notable): 2\nDEFCON 4 (hostile-routine): 410",
+        );
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, &d2).unwrap();
+        std::fs::rename(&tmp, &path).unwrap();
+        let p2 = match w.poll() {
+            DigestPoll::Updated(p) => p,
+            other => panic!("expected Updated on new digest, got {other:?}"),
+        };
+        assert_eq!(p2.date, "2026-12-09");
+        assert_eq!(p2.defcon, 3);
+        assert!(!p2.alert_sig.is_empty());
+
+        apply_replace(&mut tab, p2.lines.clone(), p2.alert_sig.clone(), false);
+        assert!(tab.alert, "DEFCON 3 digest must turn tab red");
+
+        // Viewing the tab clears the red alert, and re-applying the same digest stays cleared
+        tab.seen_problems = tab.current_sig.clone();
+        tab.alert = false;
+        apply_replace(&mut tab, p2.lines, p2.alert_sig, false);
+        assert!(!tab.alert, "already-viewed DEFCON 3 digest must stay cleared");
+
+        // 4. Another new DEFCON 2 digest turns red again
+        let d3 = sample_digest(
+            "2026-12-10",
+            2,
+            "captain's log",
+            "Captain's log: 1 serious alert overnight.",
+            "Day 2026-12-10 UTC, 24/24 hours of data\nDEFCON 2 (serious): 1",
+        );
+        std::fs::write(&tmp, &d3).unwrap();
+        std::fs::rename(&tmp, &path).unwrap();
+        let p3 = match w.poll() {
+            DigestPoll::Updated(p) => p,
+            other => panic!("expected Updated on DEFCON 2 digest, got {other:?}"),
+        };
+        apply_replace(&mut tab, p3.lines, p3.alert_sig, false);
+        assert!(tab.alert, "new DEFCON 2 digest must turn tab red again");
+
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn digest_file_half_written_is_never_shown() {
+        let path = temp_digest_path("halfwritten");
+        let mut w = DigestWatcher::new(path.clone());
+
+        // Half-written file on initial start (missing VH-DIGEST-END and truncated mid-facts)
+        let partial = "VH-DIGEST date=2026-12-09 defcon=2 style=noir detective\n\nHalf of a sentence...\n\n--- facts ---\nDEFCON 2";
+        std::fs::write(&path, partial).unwrap();
+        assert_eq!(w.poll(), DigestPoll::Incomplete);
+        // Must still refuse if polled again while incomplete
+        assert_eq!(w.poll(), DigestPoll::Incomplete);
+
+        // Once the complete file lands, the next poll loads it cleanly
+        let full = sample_digest(
+            "2026-12-09",
+            2,
+            "noir detective",
+            "Complete prose with 1 DEFCON 2 event.",
+            "Day 2026-12-09 UTC, 24/24 hours of data\nDEFCON 2 (serious): 1",
+        );
+        std::fs::write(&path, &full).unwrap();
+        let loaded = match w.poll() {
+            DigestPoll::Updated(p) => p,
+            other => panic!("expected Updated after complete write, got {other:?}"),
+        };
+        assert_eq!(loaded.date, "2026-12-09");
+
+        // Overwriting an existing good file with a half-written file must return Incomplete
+        // (never replace with partial content) and recover when the complete write finishes
+        std::fs::write(&path, "VH-DIGEST date=2026-12-10 defcon=1 style=haiku\n\ntruncated").unwrap();
+        assert_eq!(w.poll(), DigestPoll::Incomplete);
+
+        let full2 = sample_digest(
+            "2026-12-10",
+            1,
+            "haiku",
+            "Red sirens at dawn / one critical alarm sounds / check the logs at once\n\n1 DEFCON 1 event.",
+            "Day 2026-12-10 UTC, 24/24 hours of data\nDEFCON 1 (critical): 1",
+        );
+        std::fs::write(&path, &full2).unwrap();
+        let loaded2 = match w.poll() {
+            DigestPoll::Updated(p) => p,
+            other => panic!("expected Updated after recovery, got {other:?}"),
+        };
+        assert_eq!(loaded2.date, "2026-12-10");
+        assert_eq!(loaded2.defcon, 1);
+
+        // Direct parser rejects malformed headers and missing sections
+        assert!(parse_digest("").is_none());
+        assert!(parse_digest("VH-DIGEST date=2026-12-10 defcon=0 style=noir\n\n--- facts ---\nVH-DIGEST-END\n").is_none());
+        assert!(parse_digest("VH-DIGEST date=2026-12-10 defcon=6 style=noir\n\n--- facts ---\nVH-DIGEST-END\n").is_none());
+        assert!(parse_digest("VH-DIGEST date=2026-12-10 defcon=3 style=noir\n\nno facts block\nVH-DIGEST-END\n").is_none());
+
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn sha256_matches_nist_vectors() {
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(
+            sha256_hex(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+        );
+    }
+
+    #[test]
+    fn digest_seen_paths_linux_and_windows() {
+        assert_eq!(
+            default_digest_seen_path_for(false, None, Some("/tmp/state"), "/home/alice"),
+            PathBuf::from("/tmp/state/clusterwatch/digest-seen")
+        );
+        assert_eq!(
+            default_digest_seen_path_for(false, None, None, "/home/alice"),
+            PathBuf::from("/home/alice/.local/state/clusterwatch/digest-seen")
+        );
+        assert_eq!(
+            default_digest_seen_path_for(true, Some(r"C:\Users\Alice\AppData\Local"), None, r"C:\Users\Alice"),
+            PathBuf::from(r"C:\Users\Alice\AppData\Local\clusterwatch\digest-seen")
+        );
+        assert_eq!(
+            default_digest_seen_path_for(true, None, None, r"C:\Users\Alice"),
+            PathBuf::from(r"C:\Users\Alice\AppData\Local\clusterwatch\digest-seen")
+        );
+    }
+
+    #[test]
+    fn digest_seen_hash_round_trip() {
+        let dir = temp_digest_path("seen-rt").parent().unwrap().to_path_buf();
+        let state_path = dir.join("state").join("digest-seen");
+
+        let d = sample_digest(
+            "2026-12-09",
+            2,
+            "noir detective",
+            "Secret body text that must never be persisted verbatim.",
+            "Day 2026-12-09 UTC\nDEFCON 2 (serious): 1",
+        );
+        let parsed = parse_digest(&d).unwrap();
+        assert!(is_sha256_hex(&parsed.alert_sig));
+        assert!(!parsed.alert_sig.contains("Secret body text"));
+
+        save_digest_seen(&state_path, &parsed.alert_sig).unwrap();
+        assert_eq!(load_digest_seen(&state_path).as_deref(), Some(parsed.alert_sig.as_str()));
+
+        // Verify stored file contains only the hash, no temp leftovers, and 0700/0600 modes on Unix
+        let stored = std::fs::read_to_string(&state_path).unwrap();
+        assert_eq!(stored.trim(), parsed.alert_sig);
+        let parent = state_path.parent().unwrap();
+        assert!(
+            std::fs::read_dir(parent)
+                .unwrap()
+                .filter_map(Result::ok)
+                .all(|e| !e.file_name().to_string_lossy().contains(".tmp.")),
+            "temp file left behind after atomic rename"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(parent).unwrap().permissions().mode() & 0o777, 0o700);
+            assert_eq!(std::fs::metadata(&state_path).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn digest_seen_persists_across_restart_and_alerts_on_change() {
+        let digest_path = temp_digest_path("seen-restart");
+        let dir = digest_path.parent().unwrap().to_path_buf();
+        let state_path = dir.join("state").join("digest-seen");
+
+        let d1 = sample_digest(
+            "2026-12-09",
+            2,
+            "noir detective",
+            "First serious digest: 1 DEFCON 2 event.",
+            "Day 2026-12-09 UTC\nDEFCON 2 (serious): 1",
+        );
+        std::fs::write(&digest_path, &d1).unwrap();
+
+        // Run 1: no state file yet -> red alert on DEFCON 2
+        let mut w1 = DigestWatcher::new(digest_path.clone());
+        let p1 = match w1.poll() {
+            DigestPoll::Updated(p) => p,
+            other => panic!("expected Updated, got {other:?}"),
+        };
+        let mut tab1 = dummy_digest_tab();
+        tab1.seen_problems = load_digest_seen(&state_path).unwrap_or_default();
+        apply_replace(&mut tab1, p1.lines, p1.alert_sig, false);
+        assert!(tab1.alert, "unseen DEFCON 2 digest must turn red");
+
+        // User views the tab -> clears red alert and persists hash
+        let saved_hash = acknowledge_alert(&mut tab1).expect("expected hash to persist");
+        assert!(!tab1.alert);
+        save_digest_seen(&state_path, &saved_hash).unwrap();
+
+        // Run 2 (restart with the SAME digest file): must NOT turn red
+        let mut w2 = DigestWatcher::new(digest_path.clone());
+        let p2 = match w2.poll() {
+            DigestPoll::Updated(p) => p,
+            other => panic!("expected Updated on restart, got {other:?}"),
+        };
+        let mut tab2 = dummy_digest_tab();
+        tab2.seen_problems = load_digest_seen(&state_path).unwrap_or_default();
+        apply_replace(&mut tab2, p2.lines, p2.alert_sig, false);
+        assert!(!tab2.alert, "already-seen digest must stay not red after restart");
+
+        // Digest changes to a new DEFCON 3 digest
+        let d2 = sample_digest(
+            "2026-12-10",
+            3,
+            "shipping forecast",
+            "Second digest: 2 DEFCON 3 events.",
+            "Day 2026-12-10 UTC\nDEFCON 3 (notable): 2",
+        );
+        std::fs::write(&digest_path, &d2).unwrap();
+
+        // Run 3 (restart after digest changed): MUST turn red again
+        let mut w3 = DigestWatcher::new(digest_path.clone());
+        let p3 = match w3.poll() {
+            DigestPoll::Updated(p) => p,
+            other => panic!("expected Updated on changed digest, got {other:?}"),
+        };
+        let mut tab3 = dummy_digest_tab();
+        tab3.seen_problems = load_digest_seen(&state_path).unwrap_or_default();
+        apply_replace(&mut tab3, p3.lines, p3.alert_sig, false);
+        assert!(tab3.alert, "changed DEFCON 3 digest must turn red after restart");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn digest_seen_corrupt_state_file_means_unseen_without_panic() {
+        let digest_path = temp_digest_path("seen-corrupt");
+        let dir = digest_path.parent().unwrap().to_path_buf();
+        let state_path = dir.join("digest-seen");
+
+        let d = sample_digest(
+            "2026-12-09",
+            3,
+            "captain's log",
+            "Log entry: 2 DEFCON 3 events.",
+            "Day 2026-12-09 UTC\nDEFCON 3 (notable): 2",
+        );
+        std::fs::write(&digest_path, &d).unwrap();
+
+        // Missing, empty, short, non-hex, and oversized state files all load as None
+        assert!(load_digest_seen(&state_path).is_none());
+        for garbage in [
+            "".to_string(),
+            "not-a-hash\n".to_string(),
+            "z".repeat(64),
+            "a".repeat(32),
+            "a".repeat(512),
+        ] {
+            std::fs::write(&state_path, &garbage).unwrap();
+            assert!(load_digest_seen(&state_path).is_none());
+
+            let mut w = DigestWatcher::new(digest_path.clone());
+            let parsed = match w.poll() {
+                DigestPoll::Updated(p) => p,
+                other => panic!("expected Updated, got {other:?}"),
+            };
+            let mut tab = dummy_digest_tab();
+            tab.seen_problems = load_digest_seen(&state_path).unwrap_or_default();
+            apply_replace(&mut tab, parsed.lines, parsed.alert_sig, false);
+            assert!(tab.alert, "corrupt state file must treat DEFCON 3 digest as unseen (red)");
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
