@@ -11,12 +11,12 @@ one line per change: date, commit, what changed. neon reconciles
 |---|---|---|
 | 2026-12-10 | fcfb9b0 | Step 0: `lib/roles.py` (`check [NAME…]`, `json OUT`, `list`), `roles/_template/`, `tools/new-role NAME [--public] [--db sqlite\|postgresql\|mariadb] [--nesting podman\|docker] [--apparmor] [--dry-run]`, `tests/passive/65-roles.sh`, render writes `roles-check.json`, gate role checks. The six existing roles stay hard-coded; `discover()` skips a directory without `manifest.toml`. |
 | 2026-12-10 | fcfb9b0 | `[updates].pin_stale_days` (default 180) in the config; `vh-ct-update --pins-only`; `PIN-STALE`/`PIN-OK` lines; defcon rules `pin-stale` (3), `pin-ok` (5), `bot-egress` (2, kernel `BOT-OUT:`). |
-| 2026-12-10 | (this commit) | `[[defcon_rules]].samples` is **required**: at least one verbatim line as logmon stores it (`<time> <host> <program>: <message>`). `tools/role-rule-samples.py` replays each one alone through the real defcon (`--replay`, a defcon.toml rendered from config.example.toml) and requires the rule at one of its levels; a positive control runs first. Part of `tools/security-gate.sh`. The skeleton's TODO sample never raises a rule, so it fails until replaced. |
-| 2026-12-10 | (this commit) | `network.egress.reason` (new field). `mode = "internet"` needs a reason (10+ characters) and can't set `deny_private = false`; `deny_private` now defaults to true for `internet` as well as `restricted`. `restricted` (the default) still needs a non-empty `allow` list. |
-| 2026-12-10 | (this commit) | `network.private_bridges[].nat = true` is refused (a role's private bridge never NATs). |
-| 2026-12-10 | (this commit) | `backup.enabled = false` is refused except for decoys; an enabled backup with no `paths`, no `db_dump` and no `[[secrets]]` is refused. |
-| 2026-12-10 | (this commit) | 65-roles always checks every running container (migrated or not, decoys honey and canary excepted) for a database port beyond loopback: 5432, 3306, 6379, 27017, 11211, 9200, 5984, 1433, 1521, 9042. |
-| 2026-12-10 | (this commit) | `lib/roles.py`: `anchors()`, `docs_anchors()` and `discover()` read the docs of the tree they are given (`root`), not always the repo's. |
+| 2026-12-10 | 7da220e | `[[defcon_rules]].samples` is **required**: at least one verbatim line as logmon stores it (`<time> <host> <program>: <message>`). `tools/role-rule-samples.py` replays each one alone through the real defcon (`--replay`, a defcon.toml rendered from config.example.toml) and requires the rule at one of its levels; a positive control runs first. Part of `tools/security-gate.sh`. The skeleton's TODO sample never raises a rule, so it fails until replaced. |
+| 2026-12-10 | 7da220e | `network.egress.reason` (new field). `mode = "internet"` needs a reason (10+ characters) and can't set `deny_private = false`; `deny_private` now defaults to true for `internet` as well as `restricted`. `restricted` (the default) still needs a non-empty `allow` list. |
+| 2026-12-10 | 7da220e | `network.private_bridges[].nat = true` is refused (a role's private bridge never NATs). |
+| 2026-12-10 | 7da220e | `backup.enabled = false` is refused except for decoys; an enabled backup with no `paths`, no `db_dump` and no `[[secrets]]` is refused. |
+| 2026-12-10 | 7da220e | 65-roles always checks every running container (migrated or not, decoys honey and canary excepted) for a database port beyond loopback: 5432, 3306, 6379, 27017, 11211, 9200, 5984, 1433, 1521, 9042. |
+| 2026-12-10 | 7da220e | `lib/roles.py`: `anchors()`, `docs_anchors()` and `discover()` read the docs of the tree they are given (`root`), not always the repo's. |
 
 ## Not built yet (design)
 
