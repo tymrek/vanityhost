@@ -91,11 +91,12 @@ if on honey; then
   if ! ct logmon test -d "$R/www"; then bad "F1: logmon has no $R/www to look in"
   elif ct logmon sh -c "grep -rl '$F1TAG' $R/www 2>/dev/null" | grep -q .; then bad "F1: it reached www's logs"
   else ok "F1: it never reached www's logs"; fi
+  alert log-forgery 2   # defcon >= 0.8.2: a quarantined line is a forgery, named after honey
 else skip "F1: honey not enabled"; fi
 
 # F3 (defcon 0.8.1): a container logs under trusted program names (named, opencanary). logmon
 # files them under the sender's name; defcon must raise neither dns-axfr-denied nor
-# honey-internal from them, only unknown-log-program ("a forged line?"). Checked by replaying
+# honey-internal from them, only log-forgery (DEFCON 2, defcon >= 0.8.2). Checked by replaying
 # exactly those lines through the live binary and config (a forwarded facility: local6).
 for c in www znc; do
   on "$c" || { skip "F3: $c not enabled"; continue; }
@@ -111,8 +112,8 @@ for c in www znc; do
   rep=$(ct logmon sh -c "cat $R/$c/named.log $R/$c/opencanary.log | grep -- '${TAG}f3' > /tmp/f3.log; runuser -u defcon -- /usr/local/bin/defcon --config /etc/defcon/defcon.toml --replay /tmp/f3.log; rm -f /tmp/f3.log" 2>&1) || true
   if [[ $rep != *"level  rule"* ]]; then bad "F3: the replay printed no table: ${rep: -200}"
   elif grep -qE 'dns-axfr-denied|honey-internal|honeypot-login' <<<"$rep"; then bad "F3: a forged line from $c raised a trusted rule: $(grep -E 'dns-axfr|honey' <<<"$rep" | head -2 | tr '\n' ' ')"
-  elif ! grep -qE '^\s*3\s+unknown-log-program\s+2$' <<<"$rep"; then bad "F3: the replay of $c's two forged lines didn't give 2x unknown-log-program: $(sed -n '/level  rule/,$p' <<<"$rep" | tr '\n' ' ')"
-  else ok "F3: $c's forged named/opencanary lines: no dns-axfr-denied, no honey-internal; 2x unknown-log-program"; fi
+  elif ! grep -qE '^\s*2\s+log-forgery\s+2$' <<<"$rep"; then bad "F3: the replay of $c's two forged lines didn't give 2x log-forgery: $(sed -n '/level  rule/,$p' <<<"$rep" | tr '\n' ' ')"
+  else ok "F3: $c's forged named/opencanary lines: no dns-axfr-denied, no honey-internal; 2x log-forgery"; fi
 done
 # (no live alert check: DEFCON 3 is batched; the replay above is the proof)
 # F3's own lines only (50-defcon flags a trusted name from the wrong sender): a file left empty goes

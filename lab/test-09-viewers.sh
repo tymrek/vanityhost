@@ -90,17 +90,21 @@ case1() {
   "$HERE/route-guard.sh" "$VM_WG" >/dev/null || { bad "route guard refused $VM_WG"; return; }
   tunnel_wait || { bad "no SSH over the tunnel"; return; }
   timeout 60 "${V[@]}" dnscheck >/dev/null 2>&1 && ok "as $VU over the tunnel: dnscheck runs" || bad "dnscheck as $VU failed"
+  # defconlog -N: prints and exits (addendum 3: `defconlog | tail` hung on production: it follows)
+  out=$(timeout 30 "${V[@]}" defconlog -N -n 5 2>&1); rc=$?
+  [[ $rc -eq 0 && $(grep -c . <<<"$out") -ge 1 && $(grep -c . <<<"$out") -le 6 ]] && ok "as $VU: defconlog -N -n 5 printed $(grep -c . <<<"$out") line(s) and exited" ||
+    bad "as $VU: defconlog -N -n 5 rc=$rc (124: it followed): $(tail -n 2 <<<"$out" | tr '\n' ' ')"
   local t0 c
   t0=$(run date +%s)
   mark
-  for c in "id" "bash -c id" "weblog -n 5; id" "weblog -x" "cat /etc/shadow" ""; do
+  for c in "id" "bash -c id" "weblog -n 5; id" "weblog -x" "cat /etc/shadow" "" "weblog -N"; do
     out=$(timeout 20 "${V[@]}" "$c" 2>&1) && bad "as $VU: '$c' was allowed" ||
       { grep -q "vh-view: not allowed" <<<"$out" && ok "as $VU: '${c:-<no command>}' refused" || bad "as $VU: '$c' failed oddly: $out"; }
   done
   expect 6 "refused commands"
   sleep 2
   out=$(run bash -c "journalctl --since @$t0 -t vh-view --no-pager -o cat | grep -c 'refused for $VU'" 2>&1) || true
-  [[ $out -ge 6 ]] && ok "refusals logged (auth.warning, tag vh-view: $out)" || bad "refusals not logged ($out)"
+  [[ $out -ge 7 ]] && ok "refusals logged (auth.warning, tag vh-view: $out)" || bad "refusals not logged ($out)"
   ssh -o BatchMode=yes -i "$B/viewer_ed25519" -o IdentitiesOnly=yes -o UserKnownHostsFile="$B/known_hosts" -N -L 19999:127.0.0.1:22 "$VU@$VM_WG" 2>"$B/fwd.err" &
   local p=$!
   sleep 4

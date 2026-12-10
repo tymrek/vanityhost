@@ -14,7 +14,7 @@ compromised container can write. A forgery control runs too: a vh-updates PIN-ST
 a container must not raise pin-stale (the host-only rules are bound by source name).
 Service controls (defcon 0.8.1): opencanary and named lines from their own container (per the
 rendered [program_sources]) raise their rules; the same lines from www and from a role
-container raise none of them, only unknown-log-program.
+container raise none of them, only log-forgery (defcon >= 0.8.2).
 A sample may hold several lines ("\n"-separated, a burst rule's N lines in T): they are
 replayed together, and forged together.
 
@@ -110,9 +110,9 @@ def main():
             return 2
         for who in forgers:
             got = fired(binary, cfg, forge(line, who))
-            if any(r_ == rule for _, r_ in got) or ("unknown-log-program" not in {r_ for _, r_ in got}):
+            if any(r_ == rule for _, r_ in got) or ((2, "log-forgery") not in got):
                 print(f"role-rule-samples: forgery control: {line.split()[2]} forged by {who}: got {sorted(got)} "
-                      f"(want no {rule}, an unknown-log-program)", file=sys.stderr)
+                      f"(want no {rule}, a DEFCON 2 log-forgery)", file=sys.stderr)
                 return 2
     ms, errs = R.discover(root, [n for n in R.role_dirs(root) if n != "_template"])
     if not R.role_dirs(root):

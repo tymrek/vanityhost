@@ -86,6 +86,9 @@ pub struct Config {
     /// that program's rules (unknown-log-program instead). Rendered by vanityhost; a program
     /// not listed is bound only if it is one of rules::HOST_PROGRAMS (to host_name).
     pub program_sources: BTreeMap<String, Vec<String>>,
+    /// 0.8.2: the internal canary's log-source name (its OpenCanary lines are canary-hit, DEFCON
+    /// 1, never honeypot rules). Rendered from the config; "canary" by default.
+    pub canary_name: String,
 }
 
 #[derive(Deserialize, Clone, Debug, PartialEq)]
@@ -175,6 +178,7 @@ impl Default for Config {
             bridges: s(&["incusbr0", "honeynet"]),
             host_name: String::new(),
             program_sources: BTreeMap::new(),
+            canary_name: "canary".into(),
             disk_overdue_minutes: 0,
             updates_overdue_hours: 0,
             aide_overdue_hours: 0,

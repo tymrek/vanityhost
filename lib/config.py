@@ -93,6 +93,23 @@ def ct_name(cfg, role):
     return opt(cfg, f"roles.{role}.name", role)
 
 
+# OpenCanary 0.9.10's HTTP skins that serve a page (production, 2026-12-10: "basicLogin" has no
+# redirect.html, so every GET / was a 500 and the decoy page looked broken)
+HTTP_SKINS = ("nasLogin",)
+
+
+def bad_skins(cfg):
+    """[canary|honey].services.http(s).skin values that don't serve a page"""
+    out = []
+    for sec in ("canary", "honey"):
+        for n in ("http", "https"):
+            sk = opt(cfg, f"{sec}.services.{n}.skin", None)
+            if sk is not None and sk not in HTTP_SKINS:
+                out.append(f"[{sec}.services.{n}].skin {sk!r}: one of {', '.join(HTTP_SKINS)} "
+                           "(OpenCanary 0.9.10's basicLogin has no redirect.html: every GET / is a 500)")
+    return out
+
+
 def canary_ports(cfg):
     """The canary's listening TCP ports: every listed [canary.services] entry (smb is Samba, 445)."""
     return sorted(445 if n == "smb" else v.get("port") for n, v in opt(cfg, "canary.services", {}).items())
@@ -369,6 +386,8 @@ def check(cfg):
     miss = [x for x in ("smb", "http") if x not in cs]
     if miss:
         row("FAIL", "config.canary", "[canary.services] must list " + " and ".join(miss))
+    elif bad_skins(cfg):
+        row("FAIL", "config.canary", "; ".join(bad_skins(cfg)))
     else:
         row("PASS", "config.canary", "services " + ", ".join(cs) + f"; ports {' '.join(map(str, canary_ports(cfg)))}")
 

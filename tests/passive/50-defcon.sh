@@ -47,7 +47,7 @@ else
     bad "programs no defcon rule handles and not in ignore_programs: $unk(docs/runbook.md#unknown-log-program)"
 fi
 # defcon >= 0.8.1: a trusted program name (named, opencanary, kernel, vh-*, ...) logged from a
-# sender it isn't bound to: forged lines (defcon raised unknown-log-program for each)
+# sender it isn't bound to: forged lines (defcon >= 0.8.2 raised log-forgery, DEFCON 2, for each)
 bound=$(awk '$1 == "bound"' <<<"$plist")
 if [[ -z $bound ]]; then bad "defcon --programs lists no bound program (a defcon < 0.8.1?): forged trusted names can't be checked"
 elif [[ -n $progs ]]; then
@@ -55,7 +55,7 @@ elif [[ -n $progs ]]; then
       b=$(awk -v p="${hp#*:}" '$2 == p {$1 = ""; $2 = ""; print}' <<<"$bound")
       [[ -n $b && " $b " != *" ${hp%%:*} "* ]] && printf '%s ' "$hp"; done <<<"$progs")
   [[ -z $forged ]] && ok "source binding: no trusted program name logged by a sender it isn't bound to ($(grep -c . <<<"$bound") bound)" ||
-    bad "trusted program names from the wrong sender (forged lines?): $forged(docs/runbook.md#unknown-log-program)"
+    bad "trusted program names from the wrong sender (forged lines?): $forged(docs/runbook.md#log-forgery)"
 fi
 es=$(ct logmon systemctl show -p ExecStart --value defcon 2>/dev/null)
 if [[ $es != *defcon* ]]; then bad "can't read defcon's ExecStart"

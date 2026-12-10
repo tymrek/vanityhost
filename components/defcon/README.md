@@ -190,3 +190,14 @@ from www raises its event about www. With `host_name` unset the host programs ar
 (pre-0.5 configs), as in 0.8.0.
 `defcon --programs` also prints `bound PROGRAM SENDER…` (`-`: nobody); vanityhost's 50-defcon
 self-test FAILs on a log file of a bound program from any other sender.
+
+## 0.8.2
+
+- **`log-forgery`** (DEFCON 2, keyed `sender:program`): a trusted program name from a sender
+  it isn't bound to (0.8.1 made these `unknown-log-program`, DEFCON 3: a forged line is an
+  attack, not a renamed daemon), and every line logmon quarantined from the honeypot
+  (`honey-untrusted`: `[claimed-program] message`; before, vanityhost ignored it).
+  `honey-untrusted` itself is bound to honey.
+- **`canary_name`** (default `"canary"`): the internal canary's source name. 0.8.1 and earlier
+  compared with the literal "canary", so a renamed canary (vanityhost's tools/new-config)
+  scored its hits as honeypot touches (DEFCON 4) instead of canary-hit (DEFCON 1).

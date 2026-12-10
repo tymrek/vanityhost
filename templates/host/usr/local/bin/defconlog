@@ -1,8 +1,18 @@
 #!/bin/bash
 # defconlog: defcon's own log on logmon (level changes, acks, host silence), live
 # usage: defconlog  (last @@{default_lines}, then live)  |  defconlog -n 50  |  defconlog -n 0 (live only)
+#        defconlog -N [-n COUNT]  (--no-follow): print and exit, for a pipe (`defconlog -N -n 200 | grep …`)
+# Not the alerts themselves: a page goes to Discord/ntfy, and this journal has level changes, acks,
+# host silence and `counted` repeats only. A DEFCON 5 event (a trusted SSH login) never shows here.
 [ "$(id -u)" -ne 0 ] && exec sudo "$0" "$@"
 N=@@{default_lines}
-case $# in 0) ;; 2) [ "$1" = "-n" ] && N="$2" || N=x ;; *) N=x ;; esac   # SR-25: nothing else accepted
-[[ "$N" =~ ^[0-9]+$ ]] || { echo "usage: $(basename "$0") [-n COUNT]" >&2; exit 2; }
-exec incus exec --mode=non-interactive @@{ct_logmon} -- journalctl -u defcon -f -n "$N" -o short-iso --no-pager
+FOLLOW=(-f)
+while [ $# -gt 0 ]; do   # SR-25: nothing else accepted
+  case $1 in
+    -N | --no-follow) FOLLOW=(); shift ;;
+    -n) [ $# -ge 2 ] || { N=x; break; }; N=$2; shift 2 ;;
+    *) N=x; break ;;
+  esac
+done
+[[ "$N" =~ ^[0-9]+$ ]] || { echo "usage: $(basename "$0") [-N|--no-follow] [-n COUNT]" >&2; exit 2; }
+exec incus exec --mode=non-interactive @@{ct_logmon} -- journalctl -u defcon "${FOLLOW[@]}" -n "$N" -o short-iso --no-pager

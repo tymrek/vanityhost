@@ -7,6 +7,7 @@
 #        - setup: defcon active, ExecStart has --dry-run, user defcon in adm, out_dir
 #          0750, the secrets placeholder 0640 root:defcon (never printed), defcon.toml has
 #          internal and containers, the heartbeat file is written
+#        - the canary's login page answers GET / with 200 (not just a listening port)
 #        - a canary hit from www (HTTP login)             -> DEFCON 1 canary-hit
 #        - www -> ns tcp/22 (container unicast block)      -> DEFCON 2 internal-blocked
 #        - the canary connecting out (to 1.1.1.1:443)      -> DEFCON 2 canary-egress
@@ -92,6 +93,11 @@ case1() {
   local up=0
   for _ in $(seq 60); do run incus exec www -- timeout 2 bash -c "</dev/tcp/$CANARY/80" >/dev/null 2>&1 && { up=1; break; }; sleep 2; done
   [[ $up -eq 1 ]] && ok "OpenCanary listens on $CANARY:80" || bad "OpenCanary never listened on $CANARY:80 in 2 min: the canary checks below prove nothing"
+  # the page itself, not just the port (production, 2026-12-10: the basicLogin skin has no
+  # redirect.html, so every GET / was a 500 while the port listened): GET / must be a 200
+  local st
+  st=$(run incus exec www -- timeout 6 bash -c "exec 3<>/dev/tcp/$CANARY/80; printf 'GET / HTTP/1.0\r\nHost: $CANARY\r\n\r\n' >&3; head -n 1 <&3" 2>/dev/null | tr -d '\r')
+  [[ $st == "HTTP/1."?" 200"* ]] && ok "the canary's login page: GET / -> ${st#HTTP/1.? }" || bad "the canary's login page: GET / -> '${st:-no answer}', not 200"
   t0=$(run date -u +%s)
   # the body's real length (2026-12-10: a fixed 20 matched only a 5-digit $RANDOM; a shorter
   # body left the server waiting, no login was logged, and the check failed ~1 run in 3)

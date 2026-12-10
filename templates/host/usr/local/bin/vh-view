@@ -2,7 +2,7 @@
 # /usr/local/bin/vh-view (@@{hostname}): the forced command of the restricted viewer user
 # @@{viewer_user} (authorized_keys: restrict,command="/usr/local/bin/vh-view"). It runs one
 # read-only viewer, as root through sudo (sudoers.d/viewers), and nothing else:
-#   weblog [-w] [-n N] · scopelog [-n N] · honeylog [-n N] · defconlog [-n N]
+#   weblog [-w] [-n N] · scopelog [-n N] · honeylog [-n N] · defconlog [-N] [-n N]
 #   attackcheck [N] · dnscheck
 # (only the viewers installed here: @@{viewer_names}). Anything else is refused and logged
 # at auth.warning with tag vh-view; the line names its runbook entry
@@ -29,6 +29,7 @@ case $name in
     while [[ $i -lt ${#args[@]} ]]; do
       case ${args[$i]} in
         -w) [[ $name == weblog ]] || refuse "$name -w"; i=$((i + 1)) ;;
+        -N) [[ $name == defconlog ]] || refuse "$name -N"; i=$((i + 1)) ;;
         -n) [[ ${args[$((i + 1))]:-} =~ $num ]] || refuse "$name -n needs a number"; i=$((i + 2)) ;;
         *) refuse "$name ${args[$i]}" ;;
       esac

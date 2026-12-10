@@ -338,7 +338,9 @@ keep_days           = 30
 honey_out_ignore_ports = [53, 123]
 # defcon >= 0.6.0 (SR-15, the rename guard): programs that log into logmon but carry no
 # security signal. Any other program no rule handles is unknown-log-program (DEFCON 3): a
-# daemon renamed by an upgrade (sshd -> sshd-session) or a new service. One reason each:
+# daemon renamed by an upgrade (sshd -> sshd-session) or a new service. An entry may be
+# "host:program" (defcon >= 0.7.1, SR-33): ignored from that host only. Never listed: honey's
+# quarantine (honey-untrusted), which is log-forgery (DEFCON 2, defcon >= 0.8.2). One reason each:
 ignore_programs = [
   "runuser",          # the phases run service commands as their users (root only: no signal)
   "systemd-logind",   # session bookkeeping; the login itself is scored from sshd-session
@@ -346,8 +348,6 @@ ignore_programs = [
   "(sd-pam)",         # its PAM helper
   "unix_chkpwd",      # PAM's password helper: every failure is also logged, and scored, by
                       # the program that asked (sudo, su, sshd)
-  "honey:honey-untrusted",  # 10-receive.conf's quarantine: honeynet lines claiming another
-                      # name. "host:program" (defcon >= 0.7.1, SR-33): ignored from that host only
   "CRON",             # cron's own session lines (pam_unix(cron:session)); a cron job change is
                       # an audit watch (14-integrity: file-changed), not a CRON line
   "polkitd",          # polkit's start-up lines (canary: samba pulls it in); an authorization
@@ -506,7 +506,7 @@ banner  = "5.7.42-0ubuntu0.18.04.1-log"
 [canary.services.http]              # an admin login page
 port    = 80
 banner  = "Apache/2.4.41 (Ubuntu)"
-skin    = "basicLogin"
+skin    = "nasLogin"                # not "basicLogin": OpenCanary 0.9.10 ships it without redirect.html (every GET / a 500)
 
 # ---------------------------------------------------------------------------
 # Operator viewer scripts         (bin/attackcheck, weblog, scopelog, honeylog; viewers/defconlog,

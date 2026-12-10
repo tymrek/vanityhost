@@ -641,23 +641,37 @@ so each pair raises once per `suppress_hours`). The self-test (50-defcon) fails 
 condition over the last 24 h. Since 0.7.1 (SR-33) an ignore entry can be `host:program`
 (ignored from that host only: the default has `honey:honey-untrusted`), and only logmon's
 own `defcon` lines are dropped (`[defcon].self_name`): a program calling itself `defcon`
-anywhere else is unknown-log-program. Since 0.8.1 also **a trusted program name from the
-wrong sender** (the text says "but only X may log as 'P': a forged line?"): `kernel` and the
-host's own programs (vh-updates, vh-disk, vh-aide, audispd, dnscheck, ...) only from
-`host_name`; `opencanary` only from honey and canary, `named` only from ns, `caddy-access`
-only from www, `znc` only from znc (`[program_sources]` in defcon.toml, rendered from the
-config's container names). Such a line raises nothing under that program's rules, and the
-ignore list never hides it.
-**Means:** for a forged line: the sending container (logmon names it by its source address)
-is writing log lines under another service's name, to raise or bury an alert: treat it as
-compromised, [honey-internal](#honey-internal)'s steps for that container. Otherwise:
-a daemon renamed by an upgrade (Debian 13's `sshd` → `sshd-session` made defcon
+anywhere else is unknown-log-program. A trusted program name from the wrong sender is
+[log-forgery](#log-forgery) (defcon ≥ 0.8.2), not this.
+**Means:** a daemon renamed by an upgrade (Debian 13's `sshd` → `sshd-session` made defcon
 blind to logins until 0.4.5), or a new service. Either way defcon reads nothing from it now.
 **Do:** `incus exec logmon -- tail /var/log/remote/<host>/<program>.log`. A renamed daemon
 whose old name a rule handles: a defcon fix (match the new name too), with real lines from
 the lab. Chatter with no security meaning: add it to `[defcon].ignore_programs` with a
 one-line reason (config.example.toml shows the form), re-run 08-defcon. Never ignore a
 program that logs authentication, accounts, sudo/su, or a decoy.
+
+## log-forgery
+
+**Fires (defcon ≥ 0.8.2, DEFCON 2; keyed `sender:program`):** a container logged under a name
+that belongs to someone else. Either
+- a **trusted program name from the wrong sender** (0.8.1's source binding): `kernel` and the
+  host's own programs (vh-updates, vh-disk, vh-aide, audispd, dnscheck, vh-view, ...) from
+  anything but the host; `opencanary` from anything but honey and the canary, `named` but ns,
+  `caddy-access` but www, `znc` but znc, `honey-untrusted` but honey (`[program_sources]` in
+  defcon.toml, rendered from the config's container names). The line raises none of that
+  program's rules, and `ignore_programs` never hides it; or
+- a line logmon **quarantined** from the honeypot (`<honey>/untrusted.log`, program
+  `honey-untrusted`, text `[claimed-program] message`): honey may only send OpenCanary lines.
+
+**Means:** logmon names every line by its sender's address, so the sender is certain: it is
+writing lines under another service's name, to raise a false alert or bury a real one. A
+sender of `unknown` is an address logmon doesn't know at all. The self-test (50-defcon) also
+FAILs while such a file is less than 24 h old.
+**Do:** `incus exec logmon -- tail /var/log/remote/<sender>/<program>.log` (or `untrusted.log`).
+A red-team or lab test that forged it on purpose: nothing (the lab's red team does, F1 and F3).
+Otherwise treat the sender as compromised: [honey-internal](#honey-internal)'s steps for that
+container (snapshot for evidence, then rebuild from a clean image).
 
 ## sudo-fail
 

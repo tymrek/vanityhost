@@ -28,7 +28,7 @@
 #     database-port check counts every running container
 #     (vcpair-spare included: no listener at all is a pass, addendum 2 B1)
 #   - defcon >= 0.8.1: vcpair-fetch logging as named and opencanary raises no trusted rule
-#     (replayed through the live defcon: only unknown-log-program), and 50-defcon FAILs on
+#     (replayed through the live defcon: only log-forgery, DEFCON 2), and 50-defcon FAILs on
 #     the files until they're removed
 #   - a second 07-roles apply changes nothing in the three containers
 # The VM is left with the role installed: restore a snapshot before other tests.
@@ -277,9 +277,9 @@ for _ in $(seq 20); do
 done
 rep=$(incus exec "$LM" -- sh -c "cat $RD/vcpair-fetch/named.log $RD/vcpair-fetch/opencanary.log | grep -- '$tag' > /tmp/vcf.log; runuser -u defcon -- /usr/local/bin/defcon --config /etc/defcon/defcon.toml --replay /tmp/vcf.log; rm -f /tmp/vcf.log" 2>&1)
 if [[ $n -lt 2 ]]; then say bad "vcpair-fetch's forged named/opencanary lines never reached logmon under vcpair-fetch ($n of 2)"
-elif grep -qE 'dns-axfr-denied|honey-internal|honeypot-login' <<<"$rep" || ! grep -qE '^ *3 +unknown-log-program +2$' <<<"$rep"; then
+elif grep -qE 'dns-axfr-denied|honey-internal|honeypot-login' <<<"$rep" || ! grep -qE '^ *2 +log-forgery +2$' <<<"$rep"; then
   say bad "vcpair-fetch's forged named/opencanary lines: $(sed -n '/level  rule/,$p' <<<"$rep" | tr '\n' ' ')"
-else say ok "vcpair-fetch logging as named and opencanary: on logmon under its own name; no dns-axfr-denied, no honey-internal, 2x unknown-log-program (defcon 0.8.1)"; fi
+else say ok "vcpair-fetch logging as named and opencanary: on logmon under its own name; no dns-axfr-denied, no honey-internal, 2x log-forgery (defcon 0.8.2)"; fi
 # the self-test sees the files too (50-defcon: a trusted name from the wrong sender)
 phases/10-selftest.sh -c "$CFG" apply --report-only > /root/vcpair-selftest2.log 2>&1
 f50=$(grep -E 'FAIL .*trusted program names from the wrong sender' /root/vcpair-selftest2.log || true)

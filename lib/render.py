@@ -106,7 +106,7 @@ def bind_list(items):
 
 # [defcon].ignore_programs when the config has none: the same list, with its reasons, as
 # config.example.toml (SR-15)
-DEFCON_IGNORE_PROGRAMS = ["runuser", "systemd-logind", "(systemd)", "(sd-pam)", "unix_chkpwd", "honey-untrusted",
+DEFCON_IGNORE_PROGRAMS = ["runuser", "systemd-logind", "(systemd)", "(sd-pam)", "unix_chkpwd",
                           "CRON", "polkitd", "addgroup"]   # addgroup: adduser's wrapper; the groupadd lines it runs are scored   # polkitd: its start-up lines (an authorization goes through pkexec, not ignored); CRON: cron's own session lines (pam_unix(cron:session)); cron job changes are audit watches (14-integrity)
 
 
@@ -170,7 +170,8 @@ DEFCON_HOST_PROGRAMS = ["kernel", "vh-view", "vh-disk", "vh-updates", "dnscheck"
 def program_sources(cfg, on):
     """[(program, [sender names])] for defcon's [program_sources]: [] when the role is off"""
     ct = lambda r: [C.ct_name(cfg, r)] if on(r) else []   # noqa: E731
-    out = [("opencanary", ct("honey") + ct("canary")), ("named", ct("ns")), ("caddy-access", ct("www")), ("znc", ct("znc"))]
+    out = [("opencanary", ct("honey") + ct("canary")), ("named", ct("ns")), ("caddy-access", ct("www")), ("znc", ct("znc")),
+           ("honey-untrusted", ct("honey"))]
     return out + [(p, ["@host"]) for p in DEFCON_HOST_PROGRAMS]
 
 def build(cfg, serial):
@@ -598,10 +599,9 @@ def build(cfg, serial):
                                          "d2_repeat_minutes", "d2_escalate_minutes",
                                          "d1_repeat_minutes", "ack_poll_seconds", "keep_days")},
         defcon_honey_out_ignore_ports=toml_list(d("honey_out_ignore_ports")),
-        # 0.7.1 (SR-33): "host:program" entries are ignored only from that host; the
-        # honeypot's quarantine program only from the honeypot
-        defcon_ignore_programs=toml_wrapped(g("defcon.ignore_programs", [
-            f"{C.ct_name(cfg, 'honey')}:{p}" if p == "honey-untrusted" else p for p in DEFCON_IGNORE_PROGRAMS]) +
+        # 0.7.1 (SR-33): "host:program" entries are ignored only from that host (0.8.2: the
+        # honeypot's quarantine is log-forgery, never ignored)
+        defcon_ignore_programs=toml_wrapped(g("defcon.ignore_programs", list(DEFCON_IGNORE_PROGRAMS)) +
             # Decision #5: a manifest role's ignored programs, only from its own containers
             [f"{x['name']}:{pr['name']}" for r_, x in munits for pr in r_["manifest"]["logging"]["programs"]
              if pr["disposition"] == "ignored"]),
@@ -623,6 +623,7 @@ def build(cfg, serial):
         # 0.5.0: the host's log-source name (the only source a disk CLEAR is accepted from)
         # and disk-check-overdue (13-disk installed: [disk].enabled)
         defcon_host_name=hostname,
+        defcon_canary_name=C.ct_name(cfg, "canary"),   # 0.8.2: the internal canary's source name
         # 0.8.1: trusted program names bound to their senders (the config's container names)
         defcon_program_sources=[f'{k:<16} = {toml_list(v)}' for k, v in program_sources(cfg, on)],
         defcon_disk_overdue=g("disk.overdue_minutes", 60) if g("disk.enabled", True) else 0,

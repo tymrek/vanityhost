@@ -48,7 +48,7 @@ pub const HANDLED_PROGRAMS: &[&str] = &[
     "gpasswd", "groupadd", "groupmod", "groupdel", "useradd", "adduser", "usermod", "vh-disk",
     "vh-updates", "userdel", "deluser", "named", "znc", "dnscheck", "vh-backup-export",
     "caddy-access", "opencanary", "heartbeat", "audispd", "vh-phase", "vh-aide", "vh-incus", "vh-wg",
-    "systemd", "vh-backup-pull", "vh-fix", "chsh",
+    "systemd", "vh-backup-pull", "vh-fix", "chsh", "honey-untrusted",
 ];
 
 /// Programs only the host runs (0.8.1, source binding): a line under one of these names from
@@ -65,6 +65,7 @@ pub const HOST_PROGRAMS: &[&str] = &[
 /// the rename guard (unknown-log-program, DEFCON 3).
 pub const SERVICE_PROGRAMS: &[(&str, &[&str])] = &[
     ("opencanary", &["honey", "canary"]), ("named", &["ns"]), ("caddy-access", &["www"]), ("znc", &["znc"]),
+    ("honey-untrusted", &["honey"]),
 ];
 
 /// systemd units whose stop or failure matters (SR-08, 0.7.0): (unit prefix, DEFCON outside a
@@ -974,13 +975,13 @@ impl Rules {
         }
         // 0.8.1: a trusted program name from a sender it isn't bound to (a container logging
         // as named, opencanary, kernel, vh-updates, ...) raises nothing under that program's
-        // rules: it goes to the rename guard, like any unrecognised program, and the ignore
-        // list doesn't apply (logmon names every line by its sender's address)
+        // rules; the ignore list doesn't apply (logmon names every line by its sender's
+        // address). 0.8.2: it is log-forgery (DEFCON 2), like honey's quarantined lines
         if let Some(allowed) = self.bound(l.prog) {
             if !allowed.iter().any(|a| a == l.host) {
-                out.push(Ev { level: 3, rule: "unknown-log-program", key: format!("{}:{}", l.host, l.prog), host: l.host.to_string(),
-                    text: format!("'{}' logging from {}, but {} may log as '{}': a forged line? (sample: {})",
-                                  l.prog, l.host, if allowed.is_empty() { "nothing here".to_string() } else { format!("only {}", allowed.join(", ")) },
+                out.push(Ev { level: 2, rule: "log-forgery", key: format!("{}:{}", l.host, l.prog), host: l.host.to_string(),
+                    text: format!("{} logged as '{}', but {} may log as '{}': a forged log line, the sender is compromised or probing (sample: {})",
+                                  l.host, l.prog, if allowed.is_empty() { "nothing here".to_string() } else { format!("only {}", allowed.join(", ")) },
                                   l.prog, sanitize(&l.msg.chars().take(160).collect::<String>())) });
                 return;
             }
@@ -1036,6 +1037,14 @@ impl Rules {
                 "caddy-access" => self.caddy(l.msg, now, &mut push),
                 "opencanary" => self.canary(l.host, l.msg, now, &mut push),
                 "heartbeat" => {} // liveness: main tracks it (host-silence)
+                // 0.8.2: logmon's quarantine (10-receive.conf): a line from the honeypot under
+                // any program but opencanary, "[program] message". A container forging a log line
+                "honey-untrusted" => {
+                    let claimed = l.msg.strip_prefix('[').and_then(|r| r.split_once(']')).map(|(p, _)| p).unwrap_or("?");
+                    push(2, "log-forgery", &format!("{}:{}", l.host, sanitize(claimed)),
+                         format!("{} sent a line as '{}' and logmon quarantined it (untrusted.log): the honeypot is forging log lines (sample: {})",
+                                 l.host, sanitize(claimed), sanitize(&l.msg.chars().take(160).collect::<String>())));
+                }
                 p => {
                     // 0.6.0 (SR-15): the rename guard. A daemon renamed by an upgrade (sshd ->
                     // sshd-session) or a new service logging is seen, not silently dropped
@@ -1259,7 +1268,7 @@ impl Rules {
         }
     }
 
-    /// OpenCanary events. Host "canary" is the internal canary (nothing legitimate talks to
+    /// OpenCanary events. Host `canary_name` (0.8.2; "canary" before) is the internal canary (nothing legitimate talks to
     /// it: any hit is DEFCON 1); any other host is the public honeypot.
     fn canary(&mut self, host: &str, msg: &str, now: u64, push: &mut impl FnMut(u8, &'static str, &str, String)) {
         let Ok(v) = serde_json::from_str::<Value>(msg) else { return };
@@ -1273,7 +1282,7 @@ impl Rules {
             21 => "ftp", 22 => "ssh", 23 => "telnet", 80 => "http", 445 => "smb", 1433 => "mssql",
             3306 => "mysql", 3389 => "rdp", 6379 => "redis", _ => "?",
         };
-        if host == "canary" {
+        if host == self.cfg.canary_name {
             // Never forward passwords; the user name only.
             let ld = &v["logdata"];
             let user = ld["USERNAME"].as_str().or(ld["username"].as_str()).map(|u| format!(" as '{}'", sanitize(u))).unwrap_or_default();
@@ -1370,7 +1379,7 @@ mod tests {
         ]);
         assert_eq!(e.len(), 2, "the host's ROLLBACK line, and the forgery as one: {e:?}");
         assert_eq!((e[0].rule, e[0].level, e[0].key.as_str()), ("fix-rollback", 3, "/tmp/rb"));
-        assert_eq!((e[1].rule, e[1].level, e[1].key.as_str()), ("unknown-log-program", 3, "www:vh-fix"));
+        assert_eq!((e[1].rule, e[1].level, e[1].key.as_str()), ("log-forgery", 2, "www:vh-fix"));
     }
     #[test]
     fn own_lines_raise_nothing() {
@@ -1700,14 +1709,16 @@ mod tests {
 
     #[test]
     fn v071_host_scoped_ignores_and_v6_bridges() {
-        // SR-33: "honey:honey-untrusted" is ignored from honey only; "CRON" from every host
+        // SR-33: "CRON" ignored from every host. 0.8.2: honey's quarantined lines are log-forgery
+        // (an old "honey:honey-untrusted" ignore entry no longer hides them), and honey-untrusted
+        // is bound to honey: from www it is a forgery of the quarantine itself
         let cfg = Config { ignore_programs: vec!["honey:honey-untrusted".into(), "CRON".into()], ..cfg_lab() };
         let got = evs(&cfg, &[
             (1000, "2026-12-10T00:00:00+00:00 honey honey-untrusted: [sshd] x"),
             (1000, "2026-12-10T00:00:00+00:00 www honey-untrusted: [sshd] x"),
             (1000, "2026-12-10T00:00:00+00:00 www CRON: pam_unix(cron:session): session opened"),
         ]);
-        assert_eq!(got, vec![("unknown-log-program", 3, "www:honey-untrusted".to_string())]);
+        assert_eq!(got, vec![("log-forgery", 2, "honey:sshd".to_string()), ("log-forgery", 2, "www:honey-untrusted".to_string())]);
         // SR-34: a ULA source on a container bridge or a veth port is a container (2); the same
         // address in on the uplink is not
         let cfg = Config { containers: vec!["10.110.10.0/24".into()], ..cfg_lab() };
@@ -1854,12 +1865,30 @@ mod tests {
         let got: Vec<(&str, u8, &str)> = out.iter().map(|e| (e.rule, e.level, e.key.as_str())).collect();
         assert_eq!(got, vec![
             ("pin-stale", 3, "ircbot/ircbot"), ("pin-ok", 5, "ircbot/ircbot-fetch"),
-            ("unknown-log-program", 3, "www:vh-updates"), ("bot-egress", 2, "10.10.10.240"),
-            // 0.8.1: forged kernel lines go to the rename guard, never to their firewall rules
-            ("unknown-log-program", 3, "ircbot:kernel"), ("unknown-log-program", 3, "www:kernel"), ("unknown-log-program", 3, "www:kernel"),
+            ("log-forgery", 2, "www:vh-updates"), ("bot-egress", 2, "10.10.10.240"),
+            // 0.8.1/0.8.2: forged kernel lines are log-forgery, never their firewall rules
+            ("log-forgery", 2, "ircbot:kernel"), ("log-forgery", 2, "www:kernel"), ("log-forgery", 2, "www:kernel"),
         ]);
         assert!(out[0].text.contains("343 days old"), "{}", out[0].text);
         assert!(out[3].text.contains("169.254.169.254 TCP/80"), "{}", out[2].text);
+    }
+
+    #[test]
+    fn v082_renamed_canary_and_honey_quarantine() {
+        // a canary named "finch" (tools/new-config): its hits are canary-hit, not honeypot rules
+        let hit = r#"2026-12-10T10:00:00+00:00 finch opencanary: {"dst_port":80,"logtype":3001,"src_host":"10.10.10.219","logdata":{"USERNAME":"a"}}"#;
+        let cfg = Config { canary_name: "finch".into(), host_name: "irc".into(),
+                           program_sources: [("opencanary".to_string(), vec!["honey".to_string(), "finch".to_string()])].into_iter().collect(), ..cfg_lab() };
+        let e = run_cfg(cfg, &[hit]);
+        assert_eq!((e[0].rule, e[0].level, e.len()), ("canary-hit", 1, 1), "{e:?}");
+        // the old literal: the same line under the default name scores as a honeypot touch
+        let e = run_cfg(Config { host_name: "irc".into(),
+                                 program_sources: [("opencanary".to_string(), vec!["finch".to_string()])].into_iter().collect(), ..cfg_lab() }, &[hit]);
+        assert!(e.iter().all(|x| x.rule != "canary-hit"), "{e:?}");
+        // honey's quarantine: log-forgery 2, keyed by the claimed program, the text kept
+        let e = run_cfg(cfg_lab(), &["2026-12-10T10:00:00+00:00 honey honey-untrusted: [sshd] Accepted password for root"]);
+        assert_eq!((e[0].rule, e[0].level, e[0].key.as_str(), e.len()), ("log-forgery", 2, "honey:sshd", 1));
+        assert!(e[0].text.contains("as 'sshd'") && e[0].text.contains("quarantined"), "{}", e[0].text);
     }
 
     #[test]
@@ -1880,7 +1909,7 @@ mod tests {
     #[test]
     fn v081_trusted_program_names_bound_to_their_senders() {
         // 0.8.1: opencanary only from honey/canary, named only from ns (and caddy-access, znc);
-        // the same lines from www or ircbot raise nothing under those rules, only the rename guard
+        // the same lines from www or ircbot raise nothing under those rules, only log-forgery (0.8.2)
         let canary = r#"{"dst_port":21,"logtype":2000,"src_host":"10.10.10.219","logdata":{}}"#;
         let axfr = "client @0x7f 10.10.10.219#4000 (example.com): zone transfer 'example.com/AXFR/IN' denied";
         let caddy = r#"{"request":{"client_ip":"5.5.5.5","method":"GET","uri":"/.env","headers":{"User-Agent":["x"]}},"status":404}"#;
@@ -1898,15 +1927,15 @@ mod tests {
             assert!(rules.contains(&"canary-hit") || rules.iter().any(|r| r.starts_with("canary")), "{rules:?}");
             assert!(rules.contains(&"dns-axfr-denied"), "{rules:?}");
             assert!(rules.contains(&"znc-auth-fail"), "{rules:?}");
-            assert!(!rules.contains(&"unknown-log-program"), "{rules:?}");
+            assert!(!rules.contains(&"log-forgery"), "{rules:?}");
             for forger in ["www", "ircbot"] {
                 let p_named = if forger == "www" { "named" } else { "opencanary" };
                 let e = run_cfg(cfg.clone(), &[&line(forger, "opencanary", canary), &line(forger, "named", axfr),
                                                &line("ircbot", "caddy-access", caddy), &line(forger, "znc", znc)]);
                 let got: Vec<(&str, u8)> = e.iter().map(|x| (x.rule, x.level)).collect();
-                assert_eq!(got, vec![("unknown-log-program", 3); 4], "forged by {forger}: {e:?}");
+                assert_eq!(got, vec![("log-forgery", 2); 4], "forged by {forger}: {e:?}");
                 assert!(e.iter().any(|x| x.key == format!("{forger}:{p_named}")), "{e:?}");
-                assert!(e[0].text.contains("only ") && e[0].text.contains("a forged line?"), "{}", e[0].text);
+                assert!(e[0].text.contains("only ") && e[0].text.contains("a forged log line"), "{}", e[0].text);
             }
         }
         // the ignore list doesn't hide a forgery: "named" ignored everywhere still binds
@@ -1916,11 +1945,11 @@ mod tests {
         // a role that is off: listed with no sender, nobody may log as it
         let cfg = Config { host_name: "irc".into(), program_sources: [("znc".to_string(), vec![])].into_iter().collect(), ..cfg_lab() };
         let e = run_cfg(cfg, &["2026-12-10T10:00:00+00:00 znc znc: [irc] Login failed for user a"]);
-        assert_eq!((e[0].rule, e.len()), ("unknown-log-program", 1));
+        assert_eq!((e[0].rule, e.len()), ("log-forgery", 1));
         assert!(e[0].text.contains("nothing here may log"), "{}", e[0].text);
         // a host program from a container, host_name set; unbound with host_name unset (pre-0.5)
         let e = run_cfg(Config { host_name: "irc".into(), ..cfg_lab() }, &["2026-12-10T10:00:00+00:00 www dnscheck: PRIMARY-DOWN zone=example.com"]);
-        assert_eq!((e[0].rule, e.len()), ("unknown-log-program", 1));
+        assert_eq!((e[0].rule, e.len()), ("log-forgery", 1));
         let e = run_cfg(cfg_lab(), &["2026-12-10T10:00:00+00:00 www dnscheck: PRIMARY-DOWN zone=example.com"]);
         assert_eq!((e[0].rule, e.len()), ("dns-primary-down", 1));
     }
@@ -1960,7 +1989,7 @@ mod tests {
         r.process(&l("www vh-updates:  FAILED role=www stage=verify reason=x"), 1100, &mut out);
         r.process(&l("www vh-updates:  OK role=www pending=0 oldest_days=0"), 1100, &mut out);
         let got: Vec<(&str, &str)> = out.iter().map(|e| (e.rule, e.key.as_str())).collect();
-        assert_eq!(got, vec![("unknown-log-program", "www:vh-updates"); 2], "a container's vh-updates lines: the rename guard only");
+        assert_eq!(got, vec![("log-forgery", "www:vh-updates"); 2], "a container's vh-updates lines: log-forgery only");
         assert_eq!(r.last_updates, Some(1000));
     }
 
@@ -2114,7 +2143,7 @@ mod tests {
         feed(&mut r, &["www vh-phase:  START phase=x action=apply t=1796416550"], 1000, &mut out);
         r.due(u64::MAX, &mut out);
         // 0.8.1: each forged line is the rename guard's, nothing else
-        assert!(out.iter().all(|e| e.rule == "unknown-log-program" && e.level == 3), "{out:?}");
+        assert!(out.iter().all(|e| e.rule == "log-forgery" && e.level == 2), "{out:?}");
         assert_eq!(out.len(), 6, "{out:?}");
     }
 
@@ -2159,7 +2188,7 @@ mod tests {
             "www vh-aide:  CHANGED where=www path=/x change=added reason=not-dpkg",
         ], 1000, &mut out);
         let got: Vec<(u8, &str)> = out.iter().map(|e| (e.level, e.rule)).collect();
-        assert_eq!(got, vec![(2, "aide-diff"), (5, "aide-ok"), (5, "aide-ok"), (4, "aide-accepted"), (5, "aide-ok"), (3, "aide-failed"), (3, "unknown-log-program")]);
+        assert_eq!(got, vec![(2, "aide-diff"), (5, "aide-ok"), (5, "aide-ok"), (4, "aide-accepted"), (5, "aide-ok"), (3, "aide-failed"), (2, "log-forgery")]);
         assert_eq!(r.last_aide, Some(1000));
     }
 
@@ -2219,7 +2248,7 @@ mod tests {
         ], 1000, &mut out);
         r.due(u64::MAX, &mut out);
         let got: Vec<(u8, &str)> = out.iter().map(|e| (e.level, e.rule)).collect();
-        assert_eq!(got, vec![(3, "unknown-log-program"), (2, "incus-change"), (3, "incus-instance-state"), (5, "incus-event"), (2, "incus-change"), (2, "incus-change")]);
+        assert_eq!(got, vec![(2, "log-forgery"), (2, "incus-change"), (3, "incus-instance-state"), (5, "incus-event"), (2, "incus-change"), (2, "incus-change")]);
     }
 
     #[test]
@@ -2241,7 +2270,7 @@ mod tests {
         r.due(u64::MAX, &mut out);
         let got: Vec<(u8, &str)> = out.iter().map(|e| (e.level, e.rule)).collect();
         assert_eq!(got, vec![(2, "wg-peer-unexpected"), (2, "wg-peer-changed"), (3, "wg-peer-missing"), (5, "wg-ok"),
-            (3, "unknown-log-program"), (2, "clock-set"), (4, "clock-set-expected")]);
+            (2, "log-forgery"), (2, "clock-set"), (4, "clock-set-expected")]);
         assert!(out[5].text.contains("clock_settime") || out[4].text.contains("syscall 227"), "{}", out[4].text);
     }
 

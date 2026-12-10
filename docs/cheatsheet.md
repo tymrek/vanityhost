@@ -13,7 +13,7 @@ only these, through vh-view).
 | `weblog -w` | wide: full path and user agent, no trimming (what clusterwatch uses) |
 | `scopelog [-n N]` | the telescope: probes to the public addresses, plus FWD-DROP, HONEY-OUT, HONEY-IN (the honeypot to the host) and CANARY-OUT, live |
 | `honeylog [-n N]` | honeypot events (OpenCanary), live |
-| `defconlog [-n N]` | defcon's own log on logmon: level changes, pages, acks, host silence, `counted` repeats (runbook#counted), live |
+| `defconlog [-N] [-n N]` | defcon's own log on logmon: level changes, pages, acks, host silence, `counted` repeats (runbook#counted), live; `-N` (`--no-follow`) prints and exits, for a pipe (`defconlog -N -n 200 \| grep …`). A DEFCON 5 event never shows here: test a rule with `defcon --replay` on logmon |
 | `attackcheck` · `attackcheck 60` | "am I under attack?" summary for the last 10 · 60 minutes |
 | `dnscheck` | is the world serving the current zone: primary vs every published NS, NOTIFY/transfer failures, named warnings, port-53 drops |
 

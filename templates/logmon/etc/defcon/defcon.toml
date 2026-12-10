@@ -27,6 +27,8 @@ keep_days           = @@{defcon_keep_days}
 
 # defcon >= 0.5.0: the host's log-source name: the only source a disk CLEAR is accepted from
 host_name            = "@@{defcon_host_name}"
+# defcon >= 0.8.2: the internal canary's log-source name (its OpenCanary lines are canary-hit)
+canary_name          = "@@{defcon_canary_name}"
 # disk-check-overdue: no vh-disk line from the host this long -> DEFCON 3, 3x -> DEFCON 2 (0: 13-disk off)
 disk_overdue_minutes = @@{defcon_disk_overdue}
 # defcon >= 0.5.1: updates-check-overdue: no vh-updates line from the host this long -> DEFCON 3,
