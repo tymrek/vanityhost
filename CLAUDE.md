@@ -38,6 +38,11 @@ Real names, addresses and paths for the production cluster: git-ignored `private
 
 ## Decisions so far
 
+- **License (R3, 2026-12-10): Apache-2.0 OR MIT**, the licensee's choice (`LICENSE-APACHE`,
+  `LICENSE-MIT`). Every contribution is dual licensed the same way, with no other terms. New
+  `Cargo.toml`s get `license = "MIT OR Apache-2.0"`; new Python and shell entry points an
+  `SPDX-License-Identifier: MIT OR Apache-2.0` line in their header comment. Nothing copied in
+  may carry an incompatible licence (no GPL code linked or vendored).
 - **Docs are part of done.** A phase, role or feature is not done until its docs are: every
   change updates the relevant guide, the config reference and the cheat sheet in the same
   commit, and every alert, page and lockdown event names its runbook entry (the alert text

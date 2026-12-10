@@ -1021,7 +1021,7 @@ roadmap's suggested default; none is decided yet.
 | # | Question | Suggested default | Blocks |
 |---|----------|-------------------|--------|
 | R2 | defcon/clusterwatch: move into this repo or submodules | move into `components/` | M1 phase 08-defcon, release track. Note: defcon 0.4's built-in `trusted` default holds the real home IP; scrub it before it enters this repo |
-| R3 | License | Apache-2.0 OR MIT | release track (before going public) |
+| R3 | License | **decided 2026-12-10: Apache-2.0 OR MIT** (LICENSE-APACHE, LICENSE-MIT, SPDX headers) | nothing (visibility stays the operator's decision) |
 | R4 | CMS admin access path for WireGuard clients: split-horizon DNS in ns, or hosts entries | split-horizon view in BIND for 10.20.0.0/24 | M3 |
 | R5 | Default passive FTP range size | 50 ports | M2e ftp role |
 | R6 | Do customer sites get their own Incus project (separate quotas/limits) | not in v0.2; revisit with M3 | M2c / M3 |

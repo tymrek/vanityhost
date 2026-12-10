@@ -291,8 +291,10 @@ after P1's manual cutover has shown the steps.
 ## Release track (parallel, before the repo goes public)
 
 - **Name.** `vanityhost` is the working name; pick the public one before first release.
-- **License.** Decision needed. Suggestion: Apache-2.0 OR MIT for the Rust components
-  (Rust ecosystem convention) and the same for the installer; nothing here links GPL code.
+- **License.** **Decided 2026-12-10 (R3): Apache-2.0 OR MIT**, the whole repository (the Rust
+  convention): `LICENSE-APACHE`, `LICENSE-MIT`, every `Cargo.toml` `license = "MIT OR
+  Apache-2.0"`, an `SPDX-License-Identifier: MIT OR Apache-2.0` line in every script's header.
+  Contributions are dual licensed the same way. Nothing here links GPL code.
 - **Components into the repo:** defcon and clusterwatch move to `components/` (or stay
   separate repos as submodules — decide). Their configs lose production values the same
   way.
@@ -312,7 +314,7 @@ after P1's manual cutover has shown the steps.
 |---|---|---|
 | R1 | Template engine: stdlib `string.Template` or Jinja2 | **decided 2026-11-30: stdlib** |
 | R2 | defcon/clusterwatch: move into this repo or submodules | clusterwatch: **in `components/clusterwatch` (2026-12-02)**; defcon: move into `components/` too; with 0.4.1 defcon's built-in `trusted` list goes: trusted only from `defcon.toml` |
-| R3 | License | Apache-2.0 OR MIT |
+| R3 | License | **decided 2026-12-10: Apache-2.0 OR MIT** (the licensee chooses) |
 | R4 | CMS admin access path for WireGuard clients: split-horizon DNS in ns, or hosts entries | split-horizon view in BIND for 10.20.0.0/24 |
 | R5 | Default passive FTP range size | 50 ports |
 | R6 | Do customer sites get their own Incus project (separate quotas/limits) | not in v0.2; revisit with M3 |
