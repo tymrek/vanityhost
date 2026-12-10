@@ -977,3 +977,38 @@ from an untrusted address. Before 0.6.0 nothing scored it. Since SR-21 the viewe
 
 The account can't do more than this: no shell, no pty, no forwarding, root-owned files, and
 sudo only for the six read-only viewers ([sysop.md](sysop.md#the-viewer-user-and-vh-view)).
+
+---
+
+## ircbot-fetch-refused
+
+**Fires:** DEFCON 4 on a single `FETCH-REFUSED` from `ircbot-fetch`; DEFCON 3 (`ircbot-fetch-refused-burst`) at ≥ 5 refused fetches within 10 minutes.
+
+**Means:** A URL shared in IRC pointed to a private/loopback/link-local/metadata IP, used a disallowed scheme or non-80/443 port, or redirected/rebound to a private address. The SSRF guard refused the request before connecting; zero packets were sent internally.
+
+**Do:**
+1. `incus exec logmon -- tail -n 30 /var/log/remote/ircbot-fetch/ircbot-fetch.log` — inspect the `reason=` and `host=` fields.
+2. Confirm zero `BOT-OUT:` lines in `scopelog` (a matching `BOT-OUT:` means Layer-3 firewall caught something that bypassed the app guard — treat as DEFCON 2 `bot-egress`).
+3. If an IRC user is actively probing (`ircbot-fetch-refused-burst`), add their nick to `[ircbot].bot_ignore_nicks` or `!bot ignore add <nick>`.
+
+## ircbot-reconnect-storm
+
+**Fires (DEFCON 3):** ≥ 5 `ZNC-DISCONNECT` or `ZNC-CONNECT-FAIL` lines from `ircbot` within 10 minutes.
+
+**Means:** `ircbot` is failing to stay connected to `znc` (TLS leaf-cert SHA-256 mismatch after a ZNC cert rotation, bad password in `/etc/ircbot/auth.toml`, or `znc` down).
+
+**Do:**
+1. `incus exec logmon -- tail -n 30 /var/log/remote/ircbot/ircbot.log` — check `reason=`.
+2. Verify `znc.service` is active and compare `znc.pem` leaf SHA-256 against `znc_cert_sha256` in `[secrets].ircbot_auth_file`.
+
+## ircbot-op-denied
+
+**Fires (DEFCON 3):** `OP-DENIED` from `ircbot`.
+
+**Means:** An unauthenticated user or an account not listed in `[ircbot].bot_operator_accounts` invoked `!bot ...`.
+
+**Do:** `incus exec logmon -- grep OP-DENIED /var/log/remote/ircbot/ircbot.log | tail -n 20` — confirm expected operator accounts are identified to NickServ (`@account` tag) and ignore routine user probing.
+
+## ircbot-activity
+
+**Fires (DEFCON 5):** Hourly `STATS` from `ircbot` and `FETCH-OK` from `ircbot-fetch` (normal activity counters for `vh-digest`).

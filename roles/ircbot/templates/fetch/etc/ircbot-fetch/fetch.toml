@@ -1,0 +1,6 @@
+listen_addr = "@@{fetch_private_ip}:@@{fetch_ipc_port}"
+allow_peer_ip = "@@{private_ip}"
+user_agent = "@@{bot_user_agent}"
+blocked_cidrs = []
+allow_test_cidrs = []
+resolv_conf = "/etc/resolv.conf"

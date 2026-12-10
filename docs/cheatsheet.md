@@ -123,3 +123,13 @@ only these, through vh-view).
 | `python3 -I tools/test-sshkeys.py` | lib/sshkeys.py (the forced-command key parser of 08, 09, 11) against real ssh-keygen keys (SR-26, SR-35) |
 
 Packaging a new container role: [role-developer-guide.md](role-developer-guide.md).
+
+### ircbot
+
+| Command | What it does |
+|---|---|
+| `incus exec ircbot -- systemctl status ircbot` | primary IRC bot service (backnet + `vhpircbot`) |
+| `incus exec ircbot-fetch -- systemctl status ircbot-fetch` | URL title fetcher service (`vhpircbot` only) |
+| `incus exec logmon -- tail -n 30 /var/log/remote/ircbot/ircbot.log` | `ircbot` logs on `logmon` |
+| `incus exec logmon -- tail -n 30 /var/log/remote/ircbot-fetch/ircbot-fetch.log` | `ircbot-fetch` logs on `logmon` |
+| `roles/ircbot/tests/lab.sh` | full two-container lab VM test for `ircbot` |

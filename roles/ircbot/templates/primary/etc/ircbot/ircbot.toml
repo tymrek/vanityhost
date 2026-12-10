@@ -1,0 +1,14 @@
+znc_host = "@@{znc_host}"
+znc_port = @@{znc_port}
+fetch_addr = "@@{fetch_private_ip}:@@{fetch_ipc_port}"
+db_path = "/var/lib/ircbot/bot.db"
+nick = "@@{bot_nick}"
+channels = "@@{bot_channels}"
+operator_accounts = "@@{bot_operator_accounts}"
+ignore_nicks = "@@{bot_ignore_nicks}"
+discord_link = "@@{bot_discord_link}"
+seen_retention_days = @@{seen_retention_days}
+seen_store_snippet = "@@{seen_store_snippet}"
+memo_ttl_days = @@{memo_ttl_days}
+url_titles_enabled = "@@{url_titles_enabled}"
+max_urls_per_message = @@{max_urls_per_message}
