@@ -73,6 +73,17 @@ def each(check):
     return f
 
 
+def lines(check):
+    """a value of one or more "\n"-separated lines, each checked"""
+    def f(v, p):
+        ls = v.split("\n")
+        if not all(ls):
+            raise Bad(f"{p}: an empty line (a multi-line sample is lines joined by one \\n each)")
+        for i, x in enumerate(ls):
+            check(x, p if len(ls) == 1 else f"{p} line {i + 1}")
+    return f
+
+
 def absolute(v, p):
     if v and not (v.startswith("/") and ".." not in v.split("/")):
         raise Bad(f"{p} = {v!r}: an absolute path without '..'")
@@ -104,7 +115,6 @@ CONTAINER = {"image": ("str", "", rx(r"^([a-z0-9._-]+:[a-z0-9./_-]+)?$", "like i
              "mask_units": ("list[str]", [], each(rx(r"^[A-Za-z0-9@._-]+\.(service|timer|socket)$", "a unit name"))),
              "limits": (LIMITS, {}, None),
              "neutral_allow_words": ("list[str]", [], each(rx(r"^[a-z0-9._-]{3,}$", "a lowercase word")))}
-CONTAINERS_ENTRY = dict(CONTAINER, suffix=("str", REQ, rx(r"^[a-z0-9]{1,12}$")))
 PORT_FIELDS = {"proto": ("str", REQ, one_of("tcp", "udp")), "port": ("int", 0, port_range),
                "port_key": ("str", "", rx(r"^([a-z][a-z0-9_]*(\.[a-z0-9_]+)+)?$", "a dotted config key"))}
 LISTEN = dict(PORT_FIELDS, bind=("str", "any", one_of("backnet", "honeynet", "loopback", "any")),
@@ -117,13 +127,13 @@ BNPORT = dict(PORT_FIELDS, proto=("str", REQ, one_of("tcp", "udp", "any")),
               **{"from": ("list[str]", ["any"], each(rx(r"^(any|role:[a-z][a-z0-9]{1,15})$", "'any' or role:<name>")))})
 ALLOW = {"proto": ("str", REQ, one_of("tcp", "udp")),
          "ports": ("list[int]", REQ, each(lambda v, p: None if 1 <= v <= 65535 else (_ for _ in ()).throw(Bad(f"{p} = {v}: a port 1..65535")))),
-         "dest": ("str", REQ, rx(r"^(internet|cidr:[0-9a-f.:/]+|role:[a-z][a-z0-9]{1,15}|config:[a-z][a-z0-9_]*(\.[a-z0-9_]+)+)$",
-                                 "internet, cidr:<cidr>, role:<name> or config:<dotted>")),
+         "dest": ("str", REQ, rx(r"^(internet|cidr:[0-9a-f.:/]+|role:[a-z][a-z0-9]{1,15}|container:[a-z0-9]{1,12}|config:[a-z][a-z0-9_]*(\.[a-z0-9_]+)+)$",
+                                 "internet, cidr:<cidr>, role:<name>, container:<suffix> (container:primary for the unsuffixed one) or config:<dotted>")),
          "note": ("str", REQ, rx(r"^.{3,200}$", "a short note"))}
-NETWORK = {
-    "private_bridges": (("list", {"label": ("str", REQ, rx(r"^[a-z][a-z0-9]{1,11}$")),
-                                  "cidr_key": ("str", REQ, rx(DOTTED)), "host_ip_key": ("str", REQ, rx(DOTTED)),
-                                  "nat": ("bool", False, None)}), [], None),
+PRIVATE_BRIDGES = (("list", {"label": ("str", REQ, rx(r"^[a-z][a-z0-9]{1,11}$")),
+                              "cidr_key": ("str", REQ, rx(DOTTED)), "host_ip_key": ("str", REQ, rx(DOTTED)),
+                              "nat": ("bool", False, None)}), [], None)
+CT_NETWORK = {
     "bridges": (("list", {"role": ("str", REQ, rx(r"^(backnet|honeynet|private:[a-z][a-z0-9]{1,11})$", "backnet, honeynet or private:<label>")),
                           "device": ("str", REQ, rx(r"^eth[0-9]$")), "ip_key": ("str", REQ, rx(r"^[a-z][a-z0-9_]*$")),
                           "nat": ("bool", None, None)}),
@@ -139,6 +149,7 @@ NETWORK = {
                 "reason": ("str", "", None),
                 "allow": (("list", ALLOW), [], None)}, {}, None),
 }
+NETWORK = dict(CT_NETWORK, private_bridges=PRIVATE_BRIDGES)
 ACCOUNT = {"name": ("str", REQ, rx(r"^([a-z_][a-z0-9_-]{0,30}|config:[a-z][a-z0-9_]*(\.[a-z0-9_]+)+)$", "a user name or config:<dotted>")),
            "system": ("bool", True, None), "uid_min": ("int", None, None), "uid_max": ("int", None, None),
            "home": ("str", "", absolute), "home_key": ("str", "", rx(r"^([a-z][a-z0-9_]*(\.[a-z0-9_]+)+)?$")),
@@ -162,8 +173,10 @@ RULE = {"id": ("str", REQ, rx(r"^[a-z][a-z0-9-]{2,40}$")), "levels": ("list[int]
         "summary": ("str", REQ, rx(r"^.{5,200}$", "a one-line summary")),
         # policy (2026-12-10): each rule a role ships has a forged-line test: verbatim lines as
         # logmon stores them ("<iso time> <host> <program>: <message>"); the security gate
-        # replays them through defcon and requires this rule at one of its levels
-        "samples": ("list[str]", REQ, each(rx(r"^\S+ \S+ [^\s:]+: .+$", "a log line as logmon stores it: '<time> <host> <program>: <message>'")))}
+        # replays them through defcon and requires this rule at one of its levels, and replays
+        # forged variants (another sender's name) that must not raise it. A sample may hold
+        # several lines (one per "\n"): a burst rule's N lines in T, replayed together
+        "samples": ("list[str]", REQ, each(lines(rx(r"^\S+ \S+ [^\s:]+: .+$", "a log line as logmon stores it: '<time> <host> <program>: <message>'"))))}
 DATABASE = {"mode": ("str", "none", one_of("none", "sqlite", "socket-server")), "engine": ("str", "", None),
             "path": ("str", "", absolute), "socket": ("str", "", absolute), "dump_command": ("list[str]", [], None)}
 IMAGE = {"name": ("str", REQ, rx(r"^[a-z0-9][a-z0-9._-]{1,40}$")),
@@ -179,8 +192,12 @@ ARTEFACT = {"name": ("str", REQ, rx(r"^[a-z0-9][a-z0-9._-]{1,40}$")),
             "sha256": ("table", {}, None), "pinned_date": ("str", REQ, date)}
 SECRET = {"name": ("str", REQ, rx(r"^[a-z][a-z0-9_]{1,40}$")),
           "config_key": ("str", REQ, rx(r"^secrets\.[a-z][a-z0-9_]*$", "secrets.<key>")),
-          "dest_path": ("str", REQ, absolute), "owner": ("str", "root", None), "group": ("str", "root", None),
-          "mode": ("str", "0600", one_of("0600", "0640")), "format": ("str", "raw", one_of("toml", "json", "env", "raw")),
+          # policy 7 (addendum 2 B4): 0600, owned by the container's service account (its first
+          # [[accounts]] entry; group: the owner's). Another owner, group or mode only with a
+          # reason; world-readable or -writable never
+          "dest_path": ("str", REQ, absolute), "owner": ("str", "", None), "group": ("str", "", None),
+          "mode": ("str", "0600", rx(r"^0[0-7]{3}$", "an octal mode like 0600")), "reason": ("str", "", None),
+          "format": ("str", "raw", one_of("toml", "json", "env", "raw")),
           "required": ("bool", True, None), "backup_exclude": ("bool", False, None)}
 BACKUP = {"enabled": ("bool", True, None),
           "paths": (("list", {"path": ("str", REQ, rx(r"^(/[^\s]*|config:[a-z][a-z0-9_]*(\.[a-z0-9_]+)+)$")),
@@ -202,7 +219,7 @@ VIEWER = {"name": ("str", REQ, rx(r"^[a-z][a-z0-9-]{1,24}$")),
           "arg_mode": ("str", "lines", one_of("none", "lines", "lines-wide", "count")),
           "timer_unit": ("str", "", rx(r"^([a-z][a-z0-9-]*\.timer)?$")),
           "summary": ("str", REQ, rx(r"^.{5,120}$", "a one-line summary (<= 120 chars)"))}
-KEYDESC = {"type": ("str", REQ, one_of("str", "int", "bool", "ipv4", "port", "list[int]", "list[str]")),
+KEYDESC = {"type": ("str", REQ, one_of("str", "int", "bool", "ipv4", "cidr", "port", "list[int]", "list[str]")),
            "required": ("bool", False, None), "default": ("any", None, None), "neutral_visible": ("bool", False, None)}
 CONFIG_SCHEMA = {"role_keys": ("table", {}, None), "section": ("str", "", rx(r"^([a-z][a-z0-9_]{1,30})?$")),
                  "keys": ("table", {}, None)}
@@ -211,6 +228,14 @@ SELFTEST = {"passive_script": ("str", "", rx(r"^(roles/[a-z][a-z0-9]{1,15}/tests
             "min_checks": ("int", 1, lambda v, p: None if v >= 1 else (_ for _ in ()).throw(Bad(f"{p} = {v}: at least 1")))}
 DOCS = {"runbook_anchors": ("list[str]", [], None), "config_ref_section": ("str", REQ, rx(r"^[a-z0-9][a-z0-9-]*$")),
         "cheatsheet_section": ("str", REQ, rx(r"^[a-z0-9][a-z0-9-]*$"))}
+# a [[containers]] entry: the container fields plus every container-scoped section of its own
+# (2026-12-10, interface question 2): in a multi-container role these live only here, never at
+# the role level (except network.private_bridges); a missing one takes its defaults
+PER_CT = {"network": CT_NETWORK, "accounts": ("list", ACCOUNT), "groups": ("list", GROUP), "database": DATABASE,
+          "nesting": NESTING, "artefacts": ("list", ARTEFACT), "secrets": ("list", SECRET), "updates": UPDATES,
+          "sandbox": SANDBOX}
+CONTAINERS_ENTRY = dict(CONTAINER, suffix=("str", REQ, rx(r"^([a-z0-9]{1,12})?$", "1-12 lowercase letters/digits, or \"\" for the primary")),
+                        **{k: (t, None, None) for k, t in PER_CT.items()})
 TOP = {"schema_version": ("int", REQ, lambda v, p: None if v == 1 else (_ for _ in ()).throw(Bad(f"{p} = {v}: must be 1"))),
        "name": ("str", REQ, rx(NAME_RE, "2-16 lowercase letters and digits, starting with a letter")),
        "description": ("str", REQ, rx(r"^[^\n]{1,120}$", "one line, 1-120 characters")),
@@ -292,30 +317,219 @@ def anchors(relpath, root=ROOT):
 
 
 # ---- cross-field rules --------------------------------------------------------------------------
+def ct_name(role, suffix):
+    """a container's Incus name (also its hostname and logmon's name for it)"""
+    return f"{role}-{suffix}" if suffix else role
+
+
+def units(m):
+    """one resolved dict per container: suffix, name, the container fields and its sections
+    (a single-container role: [container] with the role-level sections)"""
+    if m.get("container") is not None:
+        u = dict(m["container"])
+        u.update(suffix="", name=m["name"], **{k: m[k] for k in PER_CT})
+        return [u]
+    return [dict(c, name=ct_name(m["name"], c["suffix"])) for c in (m.get("containers") or [])]
+
+
+def ref_suffix(dest):
+    """container:<s> -> the suffix it names ("" for container:primary)"""
+    s = dest.split(":", 1)[1]
+    return "" if s == "primary" else s
+
+
+def cross_unit(m, u, p, errs, labels, multi, sfxs):
+    """the rules for one container (p: "" or "containers[<s>]." in front of every message)"""
+    n = m["name"]
+    lim = u["limits"]
+    ns = u["nesting"]
+    if m["kind"] == "decoy" or ns["enabled"]:
+        if not lim["memory"]:
+            errs.append(f"{p}container.limits.memory: required for a decoy or a nested runtime")
+        if lim["processes"] < 64:
+            errs.append(f"{p}container.limits.processes: >= 64 required for a decoy or a nested runtime")
+    if lim["processes"] not in (0,) and lim["processes"] < 32:
+        errs.append(f"{p}container.limits.processes: 0 (unset) or >= 32")
+    if m["kind"] != "decoy" and u["neutral_allow_words"]:
+        errs.append(f"{p}container.neutral_allow_words: only decoys may exempt words from the neutrality scan")
+
+    net = u["network"]
+    devs = [b["device"] for b in net["bridges"]]
+    if len(set(devs)) != len(devs):
+        errs.append(f"{p}network.bridges: each device once")
+    if not net["bridges"]:
+        errs.append(f"{p}network.bridges: at least one")
+    elif net["bridges"][0]["device"] != "eth0":
+        errs.append(f"{p}network.bridges[0].device: eth0 first (Incus's default NIC)")
+    for i, b in enumerate(net["bridges"]):
+        if b["role"].startswith("private:"):
+            if not multi:
+                errs.append(f"{p}network.bridges[{i}]: a private bridge on a single-container role")
+            elif b["role"][8:] not in labels:
+                errs.append(f"{p}network.bridges[{i}].role = {b['role']!r}: not declared in network.private_bridges")
+        if b["role"] == "honeynet" and b["nat"]:
+            errs.append(f"{p}network.bridges[{i}].nat: honeynet never NATs (no egress: SR-16)")
+    on_honeynet = any(b["role"] == "honeynet" for b in net["bridges"])
+    for sect in ("listen", "public", "wireguard", "backnet"):
+        for i, pt in enumerate(net["ports"][sect]):
+            if (pt["port"] != 0) == bool(pt["port_key"]):
+                errs.append(f"{p}network.ports.{sect}[{i}]: exactly one of port (1..65535) or port_key")
+    eg = net["egress"]
+    if eg["deny_private"] is None:
+        eg["deny_private"] = eg["mode"] in ("restricted", "internet")
+    if eg["allow_dns_host"] is None:
+        eg["allow_dns_host"] = not on_honeynet and eg["mode"] != "none"
+    if on_honeynet and eg["allow_dns_host"]:
+        errs.append(f"{p}network.egress.allow_dns_host: false on honeynet (SR-16: no DNS from the honeypot)")
+    if eg["mode"] == "restricted" and not eg["allow"]:
+        errs.append(f"{p}network.egress.allow: required when mode = \"restricted\" (else use mode = \"none\")")
+    if eg["mode"] != "restricted" and eg["allow"]:
+        errs.append(f"{p}network.egress.allow: only with mode = \"restricted\" (mode is {eg['mode']!r})")
+    # policy (2026-12-10): default-deny egress; "internet" is the exception, declared with a
+    # reason and never reaching private ranges (a private target is an allow entry of its own)
+    if eg["mode"] == "internet" and len(eg["reason"].strip()) < 10:
+        errs.append(f"{p}network.egress.reason: mode = \"internet\" needs a reason (why a list of destinations can't do)")
+    if eg["mode"] == "internet" and eg["deny_private"] is False:
+        errs.append(f"{p}network.egress.deny_private = false: never with mode = \"internet\" (default-deny egress)")
+    if eg["mode"] == "internet" and m["kind"] == "decoy":
+        errs.append(f"{p}network.egress.mode = \"internet\": a decoy never gets egress")
+    if m["kind"] == "decoy" and eg["log_prefix"] == "FWD-DROP: ":
+        errs.append(f"{p}network.egress.log_prefix: a decoy logs its egress under its own prefix (CANARY-OUT/HONEY-OUT)")
+    mine = {b["role"] for b in net["bridges"]}
+    for i, al in enumerate(eg["allow"]):
+        if al["dest"].startswith("container:"):
+            t = ref_suffix(al["dest"])
+            if not multi:
+                errs.append(f"{p}network.egress.allow[{i}].dest: container:<suffix> only in a [[containers]] role")
+            elif t not in sfxs:
+                errs.append(f"{p}network.egress.allow[{i}].dest = {al['dest']!r}: no such container in this role")
+            elif t == u["suffix"]:
+                errs.append(f"{p}network.egress.allow[{i}].dest: a container's own address needs no rule")
+            elif not mine & sfxs[t]:
+                errs.append(f"{p}network.egress.allow[{i}].dest = {al['dest']!r}: shares no bridge with it")
+    for i, pt in enumerate(net["ports"]["listen"]):
+        if pt["bind"] != "loopback" and pt["port"] in (5432, 3306, 6379, 27017) and m["kind"] != "decoy":
+            errs.append(f"{p}network.ports.listen[{i}]: a database port on a non-loopback address (the socket invariant, §0 rule 1)")
+
+    unames = set()
+    for i, a in enumerate(u["accounts"]):
+        if a["name"] == "root":
+            errs.append(f"{p}accounts[{i}].name: not root")
+        if a["name"] in unames:
+            errs.append(f"{p}accounts[{i}].name = {a['name']!r}: twice")
+        unames.add(a["name"])
+        if bool(a["home"]) == bool(a["home_key"]):
+            errs.append(f"{p}accounts[{i}]: exactly one of home or home_key")
+        if a["shell"] == "/bin/sh" and not a["forced_ssh"]:
+            errs.append(f"{p}accounts[{i}].shell = \"/bin/sh\": only with forced_ssh = true (a forced-command account)")
+        lo = a["uid_min"] if a["uid_min"] is not None else (100 if a["system"] else 1000)
+        hi = a["uid_max"] if a["uid_max"] is not None else (999 if a["system"] else 60000)
+        a["uid_min"], a["uid_max"] = lo, hi
+        if not 1 <= lo <= hi <= 65533:
+            errs.append(f"{p}accounts[{i}]: 1 <= uid_min <= uid_max <= 65533 (never UID 0)")
+
+    db = u["database"]
+    want_engine = {"none": ("",), "sqlite": ("sqlite3",), "socket-server": ("postgresql", "mariadb")}[db["mode"]]
+    if db["engine"] not in want_engine:
+        errs.append(f"{p}database.engine = {db['engine']!r}: with mode {db['mode']!r} one of {', '.join(repr(e) for e in want_engine)}")
+    if db["mode"] != "none" and not db["path"]:
+        errs.append(f"{p}database.path: required with a database")
+    if db["mode"] == "socket-server" and not db["socket"]:
+        errs.append(f"{p}database.socket: required for a socket server (a Unix socket, never a TCP port)")
+    if db["mode"] != "socket-server" and db["socket"]:
+        errs.append(f"{p}database.socket: only for mode = \"socket-server\"")
+    if db["mode"] != "none" and m["backup"]["enabled"] and not db["dump_command"]:
+        errs.append(f"{p}database.dump_command: required with a database that is backed up")
+
+    if ns["enabled"]:
+        if m["required"] or m["kind"] == "decoy":
+            errs.append(f"{p}nesting.enabled: never on a required role or a decoy")
+        if ns["runtime"] not in ("podman", "docker"):
+            errs.append(f"{p}nesting.runtime: \"podman\" or \"docker\" when nesting is enabled")
+        if ns["log_driver"] != "journald":
+            errs.append(f"{p}nesting.log_driver: must be \"journald\" (nested logs reach logmon through journald)")
+        if not ns["images"]:
+            errs.append(f"{p}nesting.images: required (digest-pinned) when nesting is enabled")
+        if net["ports"]["public"] and ns["network_mode"] != "host":
+            errs.append(f"{p}nesting.network_mode: \"host\" with public ports (real client addresses)")
+    elif ns["runtime"] or ns["images"]:
+        errs.append(f"{p}nesting.runtime/images: only with nesting.enabled = true")
+
+    for i, a in enumerate(u["artefacts"]):
+        sh = a["sha256"]
+        for arch, v in sh.items():
+            if arch not in ("x86_64", "aarch64"):
+                errs.append(f"{p}artefacts[{i}].sha256.{arch}: x86_64 or aarch64")
+            elif not isinstance(v, str) or not re.fullmatch(r"[0-9a-f]{64}|config:[a-z][a-z0-9_]*(\.[a-z0-9_]+)+", v):
+                errs.append(f"{p}artefacts[{i}].sha256.{arch}: 64 lowercase hex or config:<dotted>")
+        if a["kind"] in ("binary", "tarball") and not sh:
+            errs.append(f"{p}artefacts[{i}].sha256: required for a {a['kind']}")
+        if a["kind"] == "venv-constraints":
+            if not a["constraints_file"]:
+                errs.append(f"{p}artefacts[{i}].constraints_file: required for venv-constraints")
+            elif not os.path.isfile(os.path.join(ROOT, a["constraints_file"])):
+                errs.append(f"{p}artefacts[{i}].constraints_file = {a['constraints_file']!r}: no such file")
+    up = u["updates"]
+    if (u["artefacts"] or ns["images"]) and not up["non_apt_routine"]:
+        errs.append(f"{p}updates.non_apt_routine: required with pinned artefacts or nested images")
+
+    sec_dests = set()
+    svc = u["accounts"][0]["name"] if u["accounts"] else ""
+    for i, sc in enumerate(u["secrets"]):
+        owner = sc["owner"] or svc
+        if not owner:
+            errs.append(f"{p}secrets[{i}].owner: this container declares no [[accounts]] to own it: declare its "
+                        f"service account (or set owner, with a reason)")
+            continue
+        if owner != "root" and owner not in unames:
+            errs.append(f"{p}secrets[{i}].owner = {owner!r}: root or a declared account")
+        group = sc["group"] or owner
+        if sc["mode"][-1] != "0":
+            errs.append(f"{p}secrets[{i}].mode = {sc['mode']!r}: never readable or writable by others (policy 7)")
+        diff = [w for w, bad in (("owner", owner != svc), ("group", group != owner), ("mode", sc["mode"] != "0600")) if bad]
+        if diff and len(sc["reason"].strip()) < 10:
+            errs.append(f"{p}secrets[{i}]: {', '.join(diff)} other than the default (0600, the service account "
+                        f"{svc or '(none)'}) needs a reason (>= 10 chars)")
+        sc["owner"], sc["group"] = owner, group   # resolved: render and 07-roles use these
+        if sc["dest_path"] in sec_dests:
+            errs.append(f"{p}secrets[{i}].dest_path: twice")
+        sec_dests.add(sc["dest_path"])
+
+    if up["order"] == "last" and n != "logmon":
+        errs.append(f"{p}updates.order = \"last\": reserved for logmon")
+    # Decision #1, revised 2026-12-10: Debian security updates never depend on a role's own
+    # egress (docs/design/role-framework-changes.md); only self_fetch needs egress for updates
+    if up["self_fetch"] and eg["mode"] == "none":
+        errs.append(f"{p}updates.self_fetch = true: the role fetches its own updates, so network.egress can't be \"none\" (allow the source)")
+    if m["kind"] == "decoy" and up["apt_strategy"] == "auto":
+        errs.append(f"{p}updates.apt_strategy = \"auto\": never for a decoy (no automated updates path to a honeypot: manual-refresh)")
+    if m["kind"] == "decoy" and up["self_fetch"]:
+        errs.append(f"{p}updates.self_fetch: never for a decoy (a decoy has no egress)")
+    if up["non_apt_routine"].startswith("script:") and not os.path.isfile(os.path.join(ROOT, up["non_apt_routine"][7:])):
+        errs.append(f"{p}updates.non_apt_routine: {up['non_apt_routine'][7:]} doesn't exist")
+    sb = u["sandbox"]
+    if sb["systemd_profile"] == "nested-runtime" and not ns["enabled"]:
+        errs.append(f"{p}sandbox.systemd_profile = \"nested-runtime\": only with nesting.enabled")
+    if ns["enabled"] and sb["systemd_profile"] != "nested-runtime":
+        errs.append(f"{p}sandbox.systemd_profile: \"nested-runtime\" with nesting enabled")
+    if sb["apparmor_profile"] and not sb["apparmor_profile"].startswith(f"roles/{n}/"):
+        errs.append(f"{p}sandbox.apparmor_profile: under this role's own templates")
+
+
 def cross(m, errs, docs):
     n = m["name"]
     single = m.get("container") is not None
     multi = m.get("containers") is not None
     if single == multi:
         errs.append("exactly one of [container] (one container) or [[containers]] (two or more) is required")
-    cts = [m["container"]] if single else (m.get("containers") or [])
     if multi:
-        if len(cts) < 2:
-            errs.append("[[containers]]: two or more entries (one container uses [container])")
         sfx = [c["suffix"] for c in m["containers"]]
+        if len(sfx) < 2:
+            errs.append("[[containers]]: two or more entries (one container uses [container])")
         if len(set(sfx)) != len(sfx):
             errs.append("[[containers]]: suffix values must be unique")
-    for c in cts:
-        lim = c["limits"]
-        if (m["kind"] == "decoy" or m["nesting"]["enabled"]):
-            if not lim["memory"]:
-                errs.append("container.limits.memory: required for a decoy or a nested runtime")
-            if lim["processes"] < 64:
-                errs.append("container.limits.processes: >= 64 required for a decoy or a nested runtime")
-        if lim["processes"] not in (0,) and lim["processes"] < 32:
-            errs.append("container.limits.processes: 0 (unset) or >= 32")
-    if m["kind"] != "decoy" and any(c["neutral_allow_words"] for c in cts):
-        errs.append("container.neutral_allow_words: only decoys may exempt words from the neutrality scan")
+        if "primary" in sfx:
+            errs.append("[[containers]]: suffix \"primary\" is reserved (container:primary names the unsuffixed one)")
     if n in m["after"]:
         errs.append("after: a role can't come after itself")
     if m["phase"] == "06-logmon" and n != "logmon":
@@ -323,67 +537,28 @@ def cross(m, errs, docs):
     if m["required"] and n not in ("logmon", "canary"):
         errs.append("required = true: only logmon and canary are mandatory cluster roles")
 
-    net = m["network"]
-    labels = {b["label"] for b in net["private_bridges"]}
-    if net["private_bridges"] and not multi:
+    pbs = m["network"]["private_bridges"]
+    labels = {b["label"] for b in pbs}
+    if len(labels) != len(pbs):
+        errs.append("network.private_bridges: each label once")
+    if pbs and not multi:
         errs.append("network.private_bridges: only for [[containers]] roles")
-    for i, b in enumerate(net["private_bridges"]):
+    for i, b in enumerate(pbs):
         if b["nat"]:
-            errs.append(f"network.private_bridges[{i}].nat: a role's private bridge never NATs (policy: traffic leaving the host goes over the backnet or WireGuard)")
-    devs = [b["device"] for b in net["bridges"]]
-    if len(set(devs)) != len(devs):
-        errs.append("network.bridges: each device once")
-    for i, b in enumerate(net["bridges"]):
-        if b["role"].startswith("private:"):
-            if not multi:
-                errs.append(f"network.bridges[{i}]: a private bridge on a single-container role")
-            elif b["role"][8:] not in labels:
-                errs.append(f"network.bridges[{i}].role = {b['role']!r}: not declared in network.private_bridges")
-        if b["role"] == "honeynet" and b["nat"]:
-            errs.append(f"network.bridges[{i}].nat: honeynet never NATs (no egress: SR-16)")
-    on_honeynet = any(b["role"] == "honeynet" for b in net["bridges"])
-    for sect in ("listen", "public", "wireguard", "backnet"):
-        for i, pt in enumerate(net["ports"][sect]):
-            if (pt["port"] != 0) == bool(pt["port_key"]):
-                errs.append(f"network.ports.{sect}[{i}]: exactly one of port (1..65535) or port_key")
-    eg = net["egress"]
-    if eg["deny_private"] is None:
-        eg["deny_private"] = eg["mode"] in ("restricted", "internet")
-    if eg["allow_dns_host"] is None:
-        eg["allow_dns_host"] = not on_honeynet and eg["mode"] != "none"
-    if on_honeynet and eg["allow_dns_host"]:
-        errs.append("network.egress.allow_dns_host: false on honeynet (SR-16: no DNS from the honeypot)")
-    if eg["mode"] == "restricted" and not eg["allow"]:
-        errs.append("network.egress.allow: required when mode = \"restricted\" (else use mode = \"none\")")
-    if eg["mode"] != "restricted" and eg["allow"]:
-        errs.append(f"network.egress.allow: only with mode = \"restricted\" (mode is {eg['mode']!r})")
-    # policy (2026-12-10): default-deny egress; "internet" is the exception, declared with a
-    # reason and never reaching private ranges (a private target is an allow entry of its own)
-    if eg["mode"] == "internet" and len(eg["reason"].strip()) < 10:
-        errs.append("network.egress.reason: mode = \"internet\" needs a reason (why a list of destinations can't do)")
-    if eg["mode"] == "internet" and eg["deny_private"] is False:
-        errs.append("network.egress.deny_private = false: never with mode = \"internet\" (default-deny egress)")
-    if eg["mode"] == "internet" and m["kind"] == "decoy":
-        errs.append("network.egress.mode = \"internet\": a decoy never gets egress")
-    if m["kind"] == "decoy" and eg["log_prefix"] == "FWD-DROP: ":
-        errs.append("network.egress.log_prefix: a decoy logs its egress under its own prefix (CANARY-OUT/HONEY-OUT)")
-
-    unames = set()
-    for i, a in enumerate(m["accounts"]):
-        if a["name"] == "root":
-            errs.append(f"accounts[{i}].name: not root")
-        if a["name"] in unames:
-            errs.append(f"accounts[{i}].name = {a['name']!r}: twice")
-        unames.add(a["name"])
-        if bool(a["home"]) == bool(a["home_key"]):
-            errs.append(f"accounts[{i}]: exactly one of home or home_key")
-        if a["shell"] == "/bin/sh" and not a["forced_ssh"]:
-            errs.append(f"accounts[{i}].shell = \"/bin/sh\": only with forced_ssh = true (a forced-command account)")
-        lo = a["uid_min"] if a["uid_min"] is not None else (100 if a["system"] else 1000)
-        hi = a["uid_max"] if a["uid_max"] is not None else (999 if a["system"] else 60000)
-        a["uid_min"], a["uid_max"] = lo, hi
-        if not 1 <= lo <= hi <= 65533:
-            errs.append(f"accounts[{i}]: 1 <= uid_min <= uid_max <= 65533 (never UID 0)")
+            errs.append(f"network.private_bridges[{i}].nat: a role's private bridge never NATs (bridge NAT would rewrite "
+                        f"what logmon sees too). A container that needs the internet declares network.egress "
+                        f"mode = \"internet\" (with a reason): the host gives it its own SNAT, on its address and the "
+                        f"uplink only (operator decision 2026-12-10, docs/design/role-framework-changes.md)")
+    us = units(m)
+    sfxs = {u["suffix"]: {b["role"] for b in u["network"]["bridges"]} for u in us}
+    for u in us:
+        cross_unit(m, u, f"containers[{u['suffix'] or 'primary'}]." if multi else "", errs, labels, multi, sfxs)
+    keys = [b["ip_key"] for u in us for b in u["network"]["bridges"]]
+    if len(set(keys)) != len(keys):
+        errs.append("network.bridges[].ip_key: each address key once in the role (two NICs can't share an address)")
+    used = {b["role"][8:] for u in us for b in u["network"]["bridges"] if b["role"].startswith("private:")}
+    for lb in sorted(labels - used):
+        errs.append(f"network.private_bridges: {lb!r} has no container on it")
 
     lg = m["logging"]
     if lg["quarantine"] and not lg["quarantine_allow"]:
@@ -420,98 +595,23 @@ def cross(m, errs, docs):
     for pr in lg["programs"]:
         for rid in pr["rule_ids"]:
             # a core defcon rule has its runbook entry (every alert names one: docs are part of done)
-            if rid not in rids and rid not in docs["runbook"]:
+            if rid not in rids and docs is not None and rid not in docs["runbook"]:
                 errs.append(f"logging.programs {pr['name']!r}: rule {rid!r} is neither in defcon_rules nor a core rule (no docs/runbook.md#{rid})")
 
-    db = m["database"]
-    want_engine = {"none": ("",), "sqlite": ("sqlite3",), "socket-server": ("postgresql", "mariadb")}[db["mode"]]
-    if db["engine"] not in want_engine:
-        errs.append(f"database.engine = {db['engine']!r}: with mode {db['mode']!r} one of {', '.join(repr(e) for e in want_engine)}")
-    if db["mode"] != "none" and not db["path"]:
-        errs.append("database.path: required with a database")
-    if db["mode"] == "socket-server" and not db["socket"]:
-        errs.append("database.socket: required for a socket server (a Unix socket, never a TCP port)")
-    if db["mode"] != "socket-server" and db["socket"]:
-        errs.append("database.socket: only for mode = \"socket-server\"")
-    if db["mode"] != "none" and m["backup"]["enabled"]:
-        if not db["dump_command"]:
-            errs.append("database.dump_command: required with a database that is backed up")
-        if not m["backup"]["db_dump"]:
-            errs.append("backup.db_dump: required with a database that is backed up")
-    if db["mode"] == "none" and m["backup"]["db_dump"]:
+    bk = m["backup"]
+    dbs = [u for u in us if u["database"]["mode"] != "none"]
+    if dbs and bk["enabled"] and not bk["db_dump"]:
+        errs.append("backup.db_dump: required with a database that is backed up")
+    if len(dbs) > 1 and bk["enabled"]:
+        errs.append("database: at most one container of a role has a database (backup.db_dump is one dump)")
+    if not dbs and bk["db_dump"]:
         errs.append("backup.db_dump: there is no database")
-    for i, pt in enumerate(net["ports"]["listen"]):
-        if pt["bind"] != "loopback" and pt["port"] in (5432, 3306, 6379, 27017) and m["kind"] != "decoy":
-            errs.append(f"network.ports.listen[{i}]: a database port on a non-loopback address (the socket invariant, §0 rule 1)")
-
-    ns = m["nesting"]
-    if ns["enabled"]:
-        if m["required"] or m["kind"] == "decoy":
-            errs.append("nesting.enabled: never on a required role or a decoy")
-        if ns["runtime"] not in ("podman", "docker"):
-            errs.append("nesting.runtime: \"podman\" or \"docker\" when nesting is enabled")
-        if ns["log_driver"] != "journald":
-            errs.append("nesting.log_driver: must be \"journald\" (nested logs reach logmon through journald)")
-        if not ns["images"]:
-            errs.append("nesting.images: required (digest-pinned) when nesting is enabled")
-        if net["ports"]["public"] and ns["network_mode"] != "host":
-            errs.append("nesting.network_mode: \"host\" with public ports (real client addresses)")
-    elif ns["runtime"] or ns["images"]:
-        errs.append("nesting.runtime/images: only with nesting.enabled = true")
-
-    for i, a in enumerate(m["artefacts"]):
-        sh = a["sha256"]
-        for arch, v in sh.items():
-            if arch not in ("x86_64", "aarch64"):
-                errs.append(f"artefacts[{i}].sha256.{arch}: x86_64 or aarch64")
-            elif not isinstance(v, str) or not re.fullmatch(r"[0-9a-f]{64}|config:[a-z][a-z0-9_]*(\.[a-z0-9_]+)+", v):
-                errs.append(f"artefacts[{i}].sha256.{arch}: 64 lowercase hex or config:<dotted>")
-        if a["kind"] in ("binary", "tarball") and not sh:
-            errs.append(f"artefacts[{i}].sha256: required for a {a['kind']}")
-        if a["kind"] == "venv-constraints":
-            if not a["constraints_file"]:
-                errs.append(f"artefacts[{i}].constraints_file: required for venv-constraints")
-            elif not os.path.isfile(os.path.join(ROOT, a["constraints_file"])):
-                errs.append(f"artefacts[{i}].constraints_file = {a['constraints_file']!r}: no such file")
-    if (m["artefacts"] or ns["images"]) and not m["updates"]["non_apt_routine"]:
-        errs.append("updates.non_apt_routine: required with pinned artefacts or nested images")
-
-    sec_dests = set()
-    for i, s in enumerate(m["secrets"]):
-        if s["owner"] != "root" and s["owner"] not in unames:
-            errs.append(f"secrets[{i}].owner = {s['owner']!r}: root or a declared account")
-        if s["dest_path"] in sec_dests:
-            errs.append(f"secrets[{i}].dest_path: twice")
-        sec_dests.add(s["dest_path"])
-
-    up = m["updates"]
-    if up["order"] == "last" and n != "logmon":
-        errs.append("updates.order = \"last\": reserved for logmon")
-    # Decision #1, revised 2026-12-10: Debian security updates never depend on a role's own
-    # egress. auto (vh-ct-update, 12-updates) and manual-refresh (the operator) run apt in the
-    # container through the cluster's update path: [updates].apt_proxy, or the backnet's NAT
-    # (lib/config.py check FAILs updates without either); rebuild-only fetches nothing in
-    # place. Only a role whose own processes fetch (updates.self_fetch) needs egress for it.
-    if up["self_fetch"] and eg["mode"] == "none":
-        errs.append("updates.self_fetch = true: the role fetches its own updates, so network.egress can't be \"none\" (allow the source)")
-    if m["kind"] == "decoy" and up["apt_strategy"] == "auto":
-        errs.append("updates.apt_strategy = \"auto\": never for a decoy (no automated updates path to a honeypot: manual-refresh)")
-    if m["kind"] == "decoy" and up["self_fetch"]:
-        errs.append("updates.self_fetch: never for a decoy (a decoy has no egress)")
-    if m["kind"] == "decoy" and m["backup"]["enabled"]:
+    if m["kind"] == "decoy" and bk["enabled"]:
         errs.append("backup.enabled: a decoy carries no state worth a backup (false)")
-    if m["kind"] != "decoy" and not m["backup"]["enabled"]:
+    if m["kind"] != "decoy" and not bk["enabled"]:
         errs.append("backup.enabled = false: only decoys (policy: each role backs up its own state into the export)")
-    if m["backup"]["enabled"] and not (m["backup"]["paths"] or m["backup"]["db_dump"] or m["secrets"]):
+    if bk["enabled"] and not (bk["paths"] or bk["db_dump"] or any(u["secrets"] for u in us)):
         errs.append("backup: enabled but nothing to back up (paths, db_dump or [[secrets]])")
-    if up["non_apt_routine"].startswith("script:") and not os.path.isfile(os.path.join(ROOT, up["non_apt_routine"][7:])):
-        errs.append(f"updates.non_apt_routine: {up['non_apt_routine'][7:]} doesn't exist")
-    if m["sandbox"]["systemd_profile"] == "nested-runtime" and not ns["enabled"]:
-        errs.append("sandbox.systemd_profile = \"nested-runtime\": only with nesting.enabled")
-    if ns["enabled"] and m["sandbox"]["systemd_profile"] != "nested-runtime":
-        errs.append("sandbox.systemd_profile: \"nested-runtime\" with nesting enabled")
-    if m["sandbox"]["apparmor_profile"] and not m["sandbox"]["apparmor_profile"].startswith(f"roles/{n}/"):
-        errs.append("sandbox.apparmor_profile: under this role's own templates")
 
     for i, v in enumerate(m["viewers"]):
         if not v["template"].startswith(f"roles/{n}/"):
@@ -529,12 +629,25 @@ def cross(m, errs, docs):
             errs.extend(sub)
     if cs["keys"] and not cs["section"]:
         errs.append("config_schema.keys: needs config_schema.section (the table they live in)")
-    if net["ports"]["public"] and "public_ip" not in cs["role_keys"]:
+    if any(u["network"]["ports"]["public"] for u in us) and "public_ip" not in cs["role_keys"]:
         errs.append("config_schema.role_keys.public_ip: required with public ports ([roles.<r>].public_ip)")
+    for k in keys:
+        if k not in cs["role_keys"]:
+            errs.append(f"config_schema.role_keys.{k}: the address key a bridge uses must be declared (type ipv4)")
+    for b in pbs:
+        for kk in ("cidr_key", "host_ip_key"):
+            want = f"roles.{n}."
+            if not b[kk].startswith(want) or b[kk][len(want):] not in cs["role_keys"]:
+                errs.append(f"network.private_bridges {b['label']!r}.{kk} = {b[kk]!r}: a roles.{n}.<key> declared in config_schema.role_keys")
 
     st = m["selftest"]
+    root = docs.get("root", ROOT) if docs else ROOT
     for k in ("passive_script", "lab_test"):
-        if st[k] and not os.path.isfile(os.path.join(ROOT, st[k])):
+        # an installed tree carries roles/ but not lab/ (nor docs/): those are checked where
+        # they exist, in the repo (tools/security-gate.sh, tools/test-roles.py)
+        if docs is None and not st[k].startswith("roles/"):
+            continue
+        if st[k] and not os.path.isfile(os.path.join(root, st[k])):
             errs.append(f"selftest.{k} = {st[k]!r}: no such file")
         if st[k].startswith("roles/") and not st[k].startswith(f"roles/{n}/"):
             errs.append(f"selftest.{k}: under this role's own directory")
@@ -543,6 +656,8 @@ def cross(m, errs, docs):
     for r in m["defcon_rules"]:
         if r["runbook_anchor"] not in dc["runbook_anchors"]:
             errs.append(f"docs.runbook_anchors: must list {r['runbook_anchor']!r} (defcon rule {r['id']})")
+    if docs is None:   # an installed tree (no docs/): the anchors were checked in the repo
+        return
     for a in dc["runbook_anchors"]:
         if a not in docs["runbook"]:
             errs.append(f"docs.runbook_anchors: no '## {a}' in docs/runbook.md (merge docs/runbook.stub.md)")
@@ -553,7 +668,11 @@ def cross(m, errs, docs):
 
 
 def docs_anchors(root=ROOT):
-    return {"runbook": anchors("docs/runbook.md", root), "config": anchors("docs/config-reference.md", root),
+    """the docs' anchors; None for an installed tree (lib, phases, templates, roles, tests: no
+    docs/ and no lab/), where render checks everything else and the gate checked these"""
+    if not os.path.isdir(os.path.join(root, "docs")):
+        return None
+    return {"root": root, "runbook": anchors("docs/runbook.md", root), "config": anchors("docs/config-reference.md", root),
             "cheatsheet": anchors("docs/cheatsheet.md", root)}
 
 
@@ -565,6 +684,15 @@ def load_one(path, name, docs, text=None):
     except (OSError, tomllib.TOMLDecodeError) as e:
         return None, [f"{path}: {e}"]
     m = fill(TOP, raw, "", errs)
+    if isinstance(raw, dict) and "containers" in raw and "container" not in raw:   # both: cross() says "exactly one"
+        for k in PER_CT:
+            if k in raw and not (k == "network" and isinstance(raw[k], dict) and set(raw[k]) <= {"private_bridges"}):
+                errs.append(f"{k}: in a [[containers]] role it belongs in each [[containers]] entry "
+                            f"(only network.private_bridges stays at the role level)")
+        for c in m.get("containers") or []:
+            for k, t in PER_CT.items():
+                if c.get(k) is None:
+                    c[k] = [] if isinstance(t, tuple) else fill(t, {}, f"containers[{c.get('suffix', '?')}].{k}", errs)
     if errs:   # cross-field rules on a manifest with wrong types would only add noise
         return m, errs
     if m["name"] != name:

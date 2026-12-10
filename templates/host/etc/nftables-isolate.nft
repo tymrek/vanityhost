@@ -9,10 +9,12 @@ delete table bridge isolate
 table bridge isolate {
   chain forward {
     type filter hook forward priority filter; policy accept;
+    @@{isolate_private}
     meta ibrname != "@@{backnet_bridge}" accept
     ether type arp accept
     ether type ip6 ip6 nexthdr icmpv6 icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } drop   # no IPv6 here: no neighbour discovery between containers either, unlogged (SR-18)
     ct state established,related accept
+    @@{isolate_roles}
     ether type ip ip daddr @@{logmon_ip} tcp dport @@{log_port} accept
     ether type ip ip daddr @@{canary_ip} accept   # any backnet source may reach the canary
     meta pkttype { broadcast, multicast } drop   # link noise (IGMP, MLD, RS, DHCP): not an attack, not logged

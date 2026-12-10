@@ -1,0 +1,16 @@
+[Unit]
+Description=IPC server
+After=network-online.target
+
+[Service]
+User=vcfetch
+ExecStart=/usr/bin/python3 -I -m http.server --bind 0.0.0.0 --directory /var/lib/vcfetch 9100
+SyslogIdentifier=vcpair-ipc
+SyslogFacility=daemon
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

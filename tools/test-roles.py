@@ -45,7 +45,7 @@ GOOD = {
                    "host_source_key": "ircbot.binary_file", "pinned_date": "2026-12-04",
                    "sha256": {"x86_64": "config:ircbot.binary_sha256", "aarch64": D64}}],
     "secrets": [{"name": "ircbot_auth", "config_key": "secrets.ircbot_auth_file", "dest_path": "/etc/ircbot/auth.toml",
-                 "group": "ircbot", "mode": "0640", "format": "toml"}],
+                 "format": "toml"}],
     "backup": {"paths": [{"path": "/etc/ircbot/config.toml"}], "db_dump": {"filename": "bot.db"}},
     "updates": {"non_apt_routine": "verify-pin"},
     "config_schema": {"section": "ircbot", "role_keys": {"backnet_ip": {"type": "ipv4", "required": True}},
@@ -54,6 +54,35 @@ GOOD = {
     "docs": {"runbook_anchors": ["ircbot-ssrf-blocked", "ircbot-auth-fail"], "config_ref_section": "ircbot",
              "cheatsheet_section": "ircbot"},
 }
+
+# the two-container shape of docs/design/ircbot.md: ircbot (backnet + the private bridge, no
+# internet) and ircbot-fetch (the private bridge only, internet egress through the host's SNAT)
+GOOD_MULTI = {k: v for k, v in GOOD.items() if k not in ("container", "network", "accounts", "database", "artefacts",
+                                                        "secrets", "updates")}
+GOOD_MULTI.update({
+    "network": {"private_bridges": [{"label": "bot", "cidr_key": "roles.ircbot.private_cidr",
+                                     "host_ip_key": "roles.ircbot.private_host_ip"}]},
+    "containers": [
+        {"suffix": "", "packages": ["sqlite3"], "verify_units": ["ircbot.service"],
+         "network": {"bridges": [{"role": "backnet", "device": "eth0", "ip_key": "backnet_ip"},
+                                 {"role": "private:bot", "device": "eth1", "ip_key": "private_ip"}],
+                     "egress": {"mode": "restricted", "log_prefix": "BOT-OUT: ", "allow": [
+                         {"proto": "tcp", "ports": [6697], "dest": "role:znc", "note": "IRC over TLS to ZNC"},
+                         {"proto": "tcp", "ports": [9100], "dest": "container:fetch", "note": "the fetch IPC"}]}},
+         "accounts": [{"name": "ircbot", "home": "/var/lib/ircbot"}],
+         "database": GOOD["database"], "artefacts": GOOD["artefacts"], "secrets": GOOD["secrets"],
+         "updates": {"non_apt_routine": "verify-pin"}},
+        {"suffix": "fetch", "packages": ["ca-certificates"], "verify_units": ["ircbot-fetch.service"],
+         "network": {"bridges": [{"role": "private:bot", "device": "eth0", "ip_key": "fetch_private_ip"}],
+                     "ports": {"listen": [{"proto": "tcp", "port": 9100}]},
+                     "egress": {"mode": "internet", "reason": "URL titles from any public web server",
+                                "log_prefix": "BOT-OUT: ", "allow_dns_host": True}}}],
+    "config_schema": {"section": "ircbot", "role_keys": {
+        "backnet_ip": {"type": "ipv4", "required": True}, "private_ip": {"type": "ipv4", "required": True},
+        "fetch_private_ip": {"type": "ipv4", "required": True}, "private_cidr": {"type": "cidr", "required": True},
+        "private_host_ip": {"type": "ipv4", "required": True}},
+        "keys": {"nick": {"type": "str", "required": True, "neutral_visible": True}}},
+})
 
 N = {"ok": 0, "bad": 0}
 
@@ -76,7 +105,7 @@ def toml(v, key=None):
         if isinstance(x, (int, float)):
             return str(x)
         if isinstance(x, str):
-            return '"' + x.replace("\\", "\\\\").replace('"', '\\"') + '"'
+            return '"' + x.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n") + '"'
         if isinstance(x, list):
             return "[" + ", ".join(scalar(y) for y in x) + "]"
         if isinstance(x, dict):
@@ -167,7 +196,12 @@ def main():
         ("a binary without sha256", put(["artefacts", 0, "sha256"], {}), r"sha256: required"),
         ("a sha256 that isn't 64 hex", put(["artefacts", 0, "sha256"], {"x86_64": "abc"}), r"64 lowercase hex"),
         ("artefacts without a non-apt routine", put(["updates", "non_apt_routine"], ""), r"non_apt_routine: required"),
-        ("a secret readable by others", put(["secrets", 0, "mode"], "0644"), r"one of '0600', '0640'"),
+        ("a secret readable by others", put(["secrets", 0, "mode"], "0644"), r"never readable or writable by others"),
+        ("a secret readable by others, even with a reason", lambda m: m["secrets"][0].update(mode="0604", reason="the web server reads it too"),
+         r"never readable or writable by others"),
+        ("a group-readable secret without a reason", put(["secrets", 0, "mode"], "0640"), r"mode other than the default .* needs a reason"),
+        ("a root-owned secret without a reason", put(["secrets", 0, "owner"], "root"), r"owner other than the default .* needs a reason"),
+        ("a secret in a container with no account and no owner", lambda m: m.update(accounts=[]), r"declares no \[\[accounts\]\] to own it"),
         ("a secret outside [secrets]", put(["secrets", 0, "config_key"], "ircbot.password"), r"secrets\.<key>"),
         ("a secret owned by an undeclared account", put(["secrets", 0, "owner"], "mallory"), r"root or a declared account"),
         ("an account with a login shell", put(["accounts", 0, "shell"], "/bin/bash"), r"accounts\[0\]\.shell"),
@@ -180,10 +214,10 @@ def main():
         ("a defcon rule without samples", lambda m: m["defcon_rules"][0].pop("samples"), r"samples: required"),
         ("a defcon rule with an empty samples list", put(["defcon_rules", 0, "samples"], []), r"at least one verbatim line"),
         ("a sample that isn't a stored log line", put(["defcon_rules", 0, "samples"], ["FETCH-REFUSED reason=x"]), r"as logmon stores it"),
-        ("a NAT'd private bridge", lambda m: m.update(container=None) or m.pop("container") or m.update(
-            containers=[{"suffix": "a"}, {"suffix": "b"}],
-            network=dict(m["network"], private_bridges=[{"label": "db", "cidr_key": "roles.ircbot.private_cidr",
-                                                         "host_ip_key": "roles.ircbot.private_host_ip", "nat": True}])), r"never NATs"),
+        ("a multi-line sample with an empty line", put(["defcon_rules", 0, "samples"],
+         ["2026-12-10T12:00:00+00:00 ircbot ircbot: AUTH-FAIL upstream=znc\n\n2026-12-10T12:00:01+00:00 ircbot ircbot: AUTH-FAIL upstream=znc"]), r"an empty line"),
+        ("a multi-line sample with a line that isn't stored form", put(["defcon_rules", 0, "samples"],
+         ["2026-12-10T12:00:00+00:00 ircbot ircbot: AUTH-FAIL upstream=znc\nAUTH-FAIL upstream=znc"]), r"line 2 = .*as logmon stores it"),
         ("internet egress without a reason", lambda m: m["network"]["egress"].update(mode="internet", allow=[]), r"needs a reason"),
         ("internet egress reaching private ranges", lambda m: m["network"]["egress"].update(mode="internet", allow=[], deny_private=False,
                                                                                             reason="link previews of arbitrary URLs"), r"never with mode"),
@@ -240,6 +274,33 @@ def main():
     ms, e = roles.discover()
     ok(f"every roles/*/manifest.toml in the repo validates ({len(ms)})") if not e else bad(f"repo roles: {e}")
 
+    # two containers (2026-12-10, interface questions 2-4)
+    e = errs_of(copy.deepcopy(GOOD_MULTI))
+    ok("the two-container fixture (ircbot + ircbot-fetch) validates") if not e else bad(f"two-container fixture: {e}")
+    mm, _ = roles.load_one("x", "ircbot", DOCS, toml(GOOD_MULTI))
+    us = roles.units(mm) if mm else []
+    ok("units(): ircbot and ircbot-fetch, each with its own egress") if [u["name"] for u in us] == ["ircbot", "ircbot-fetch"] and \
+        [u["network"]["egress"]["mode"] for u in us] == ["restricted", "internet"] else bad(f"units: {[(u['name'], u['network']['egress']['mode']) for u in us]}")
+    def mfail(desc, mut, pat):
+        m = copy.deepcopy(GOOD_MULTI)
+        mut(m)
+        e = errs_of(m)
+        ok(f"refused: {desc}") if any(re.search(pat, x) for x in e) else bad(f"not refused: {desc} (errors: {e})")
+    mfail("a NAT'd private bridge", lambda m: m["network"]["private_bridges"][0].update(nat=True), r"never NATs .*egress.*uplink only")
+    mfail("a role-level section in a [[containers]] role", lambda m: m.update(accounts=[{"name": "x", "home": "/x"}]),
+          r"belongs in each \[\[containers\]\] entry")
+    mfail("two unsuffixed containers", lambda m: m["containers"][1].update(suffix=""), r"suffix values must be unique")
+    mfail("container:<suffix> naming no container", lambda m: m["containers"][0]["network"]["egress"]["allow"][1].update(dest="container:nope"),
+          r"no such container")
+    mfail("container:<suffix> without a shared bridge", lambda m: m["containers"][0]["network"].update(
+        bridges=[{"role": "backnet", "device": "eth0", "ip_key": "backnet_ip"}]), r"shares no bridge")
+    mfail("internet egress without a reason, per container", lambda m: m["containers"][1]["network"]["egress"].update(reason=""),
+          r"containers\[fetch\]\.network\.egress\.reason")
+    mfail("an undeclared address key", lambda m: m["config_schema"]["role_keys"].pop("fetch_private_ip"), r"role_keys\.fetch_private_ip")
+    mfail("a private bridge nobody is on", lambda m: m["network"]["private_bridges"].append(
+        {"label": "spare", "cidr_key": "roles.ircbot.private_cidr", "host_ip_key": "roles.ircbot.private_host_ip"}), r"'spare' has no container")
+    mfail("a database in two containers", lambda m: m["containers"][1].update(database=GOOD["database"]), r"at most one container")
+
     # Decision #1 revised (2026-12-10): apt auto needs no role egress; the default is "none"
     m = copy.deepcopy(GOOD)
     m["network"]["egress"] = {"mode": "none"}
@@ -275,9 +336,22 @@ def main():
                 ok(f"new-role {' '.join(args)}: created, placeholders filled, egress \"none\" with no allow, only TODOs left")
             else:
                 bad(f"new-role {' '.join(args)}: rc={r.returncode} unfilled={unfilled} {r.stdout[-300:]} {r.stderr[-200:]}")
-        aa = os.path.isfile(os.path.join(tmp, "roles", "demob", "templates", "etc", "apparmor.d", "vanityhost.demob"))
+        aa = os.path.isfile(os.path.join(tmp, "roles", "demob", "templates", "etc", "apparmor.d", "usr.local.bin.demob"))
         na = not os.path.exists(os.path.join(tmp, "roles", "demoa", "templates", "etc", "apparmor.d"))
         ok("--apparmor keeps the profile stub; without it, none") if aa and na else bad(f"apparmor stub: kept={aa} absent-without={na}")
+        # policy 9 (addendum 2 B3): what new-role puts in a container names nothing of the install
+        # (file names and contents; the unit's Description is the role name)
+        give, nfiles = [], 0
+        for d, _, fs in os.walk(os.path.join(tmp, "roles", "demob", "templates")):
+            for f in fs:
+                nfiles += 1
+                pth = os.path.join(d, f)
+                if re.search(r"vanityhost", f + open(pth, encoding="utf-8").read(), re.I):
+                    give.append(os.path.relpath(pth, tmp))
+        unit = open(os.path.join(tmp, "roles", "demob", "templates", "etc", "systemd", "system", "demob.service"), encoding="utf-8").read()
+        ok(f"new-role: no install name in {nfiles} container template(s); Description=demob") \
+            if not give and nfiles >= 3 and re.search(r"^Description=demob$", unit, re.M) else \
+            bad(f"new-role: fingerprints {give} in {nfiles} file(s); unit: {re.findall(r'^Description=.*', unit, re.M)}")
         for args, why in ((["www"], "an existing role"), (["Bad_name"], "an invalid name"), (["demoa"], "a role that exists"),
                           (["zz1", "--db", "oracle"], "an unknown engine"), (["zz2", "--nesting", "lxc"], "an unknown runtime")):
             r = subprocess.run([sys.executable, "-I", nr] + args, capture_output=True, text=True)
@@ -297,30 +371,68 @@ def main():
     try:
         for d in ("lib", "docs"):
             shutil.copytree(os.path.join(ROOT, d), os.path.join(tmp, d), ignore=shutil.ignore_patterns("__pycache__"))
+        os.makedirs(os.path.join(tmp, "lab"), exist_ok=True)   # the fixture's lab test, in the copy only
+        open(os.path.join(tmp, "lab", GOOD["selftest"]["lab_test"].split("/")[-1]), "w").close()
         for f in ("config-reference.md", "cheatsheet.md"):  # the fixture's doc sections, in the copy only
             with open(os.path.join(tmp, "docs", f), "a", encoding="utf-8") as fh:
                 fh.write("\n## ircbot\n")
         if not (os.access(dbin, os.X_OK) and os.path.isfile(dtoml)):
             bad(f"role-rule-samples: needs {dbin} and VH_TEST_DEFCON_TOML (a rendered defcon.toml): not run")
-            bad("role-rule-samples: not run")
+            for _ in range(3):
+                bad("role-rule-samples: not run")
         else:
             bo = "2026-12-10T12:00:00+00:00 irc kernel: BOT-OUT: IN=incusbr0 OUT=eth0 SRC=10.10.10.240 DST=169.254.169.254 LEN=60 PROTO=TCP SPT=40000 DPT=80"
-            for samples, want_rc, what in (([bo], 0, "a sample that raises bot-egress passes"),
-                                           ([bo, bo.replace("BOT-OUT:", "BOT-XX:")], 1, "a sample that raises nothing fails")):
+            ax = "2026-12-10T12:00:00+00:00 ircbot named: client @0x1 192.0.2.7#53 (example.com): zone transfer 'example.com/AXFR/IN' denied"
+            for rid, lv, prog, samples, want_rc, want_out, what in (
+                    ("bot-egress", 2, "kernel", [bo], 0, "2 forged variant(s); 0 failure",
+                     "a sample that raises bot-egress passes, and its forgeries (from vcforger, from ircbot) don't"),
+                    ("bot-egress", 2, "kernel", [bo, bo.replace("BOT-OUT:", "BOT-XX:")], 1, "not raised by",
+                     "a sample that raises nothing fails"),
+                    ("bot-egress", 2, "kernel", [bo + "\n" + bo.replace("DPT=80", "DPT=443")], 0, "1 sample(s), 2 forged",
+                     "a multi-line (burst) sample is replayed together and passes"),
+                    # a rule defcon binds to text, not to its sender (named's, from any container):
+                    # the forged variant raises it, so the gate refuses it
+                    ("dns-axfr-denied", 4, "named", [ax], 1, "by a FORGED line from 'vcforger'",
+                     "a rule a forged line from another container raises fails")):
                 m = copy.deepcopy(GOOD)
-                m["logging"]["programs"][0]["rule_ids"] = ["bot-egress"]
-                m["docs"]["runbook_anchors"] = ["bot-egress"]
-                m["defcon_rules"] = [{"id": "bot-egress", "levels": [2], "program": "kernel", "summary": "the bot's egress", "samples": samples}]
+                m["logging"]["programs"][0]["rule_ids"] = [rid]
+                m["docs"]["runbook_anchors"] = [rid]
+                m["defcon_rules"] = [{"id": rid, "levels": [lv], "program": prog, "summary": "a fixture rule", "samples": samples}]
+                if prog == "named":
+                    m["logging"]["programs"].append({"name": "named", "facility": "daemon", "disposition": "handled", "rule_ids": [rid]})
                 os.makedirs(os.path.join(tmp, "roles", "ircbot"), exist_ok=True)
                 open(os.path.join(tmp, "roles", "ircbot", "manifest.toml"), "w").write(toml(m))
                 r = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "tools", "role-rule-samples.py"), dbin, dtoml, tmp],
                                    capture_output=True, text=True)
-                ok(f"role-rule-samples: {what}") if r.returncode == want_rc and "control ok" in r.stdout else \
-                    bad(f"role-rule-samples ({what}): rc={r.returncode} {r.stdout[-300:]} {r.stderr[-300:]}")
+                ok(f"role-rule-samples: {what}") if r.returncode == want_rc and "control ok" in r.stdout and want_out in r.stdout else \
+                    bad(f"role-rule-samples ({what}): rc={r.returncode} {r.stdout[-400:]} {r.stderr[-300:]}")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
-    want = 2 + 2 + 2 + len(cases) + 3 + 2 + 5 + 1 + 5 + 1
+    # an installed tree (lib, roles, ...: no docs/, no lab/) validates a role whose docs and lab
+    # test live in the repo: render runs there (the gate checks those in the repo)
+    tmp = tempfile.mkdtemp(prefix="test-roles-i-")
+    try:
+        os.makedirs(os.path.join(tmp, "roles"))
+        shutil.copytree(os.path.join(ROOT, "lab", "fixtures", "roles", "vcpair"), os.path.join(tmp, "roles", "vcpair"))
+        ms, e = roles.discover(tmp)
+        ok("an installed tree (no docs/, no lab/) validates lab/fixtures/roles/vcpair") if not e and [m_["name"] for m_ in ms] == ["vcpair"] \
+            else bad(f"installed tree: {e}")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    # the secrets defaults resolve to the service account; another mode with a reason is accepted
+    m = copy.deepcopy(GOOD)
+    m["secrets"].append({"name": "shared", "config_key": "secrets.ircbot_shared", "dest_path": "/etc/ircbot/shared",
+                         "owner": "root", "group": "ircbot", "mode": "0640", "reason": "read by the ircbot group, written by root only"})
+    got, errs = roles.load_one("<test>", "ircbot", DOCS, toml(m))
+    sec = got["secrets"] if got else []
+    svc = GOOD["accounts"][0]["name"]
+    ok(f"secrets: defaults -> 0600 {svc}:{svc}; root:ircbot 0640 with a reason accepted") \
+        if not errs and [(x["owner"], x["group"], x["mode"]) for x in sec] == [(svc, svc, "0600"), ("root", "ircbot", "0640")] else \
+        bad(f"secrets defaults: {errs} {[(x['owner'], x['group'], x['mode']) for x in sec]}")
+
+    want = 2 + 2 + 2 + 2 + 9 + len(cases) + 3 + 2 + 5 + 1 + 5 + 1 + 2 + 1 + 1 + 1
     total = N["ok"] + N["bad"]
     if total != want:
         bad(f"ran {total} checks, expected {want}")

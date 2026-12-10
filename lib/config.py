@@ -16,6 +16,9 @@ import re
 import shlex
 import sys
 import tomllib
+import os
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 ROLES = ("www", "ns", "logmon", "canary", "znc", "honey")
 # [updates] (12-updates): the defaults when a key (or the whole table) is absent
@@ -487,6 +490,23 @@ def check(cfg):
         else:
             row("PASS", "config.disk", f"every {dv('interval', '15min')}: warn {ints['warn_pct']}%, crit {ints['crit_pct']}%, "
                 f"projected < {ints['projected_crit_days']} d")
+
+    # ---- manifest roles (roles/<name>/manifest.toml): the manifests, then joined with this config
+    try:
+        import mroles
+        import roles as R
+        ms, merrs = R.discover()
+        want = [m for m in ms if opt(cfg, f"roles.{m['name']}.enabled", False) is True]
+        if merrs:
+            row("FAIL", "config.roles-manifest", "; ".join(merrs[:4]))
+        elif want:
+            _, perrs = mroles.plan(cfg, ms)
+            if perrs:
+                row("FAIL", "config.roles-manifest", "; ".join(perrs[:6]))
+            else:
+                row("PASS", "config.roles-manifest", "enabled: " + ", ".join(m["name"] for m in want))
+    except Exception as e:   # a broken manifest module must not pass by being skipped
+        row("FAIL", "config.roles-manifest", f"lib/roles.py/mroles.py: {type(e).__name__}: {e}")
 
     # ---- backup (11-backup)
     if opt(cfg, "backup.enabled", False):

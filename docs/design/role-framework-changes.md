@@ -19,47 +19,75 @@ one line per change: date, commit, what changed. neon reconciles
 | 2026-12-10 | 7da220e | `lib/roles.py`: `anchors()`, `docs_anchors()` and `discover()` read the docs of the tree they are given (`root`), not always the repo's. |
 | 2026-12-10 | 2a4038c | **`network.egress.mode` defaults to `"none"`** (was `"restricted"`). `roles/_template/manifest.toml` ships `mode = "none"` with no `[[network.egress.allow]]` (the 80/443 internet allow is gone), so a role made by `tools/new-role` starts with no egress. A role that needs some declares `mode = "restricted"` and one allow per destination; `restricted` with no allow is still refused. |
 | 2026-12-10 | 2a4038c | **Decision #1 revised: Debian security updates never depend on a role's own egress.** The rule "`apt_strategy = "auto"` needs egress" is gone. Which strategy needs what: `auto`: 12-updates (`vh-ct-update`) runs apt in the container through the cluster's update path, `[updates].apt_proxy` or the backnet's NAT (`lib/config.py check` already FAILs `[updates].enabled` with neither), no role egress; `manual-refresh`: the operator runs it through the same path, no role egress; `rebuild-only`: nothing is fetched in place. New field **`updates.self_fetch`** (bool, default false): the role's own processes download updates (pip, `podman auto-update`, an image pull inside the container); only then must `network.egress` not be `"none"`. Decoys: `apt_strategy = "auto"` and `self_fetch` are refused. `tools/new-role --nesting` notes that pulling images inside the container needs `self_fetch` and an allow for the registry. Lab test: `lab/test-role-updates.sh`. |
+| 2026-12-10 | @A2 | **Addendum 2 B1.** 65-roles' database-port checks prove `ss` ran from inside the container (`sh -c 'ss -Hltn && echo END'`; the old `; echo END` ran on the host and was always there) and treat an empty listener list as a pass: a hardened container that listens on nothing (the ircbot main container; the lab fixture's `vcpair-spare`) is not a failure. `ss -Hlx` (database sockets) the same. |
+| 2026-12-10 | @A2 | **Addendum 2 B2.** `tools/role-rule-samples.py` replays forged variants of every sample: the same line(s) from another container (`vcforger`), and, for a line the host sends, from the role's own container. A forgery that raises the rule at any level fails the gate: a role rule must be bound to its trusted sender (logmon names each line by its source address), not to text a container can write. A forgery control (a container's `vh-updates` PIN-STALE must not raise `pin-stale`) runs with the positive control. Samples may hold several lines (`"\n"`-joined, each in stored form): a burst rule's N lines in T are replayed together. |
+| 2026-12-10 | @A2 | **defcon 0.8.0 (not released yet): kernel lines only from the host.** FWD-DROP, BOT-OUT, CANARY-OUT, HONEY-OUT, TELESCOPE and the rest of the firewall's lines are accepted only from `host_name`; a container's `logger -t kernel …` is ignored (stderr), so a container can't raise `bot-egress` (DEFCON 2) or `canary-egress` under another's address. Found by B2's forgery replay. Not fixed (reported): `opencanary` lines are accepted from any sender (a forged one from `www` raises `honey-internal`, DEFCON 1), and `named` lines too (`dns-axfr-denied`). |
+| 2026-12-10 | @A2 | **Addendum 2 B3 (policy 9).** `tools/new-role` writes `Description=<role>` (was `vanityhost role <role>`) and the AppArmor profile is `templates/etc/apparmor.d/usr.local.bin.<role>` (was `vanityhost.<role>`), named after the binary as Debian names its own. `tools/test-roles.py` checks a generated role's container templates name nothing of the install. |
+| 2026-12-10 | @A2 | **Addendum 2 B4 (policy 7).** `[[secrets]]`: `mode` defaults to `0600` and `owner` to the container's service account (its first `[[accounts]]` entry), `group` to the owner's. Any other owner, group or mode needs a `reason` (10+ characters); a mode with any bit for others (`0604`, `0644`) is refused even with one; a container with secrets but no account and no owner is refused. |
+| 2026-12-10 | @A2 | **Addendum 2 B5.** The refusal for `private_bridges[].nat = true` names the approved path: `network.egress.mode = "internet"` (with a reason) gets the container its own SNAT, on its address and the uplink only. Decision #1's "or the backnet's NAT": **not reworded; reported to the operator** (the backnet has Incus bridge NAT, see "Backnet NAT" below). |
+| 2026-12-10 | @A2 | **Per-container schema (interface questions 2-4).** A `[[containers]]` role declares `network` (bridges, ports, egress), `accounts`, `groups`, `database`, `nesting`, `artefacts`, `secrets`, `updates` and `sandbox` in each `[[containers]]` entry; the role-level form of these is refused (only `network.private_bridges` stays role-level). At most one `suffix = ""` (the primary, named `<role>`); `"primary"` is reserved. Each container: `eth0` first, at least one bridge. Same-bridge pairs are `egress.allow` entries with `dest = "container:<suffix>"` (`container:primary` for the unsuffixed one) or `role:<name>`: both containers must share a bridge, and the pair is rendered into the `bridge` table. `ip_key`s are unique and declared in `config_schema.role_keys`; a private bridge's `cidr_key`/`host_ip_key` are `roles.<role>.<key>` declared there (new key type `cidr`). `roles-check.json` is schema 2 (`units`); 65-roles and the pins iterate the units. |
+| 2026-12-10 | @I1 | **Install plan and config check.** `lib/mroles.py` joins the enabled manifest roles with the config: container names, NICs and addresses, private bridges, egress as concrete destinations, the apt proxy path, the firewall rules (below). `lib/config.py check` row `config.roles-manifest`: unknown/missing/mistyped keys, an address outside its bridge or used twice, a private bridge overlapping the backnet, honeynet, WireGuard or another role's, a taken container name, and a container with `apt_strategy` `auto`/`manual-refresh`, egress other than `"internet"` and no `[updates].apt_proxy`. Render writes `roles-install.json` and adds the role's containers to srchost.json (every NIC), defcon.toml (`expect_hosts`, `[containers]` CIDRs, `bridges`, `ignore_programs` as `<container>:<program>`, expected accounts), 50-forward.conf (`forward_by_name` programs), ct-update.json and disk.json. Templates: `roles/<r>/templates/<path>`, with `[[containers]]` `roles/<r>/templates/<suffix\|primary>/<path>`; a role key is `@@{<key>}` and may not shadow a global template name. No manifest role enabled: the render is byte-identical (golden diff unchanged). |
+| 2026-12-10 | @I1 | **Private bridges.** 05-incus creates each as `vhp<label>` at `host_ip/<prefix>`, `ipv4.nat=false`, `ipv6.address=none`, `raw.dnsmasq=stop-dns-rebind`. Host input: DHCP; DNS only for a container with `allow_dns_host`; the apt proxy for an apt-managed container; everything else logged (the role's `input_log_prefix`) and dropped. `bridge isolate`: per private bridge, ARP, replies, the declared pairs, broadcast/multicast dropped, then log (the role's `log_prefix`) and drop. A container without a backnet NIC reaches logmon:514 routed (one forward accept); logmon names it by its private address. |
+| 2026-12-10 | @I1 | **Egress rendering.** Per NIC, every rule matching the bridge (`iifname`) and the address together, before the backnet's general accept: explicit destinations; then with `deny_private`, RFC 1918, CGNAT, loopback, link-local, multicast, 0/8 and `[uplink].block` logged and dropped; then the internet accepts (`oifname $PUBIF`, IPv4); then log and drop. **SNAT (item 0):** each internet-egress NIC gets `iifname <bridge> ip saddr <addr> oifname $PUBIF snat to [uplink].host_ip` in `ip edge_nat` (srcnat − 1, before Incus's own rules), on every bridge including the backnet, so a role's way out never depends on the backnet's bridge NAT. Nothing it sends to logmon or another bridge is translated. |
+| 2026-12-10 | @I1 | **Installed trees.** An install carries lib, phases, templates, roles and tests, not docs/ or lab/. `lib/roles.py` checked every manifest's doc anchors and `selftest.lab_test` there too, so render refused every enabled manifest role on a real host (found by the first lab run). On a tree without docs/, the docs anchors and a `lab/` test are not checked (the repo's gate and test-roles check them); `selftest` paths are now checked in the tree being validated (they were always checked against the repo). |
+| 2026-12-10 | @I1 | **65-roles, found by the first two-container lab run.** Its plan used tab-separated fields, which `read` collapses: an empty suffix vanished and the checks ran against `vcpair-0`. It now uses `\x1f` and the container's installed name (render adds `ct` to each unit in roles-check.json, from `[roles.<n>].name`). Its loop fed `incus exec` the plan on stdin (a swallowed row was simply never checked) and counted the rows it reached: the loop reads fd 3 and the expected count is the plan's length. |
+| 2026-12-10 | @I1 | **`ct_state NAME`** (phases/ct.sh) replaces `incus list NAME -f csv -c s` in ct_ensure, 07-roles and 08-defcon: `incus list` matches every instance whose name starts with NAME, so `vcpair` returned three states and a re-run tried to start a running container. |
+| 2026-12-10 | @I1 | **`NoNewPrivileges` in containers.** The container image's lxc systemd generator writes `/run/systemd/system/service.d/zzz-lxc-service.conf` at every boot: `NoNewPrivileges=no` (and `ProtectControlGroups=no`, `ProtectKernelTunables=no`, `ProcSubset=all`, `PrivateNetwork=no`) for **every** service, overriding the unit's own setting; the lab's running process had `NoNewPrivs: 0`. Found by 65-roles' sandbox check. For a manifest role's `strict` unit render adds `/etc/systemd/system/<unit>.d/zzzz-sandbox.conf` (`NoNewPrivileges=yes`, sorting after the generator's); 65-roles checks the running process's `NoNewPrivs`, not only systemd's view. **Built-in roles: reported, not changed** (production's `defcon.service` and `znc.service` set it and run on the same image). |
+| 2026-12-10 | @I1 | **07-roles driver** for manifest roles, from `roles-install.json`: the container from its image (`eth0` via `ct_ensure`); further NICs with a networkd file first (DHCP for the address and the bridge route, never a second default route or resolver); Incus limits; `security.nesting`; the apt drop-in (with the proxy) before any package; the common files and baseline; apt timers masked; packages; system accounts; secrets (never printed; owner/group/mode as resolved); pinned artefacts (sha256 checked on the host); every rendered file of the container; `mask_units`; `verify_units` enabled and checked running; `hooks/configure.sh` if present. |
 
 ## Not built yet (design)
 
-- Rendering and installing a migrated role (migration steps 1–7: znc, ns, www, canary, honey,
-  logmon, cleanup). Until then the manifests are checked but nothing consumes them.
-- Private per-role bridges for multi-container roles: Incus bridge with `bridge isolate`
-  on every port (SR-27), `ipv4.nat=false`/`ipv6.nat=false`, no DHCP route out, and a
-  `bridge`-family nftables table filtering same-bridge traffic to the declared
-  `network.ports.backnet`-style pairs. WireGuard only for traffic that leaves the host.
-- Egress rendering from `network.egress` (the `inet` forward chain per container).
+- Migration steps 1–7 (znc, ns, www, canary, honey, logmon, cleanup): the six built-in roles
+  are still hard-coded; each moves into a manifest with a zero-diff golden guard.
+- Host-side role files (`roles/<r>/templates/host/`, viewers): not rendered yet.
+- Public forwards (`network.ports.public`) and WireGuard ports for manifest roles: not
+  rendered yet (ircbot needs neither).
+- Secrets: 07-roles doesn't syntax-check `format` yet, and a missing optional secret
+  (`required = false`) is skipped, not created as an empty `0600` placeholder.
+- Artefacts: installed by 07-roles (sha256 checked on the host), not yet exercised in the lab.
 
-## Open interface questions (for the two-container ircbot)
+## Interface decisions (2026-12-10, second list)
 
-The framework can't render a two-container role yet (STATUS says when it can). Questions
-found so far, against `docs/design/ircbot.md` §1 and the 2026-12-10 policies:
+Item 0 is the operator's; 2–6 were left to Claude Code ("consistent with the policies, each
+with its reason"). None weakens a policy or changes production (no manifest role is enabled
+there; the golden diff is unchanged).
 
-1. **Internet egress for ircbot-fetch vs. "no NAT on a private bridge".** ircbot.md §1.1 gives
-   `private:ircbot` `nat=true` so ircbot-fetch (no backnet NIC by design) reaches the internet
-   through it. The policy (and `lib/roles.py` since 7da220e) refuses NAT on a role's private
-   bridge. Options: (a) a second, per-container egress bridge (`egress:ircbot`, NAT, one port
-   only, `bridge isolate`, the fetcher's only route out) and `private:ircbot` stays non-NAT for
-   ircbot ↔ ircbot-fetch; (b) the host NATs the fetcher's address explicitly in the `inet`
-   table (a per-address masquerade rule instead of a bridge-wide `ipv4.nat`); (c) an operator
-   exception for this one bridge. Recommendation: (b): one rule, rendered from
-   `network.egress.mode = "internet"` on that container, keeps "the bridge never NATs" true
-   and puts the NAT next to the BOT-OUT rules that already filter that address.
-2. **Per-container egress.** `network.egress` is per role today; ircbot needs `none` for
-   `ircbot` and `internet` (80/443, `deny_private`) for `ircbot-fetch`. Proposal:
-   `[[containers]].egress`, overriding the role's.
-3. **Primary container naming.** ircbot.md §2 wants `suffix = ""` for the primary
-   (`ircbot`, `ircbot-fetch`); `lib/roles.py` requires a suffix on every `[[containers]]`
-   entry. Proposal: allow at most one empty suffix.
-4. **Where the `bridge`-family rules for a private bridge come from.** ircbot.md §1.3 writes
-   them by hand. Proposal: `network.private_bridges[].allow = [{from, to, proto, port}]`,
-   rendered into the `bridge` table (arp, established, the pairs, drop + log); everything
-   else is dropped and logged under the role's `log_prefix`.
-5. **DNS for the fetcher.** ircbot.md uses the private bridge's `.1:53` (dnsmasq on a
-   `private:` bridge). With no NAT and `stop-dns-rebind`, the private bridge needs its own
-   dnsmasq settings: same `raw.dnsmasq` as the backnet? Proposal: yes, rendered for every
-   private bridge that has a container with egress.
-6. **Logging from a container without a backnet NIC.** ircbot-fetch logs to logmon:514
-   through the host's forward chain (ircbot.md §1.3, rule 1). That is routed traffic, so
-   logmon sees the fetcher's private address: defcon's source-IP naming needs the private
-   address → `ircbot-fetch` mapping (render it into defcon.toml `[containers]`).
+1. **Internet for a container on a private bridge (operator decision, item 0).** The bridge
+   never NATs (`lib/roles.py` still refuses `nat = true`). A container whose egress is
+   `"internet"` (or allows `internet`) gets one SNAT rule per address: its own address, out of
+   the uplink only, to the host's address, rendered from its egress next to its BOT-OUT rules.
+   Logmon, the backnet and other bridges see its real address. Reason: per-address
+   translation keeps source-IP naming true for everything internal, which bridge NAT would not.
+2. **Per-container sections.** Everything that belongs to a container (network incl. egress,
+   accounts, groups, database, nesting, artefacts, secrets, updates, sandbox) is declared in
+   its `[[containers]]` entry; the role-level form is refused for a `[[containers]]` role
+   rather than inherited. Reason: no silent inheritance of egress or secrets from a role-wide
+   default (policies 3 and 7: each container's egress and secrets are its own, explicit).
+3. **The primary's name.** At most one `suffix = ""` (the container is `<role>`); others are
+   `<role>-<suffix>`; `"primary"` is reserved (it names the unsuffixed one in templates and
+   `container:primary`). Reason: ircbot.md's names, unambiguous references.
+4. **Same-bridge pairs.** No separate pair list: a pair is an `egress.allow` entry with
+   `dest = "container:<suffix>"` (or `role:<name>`) and the ports; render puts it in the
+   `bridge` table when both share a bridge, else in the forward chain. Reason: one place
+   declares everything a container may reach, and the same deny-by-default applies to both.
+5. **DNS on a private bridge.** Every private bridge gets `stop-dns-rebind` (no
+   `rebind-domain-ok`: the bridge serves no site names); a container may use the host's
+   resolver only with `allow_dns_host = true`, otherwise its DNS is logged and dropped.
+   Reason: DNS is a way out (SR-16); the fetcher needs it, its siblings don't.
+6. **Naming the sources.** srchost.json maps every address of every manifest container
+   (each NIC) to its container name, and defcon's `[containers]` list includes the private
+   bridges' CIDRs. Reason: a log line or a firewall line from any of its addresses is
+   attributed to the container, never to the host.
+
+## Backnet NAT (addendum 2 B5: reported to the operator, not changed)
+
+Decision #1's "or the backnet's NAT" was checked against the as-built system. The backnet
+**does** have Incus bridge NAT: the 2026-12-04 snapshot (STATE.txt) shows
+`incusbr0 ipv4.nat: "true"` and Incus's own `table inet incus` → `pstrt.incusbr0`:
+`ip saddr <backnet> ip daddr != <backnet> masquerade` (any output interface, not only the
+uplink); vanityhost renders it from `[backnet].nat = true` (05-incus), in the lab too. Logs
+to logmon are not translated (logmon is inside the backnet), so the log-spoofing fix still
+holds for backnet containers, but the masquerade is bridge-wide and not uplink-only. Per the
+addendum this is reported, not changed: the operator decides whether the backnet moves to
+`ipv4.nat=false` with uplink-only per-address SNAT. Manifest roles already don't depend on
+it (their SNAT rule is their own, on every bridge).

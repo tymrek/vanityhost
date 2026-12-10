@@ -964,7 +964,7 @@ impl Rules {
         {
             let mut push = |level, rule, key: &str, text| evs.push((level, rule, key.to_string(), text));
             match l.prog {
-                "kernel" => self.kernel(l.msg, now, &mut push),
+                "kernel" => self.kernel(l.host, l.msg, now, &mut push),
                 // OpenSSH 10 (Debian 13) logs sessions and authentication as sshd-session (and
                 // sshd-auth), only the listener as sshd: every name is the same sshd here
                 "sshd" | "sshd-session" | "sshd-auth" => self.sshd(l.msg, &mut push),
@@ -1024,7 +1024,14 @@ impl Rules {
         }
     }
 
-    fn kernel(&mut self, msg: &str, now: u64, push: &mut impl FnMut(u8, &'static str, &str, String)) {
+    fn kernel(&mut self, host: &str, msg: &str, now: u64, push: &mut impl FnMut(u8, &'static str, &str, String)) {
+        // 0.8.0: the firewall's lines (FWD-DROP, BOT-OUT, CANARY-OUT, HONEY-OUT, TELESCOPE, ...)
+        // come only from the host's kernel. A container that logs as "kernel" would raise them
+        // under any SRC it writes: ignored (logmon names the line by its sender's address)
+        if !self.cfg.host_name.is_empty() && host != self.cfg.host_name {
+            eprintln!("defcon: ignored forged kernel line from {}: {}", sanitize(host), sanitize(msg));
+            return;
+        }
         let src = kv(msg, "SRC").unwrap_or("").to_string();
         let dst = kv(msg, "DST").unwrap_or("");
         let dpt = kv(msg, "DPT").unwrap_or("-");
@@ -1786,6 +1793,11 @@ mod tests {
             "www vh-updates:  PIN-STALE role=www pin=caddy version=2 pinned=2020-01-01 age_days=2000 threshold_days=180",
             // the bot's dropped egress (the ircbot design's nftables rule)
             "irc kernel: BOT-OUT: IN=incusbr0 OUT=enp0s3 MAC=00:16:3e:00:00:01:00:16:3e:00:00:02:08:00 SRC=10.10.10.240 DST=169.254.169.254 LEN=60 PROTO=TCP SPT=40000 DPT=80",
+            // the same line forged by containers (`logger -t kernel`): ignored, whatever SRC
+            // or prefix it claims (addendum 2 B2: a role's alert never under a trusted name)
+            "ircbot kernel: BOT-OUT: IN=incusbr0 OUT=enp0s3 SRC=10.10.10.240 DST=169.254.169.254 LEN=60 PROTO=TCP SPT=40000 DPT=80",
+            "www kernel: CANARY-OUT: IN=incusbr0 OUT=enp0s3 SRC=10.10.10.230 DST=203.0.113.9 LEN=60 PROTO=TCP SPT=40000 DPT=443",
+            "www kernel: FWD-DROP: IN=incusbr0 OUT=enp0s3 SRC=10.10.10.221 DST=10.10.10.224 LEN=60 PROTO=TCP SPT=40000 DPT=22",
         ] {
             r.process(&l(s), 1000, &mut out);
         }

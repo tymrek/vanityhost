@@ -1,4 +1,4 @@
-# AppArmor profile for /usr/local/bin/@@{role} (tools/new-role --apparmor; deleted otherwise).
+# AppArmor profile for /usr/local/bin/@@{role}, named after the binary as Debian names its own (tools/new-role --apparmor; deleted otherwise).
 # sandbox.apparmor_profile names this file; 07-roles loads it in the container.
 abi <abi/3.0>,
 include <tunables/global>

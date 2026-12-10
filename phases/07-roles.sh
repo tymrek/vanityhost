@@ -138,7 +138,7 @@ HONEY_PKGS=(python3.13 python3.13-venv rsyslog logrotate)
 # "live" = the honeynet at [roles.honey].honeynet_ip (no egress). Restarts the container.
 honey_net() {
   local mode=$1 c=$VH_CT_HONEY
-  [[ $(incus list "$c" -f csv -c s) != RUNNING ]] || incus stop "$c" >/dev/null
+  [[ $(ct_state "$c") != RUNNING ]] || incus stop "$c" >/dev/null
   if [[ -z $(incus config device get "$c" eth0 type 2>/dev/null || true) ]]; then
     incus config device override "$c" eth0 >/dev/null   # an instance-local copy of the profile's eth0
   fi
@@ -304,7 +304,7 @@ role_honey() {
   fi
   ct_limits "$c" "${VH_ROLES_HONEY_LIMITS_MEMORY:-512MiB}" "${VH_ROLES_HONEY_LIMITS_CPU:-1}" "${VH_ROLES_HONEY_LIMITS_PROCESSES:-256}"
   if [[ $need -eq 0 ]]; then
-    [[ $(incus list "$c" -f csv -c s) == RUNNING ]] || { incus start "$c" >/dev/null; changed "container $c started"; }
+    [[ $(ct_state "$c") == RUNNING ]] || { incus start "$c" >/dev/null; changed "container $c started"; }
     local p missing=()
     for p in "${HONEY_PKGS[@]}"; do
       # shellcheck disable=SC2016  # ${Status} is dpkg-query's format
@@ -370,7 +370,7 @@ CANARY_PKGS=(python3.13 python3.13-venv rsyslog logrotate samba)
 
 canary_net() { # provision | live
   local c=$VH_CT_CANARY
-  [[ $(incus list "$c" -f csv -c s) != RUNNING ]] || incus stop "$c" >/dev/null
+  [[ $(ct_state "$c") != RUNNING ]] || incus stop "$c" >/dev/null
   [[ -n $(incus config device get "$c" eth0 type 2>/dev/null || true) ]] || incus config device override "$c" eth0 >/dev/null
   # SR-18: its fixed MAC, which the firewall's IPv6 canary rules match
   incus config device set "$c" eth0 "hwaddr=$VH_ROLES_CANARY_HWADDR" || fail "canary: could not set hwaddr $VH_ROLES_CANARY_HWADDR"
@@ -399,7 +399,7 @@ role_canary() {
   fi
   ct_limits "$c" "${VH_ROLES_CANARY_LIMITS_MEMORY:-512MiB}" "${VH_ROLES_CANARY_LIMITS_CPU:-1}" "${VH_ROLES_CANARY_LIMITS_PROCESSES:-256}"
   if [[ $need -eq 0 ]]; then
-    [[ $(incus list "$c" -f csv -c s) == RUNNING ]] || { incus start "$c" >/dev/null; changed "container $c started"; }
+    [[ $(ct_state "$c") == RUNNING ]] || { incus start "$c" >/dev/null; changed "container $c started"; }
     local p missing=()
     for p in "${CANARY_PKGS[@]}"; do
       # shellcheck disable=SC2016  # ${Status} is dpkg-query's format
@@ -725,6 +725,171 @@ role_znc() {
 }
 
 # ---------------------------------------------------------------------------
+# manifest roles (roles/<name>/manifest.toml): one generic driver, from roles-install.json
+# (lib/mroles.py: the manifests resolved against the config; docs/config-reference.md#manifest-roles)
+# ---------------------------------------------------------------------------
+MSTEPS() { python3 -I -B "$ROOT/lib/mroles.py" steps "$RENDER/roles-install.json" "$@"; }
+
+# C DEV NETWORK IP: a NIC after eth0. Its networkd file first: DHCP for the address and the
+# bridge's own route, never a second default route or resolver (eth0 keeps those)
+mrole_nic() {
+  local c=$1 dev=$2 net=$3 ip=$4 cur_net cur_ip i f
+  if incus config device get "$c" "$dev" type >/dev/null 2>&1; then
+    cur_net=$(incus config device get "$c" "$dev" network 2>/dev/null || true)
+    cur_ip=$(incus config device get "$c" "$dev" ipv4.address 2>/dev/null || true)
+    [[ $cur_net == "$net" && $cur_ip == "$ip" ]] ||
+      fail "container $c has $dev '${cur_net:-?}' '${cur_ip:-?}', not $net $ip: refusing to renumber it"
+    unchanged "container $c: $dev $net $ip"
+  else
+    f=$WORK/$dev.network
+    printf '[Match]\nName=%s\n\n[Network]\nDHCP=ipv4\n\n[DHCPv4]\nUseGateway=no\nUseRoutes=no\nUseDNS=no\nUseDomains=no\n' "$dev" > "$f"
+    ct_install_src "$c" "$f" "/etc/systemd/network/$dev.network" 0644 || true
+    incus config device add "$c" "$dev" nic "network=$net" "ipv4.address=$ip" "name=$dev" >/dev/null ||
+      fail "$dev for $c ($net, $ip)"
+    ct_x "$c" networkctl reload >/dev/null 2>&1 || ct_x "$c" systemctl restart systemd-networkd
+    changed "container $c: $dev on $net at $ip"
+  fi
+  for ((i = 0; i < 60; i++)); do
+    ct_x "$c" sh -c "ip -4 -o addr show dev $dev | grep -q ' $ip/'" 2>/dev/null && break
+    sleep 1
+  done
+  ct_x "$c" sh -c "ip -4 -o addr show dev $dev | grep -q ' $ip/'" 2>/dev/null || fail "container $c has no $ip on $dev after 60 s"
+  [[ $(ct_x "$c" ip -4 route show default | grep -c .) -le 1 ]] || fail "container $c has more than one default route"
+}
+
+# C NAME HOME SHELL: a system account, created once; an existing one must match
+mrole_account() {
+  local c=$1 n=$2 home=$3 sh=$4 have
+  have=$(ct_x "$c" getent passwd "$n" 2>/dev/null || true)
+  if [[ -n $have ]]; then
+    [[ $(cut -d: -f6,7 <<<"$have") == "$home:$sh" ]] || fail "$c: account $n exists with $(cut -d: -f6,7 <<<"$have"), not $home:$sh"
+    unchanged "$c: account $n"
+    return
+  fi
+  if [[ $home == /nonexistent ]]; then ct_x "$c" useradd --system --user-group --no-create-home --home-dir "$home" --shell "$sh" "$n"
+  else ct_x "$c" useradd --system --user-group --create-home --home-dir "$home" --shell "$sh" "$n"; fi || fail "$c: useradd $n"
+  changed "$c: system account $n ($home, $sh)"
+}
+
+# C HOSTFILE DEST OWNER GROUP MODE REQUIRED: never printed; installed when its bytes or metadata differ
+mrole_secret() {
+  local c=$1 src=$2 dest=$3 own=$4 grp=$5 mode=$6 req=$7 want have
+  if [[ -z $src || ! -r $src ]]; then
+    [[ $req == 1 ]] && fail "$c: secret for $dest: ${src:-(no [secrets] key)} not readable on the host"
+    say "$c: optional secret for $dest not set: skipped"; return
+  fi
+  want="$(sha256sum < "$src" | cut -d' ' -f1) ${mode#0} $own $grp"
+  have=$(ct_x "$c" sh -c "[ -f '$dest' ] && echo \"\$(sha256sum < '$dest' | cut -d' ' -f1) \$(stat -c '%a %U %G' '$dest')\"" 2>/dev/null || true)
+  if [[ $have == "$want" ]]; then unchanged "$c:$dest (secret)"; return; fi
+  ct_x "$c" install -d -m 0755 "$(dirname "$dest")"
+  incus file push --uid 0 --gid 0 --mode 0600 "$src" "$c$dest" >/dev/null || fail "$c: push secret $dest"
+  { ct_x "$c" chown "$own:$grp" "$dest" && ct_x "$c" chmod "$mode" "$dest"; } || fail "$c: chown/chmod $dest"
+  changed "$c:$dest (secret, $mode $own:$grp)"
+}
+
+# C NAME HOSTFILE SHA256 DEST: a pinned artefact; its sha256 checked on the host before it is pushed
+mrole_artefact() {
+  local c=$1 n=$2 src=$3 sha=$4 dest=$5 got
+  [[ -n $sha ]] || fail "$c: artefact $n has no sha256 for this architecture"
+  [[ -r $src ]] || fail "$c: artefact $n: ${src:-(no host_source_key)} not readable"
+  got=$(sha256sum < "$src" | cut -d' ' -f1)
+  [[ $got == "$sha" ]] || fail "$c: artefact $n: sha256 $got, the manifest pins $sha: refusing"
+  ct_install_src "$c" "$src" "$dest" 0755 || true
+}
+
+mrole_unit() { # ROLE UNIT
+  local r=$1 c=$2 k a b d e f g first=1 units=0 rsy=0 path mode
+  local -a st
+  mapfile -t st < <(MSTEPS unit "$c") || fail "lib/mroles.py: no plan for $c"
+  [[ ${#st[@]} -gt 0 ]] || fail "lib/mroles.py: empty plan for $c"
+  local img=$VH_INCUS_IMAGE line
+  for line in "${st[@]}"; do
+    IFS=$'\t' read -r k a b d e f g _ <<<"$line"
+    case $k in
+      image) img=$a ;;
+      nic)
+        if [[ $first -eq 1 ]]; then
+          [[ $a == eth0 ]] || fail "$c: the first NIC must be eth0"
+          VH_INCUS_IMAGE=$img ct_ensure "$c" "$b" "$d"; first=0
+        else mrole_nic "$c" "$a" "$b" "$d"; fi ;;
+      limit)
+        if [[ $(incus config get "$c" "$a" 2>/dev/null || true) == "$b" ]]; then unchanged "$c: $a=$b"
+        else incus config set "$c" "$a=$b" || fail "$c: $a=$b"; changed "$c: $a=$b"; fi ;;
+      nesting)
+        local nv=false cur; [[ $a == 1 ]] && nv=true
+        cur=$(incus config get "$c" security.nesting 2>/dev/null || true)
+        if [[ ${cur:-false} == "$nv" ]]; then
+          unchanged "$c: security.nesting $nv"
+        else incus config set "$c" "security.nesting=$nv"; changed "$c: security.nesting=$nv"; fi ;;
+      proxy)
+        # the update path before any package: 52security-only carries Acquire::http::Proxy
+        if [[ -f $RENDER/$c/etc/apt/apt.conf.d/52security-only ]]; then
+          ct_install_file "$c" "$c" /etc/apt/apt.conf.d/52security-only 0644 || true
+        fi
+        common_ct "$c" "$c"; rsy=$RSYSLOG_CHANGED
+        for t in apt-daily.timer apt-daily-upgrade.timer; do   # the host drives updates (12-updates)
+          if [[ $(ct_x "$c" systemctl is-enabled "$t" 2>/dev/null || true) == masked ]]; then unchanged "$c: $t masked"
+          else ct_x "$c" systemctl mask --now "$t" >/dev/null 2>&1 || fail "$c: mask $t"; changed "$c: $t masked"; fi
+        done ;;
+      pkg) local -a pk; IFS=$'\t' read -r -a pk <<<"${line#pkg$'\t'}"; ct_pkg "$c" "${pk[@]}" || true ;;
+      account) mrole_account "$c" "$a" "$b" "$d" ;;
+      secret) mrole_secret "$c" "$a" "$b" "$d" "$e" "$f" "$g" ;;
+      artefact) mrole_artefact "$c" "$a" "$b" "$d" "$e" ;;
+      mask)
+        if [[ $(ct_x "$c" systemctl is-enabled "$a" 2>/dev/null || true) == masked ]]; then unchanged "$c: $a masked"
+        else ct_x "$c" systemctl mask --now "$a" >/dev/null 2>&1 || fail "$c: mask $a"; changed "$c: $a masked"; fi ;;
+      verify|hook) ;;
+      *) fail "lib/mroles.py: unknown step '$k' for $c" ;;
+    esac
+  done
+  [[ $first -eq 0 ]] || fail "$c: no NIC in its plan"
+  # the role's own files (roles/<r>/templates[/<suffix>]), every one rendered for this container
+  while IFS=$'\t' read -r k path mode f <&3; do   # fd 3: incus reads stdin
+    [[ $k == "$c" ]] || continue
+    case $path in
+      /etc/apt/apt.conf.d/52security-only|/etc/systemd/resolved.conf.d/50-local.conf) continue ;;
+    esac
+    [[ " ${COMMON[*]} " == *" $path "* ]] && continue
+    if ct_install_file "$c" "$c" "$path" "$mode"; then
+      case $path in
+        /etc/systemd/system/*) units=1 ;;
+        /etc/rsyslog.d/*) rsy=1 ;;
+      esac
+    fi
+  done 3< "$RENDER/MANIFEST.tsv"
+  [[ $units -eq 0 ]] || { ct_x "$c" systemctl daemon-reload; changed "$c: systemd daemon-reload"; }
+  [[ $rsy -eq 0 ]] || ct_rsyslog_apply "$c" /etc/rsyslog.d/50-forward.conf
+  for line in "${st[@]}"; do
+    IFS=$'\t' read -r k a b <<<"$line"
+    case $k in
+      verify)
+        if ! ct_unit_enable_now "$c" "$a" && [[ $units -eq 1 ]]; then
+          ct_x "$c" systemctl try-restart "$a"; changed "$c: $a restarted (its files changed)"
+        fi
+        # again after it had time to fail: a unit that exits at once is "active" for a moment
+        sleep 3
+        ct_x "$c" systemctl is-active --quiet "$a" ||
+          fail "$c: $a is not running: $(ct_x "$c" journalctl -u "$a" -n 3 --no-pager -o cat 2>/dev/null | tr '\n' ' ')" ;;
+      hook)
+        [[ -f $ROOT/$a ]] || fail "$r: $a missing"
+        VH_MROLE=$r VH_MROLE_CT=$c RENDER=$RENDER bash "$ROOT/$a" "$c" || fail "$r: $a failed for $c" ;;
+    esac
+  done
+}
+
+manifest_roles() {
+  local r c n=0 want
+  want=$(MSTEPS units) || fail "lib/mroles.py: can't read roles-install.json"
+  while IFS=$'\t' read -r r c <&3; do   # fd 3: incus init reads stdin (a YAML config)
+    [[ -n $c ]] || continue
+    say "manifest role $r: container $c"
+    mrole_unit "$r" "$c"
+    n=$((n + 1))
+  done 3<<<"$want"
+  [[ $n -eq $(grep -c . <<<"$want" || true) ]] || fail "manifest roles: $n of $(grep -c . <<<"$want") containers installed"
+}
+
+# ---------------------------------------------------------------------------
 # forwards
 # ---------------------------------------------------------------------------
 # BRIDGE LISTEN TARGET PROTO:PORTS...   e.g. forward incusbr0 198.51.100.221 10.10.10.221 tcp:53 udp:53
@@ -786,13 +951,14 @@ forwards() {
 # ---------------------------------------------------------------------------
 do_apply() {
   { command -v incus >/dev/null && incus info >/dev/null 2>&1; } || fail "Incus is not running (05-incus first)"
-  [[ $(incus list "$VH_CT_LOGMON" -f csv -c s 2>/dev/null) == RUNNING ]] || fail "logmon is not running (06-logmon first)"
+  [[ $(ct_state "$VH_CT_LOGMON") == RUNNING ]] || fail "logmon is not running (06-logmon first)"
   common_host
   role_canary
   on honey && role_honey
   on ns && role_ns
   on www && role_www
   on znc && role_znc
+  manifest_roles
   forwards
   phase_done
 }

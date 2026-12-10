@@ -161,9 +161,10 @@ Hard invariant (not configurable): TCP database listeners on any non-loopback ad
 | `name` | `str` | *(required)* | Short secret name (e.g. `"ircbot_config"`). |
 | `config_key` | `str` | *(required)* | Must start with `"secrets."` (points to `[secrets].<key>` in `config.toml`, a root-only `0600` file on the host). |
 | `dest_path` | `str` | *(required)* | Absolute path inside the container where `07-roles` pushes the secret. |
-| `owner` | `str` | `"root"` | Must be `"root"` or a declared account name. |
-| `group` | `str` | `"root"` | Group inside container. |
-| `mode` | `str` | `"0600"` | Octal mode; world bits MUST be `0` (`^[0-7]{3}0$` or `0[0-7]{2}0`, specifically `0600` or `0640`). |
+| `owner` | `str` | the container's service account | Its first `[[accounts]]` entry (none declared and no owner: refused). Otherwise `"root"` or a declared account, **with a `reason`** (addendum 2 B4, policy 7). |
+| `group` | `str` | the owner's | Group inside the container; another group needs a `reason`. |
+| `mode` | `str` | `"0600"` | Octal mode; any other mode needs a `reason`; a mode with any bit for others (`0604`, `0644`) is refused even with one. |
+| `reason` | `str` | `""` | Why this secret is not `0600` owned by the service account (10+ characters). |
 | `format` | `str` | `"raw"` | `"toml"` \| `"json"` \| `"env"` \| `"raw"` (syntax-checked before pushing when non-`raw`, without printing contents). |
 | `required` | `bool` | `true` | If `true`, `07-roles` fails when the host secret file is missing; if `false`, creates a `0600` placeholder (e.g. `defcon.toml` alerts). |
 
@@ -294,7 +295,7 @@ roles/_template/
 ├── templates/
 │   ├── etc/
 │   │   ├── systemd/system/@@{role}.service    # Hardened systemd unit (sandbox.systemd_profile = "strict")
-│   │   ├── apparmor.d/vanityhost.@@{role}     # Optional AppArmor profile (--apparmor)
+│   │   ├── apparmor.d/usr.local.bin.@@{role}  # Optional AppArmor profile (--apparmor)
 │   │   └── rsyslog.d/40-@@{role}.conf         # Optional imfile / syslog drop-in (if file logging needed)
 ├── hooks/
 │   └── configure.sh                           # Optional idempotent post-push hook (deleted if unused)
@@ -353,7 +354,7 @@ roles/_template/
   [Install]
   WantedBy=multi-user.target
   ```
-- **`templates/etc/apparmor.d/vanityhost.@@{role}`** — optional AppArmor profile (`--apparmor`) confining `/usr/local/bin/@@{role}` to read `/etc/@@{role}/**`, read/write `/var/lib/@@{role}/**` and `/run/@@{role}/**`, deny `/etc/shadow` and `/proc/sys/**`, and permit only the required `network inet stream` / `unix` rules. In neutral mode (`[generated]`), `lib/render.py` strips comments and names the file after the container/service without the `vanityhost.` prefix.
+- **`templates/etc/apparmor.d/usr.local.bin.@@{role}`** (named after the binary, as Debian names its profiles; addendum 2 B3) — optional AppArmor profile (`--apparmor`) confining `/usr/local/bin/@@{role}` to read `/etc/@@{role}/**`, read/write `/var/lib/@@{role}/**` and `/run/@@{role}/**`, deny `/etc/shadow` and `/proc/sys/**`, and permit only the required `network inet stream` / `unix` rules. No install-identifying name in it or in the unit (policy 9): the unit's `Description=` is the role name.
 - **`tests/lab.sh`** — follows the `lab/test-container-updates.sh` / `tests/coverage/coverage.sh` pattern:
   - Restores lab snapshot (`10-selftest`), pushes tree, applies `07-roles` twice (asserting `0 changed` idempotency on the second run).
   - Uses `mark` and `expect N` (`N >= 1`) so an empty run or skipped block can never silently pass.
@@ -505,10 +506,7 @@ aarch64 = "config:ircbot.binary_sha256"
 [[secrets]]
 name       = "ircbot_auth"
 config_key = "secrets.ircbot_auth_file"     # 0600 root file on host (SASL/ZNC password)
-dest_path  = "/etc/ircbot/auth.toml"
-owner      = "root"
-group      = "ircbot"
-mode       = "0640"
+dest_path  = "/etc/ircbot/auth.toml"         # 0600 ircbot:ircbot (the defaults, policy 7)
 format     = "toml"
 required   = true
 
@@ -527,7 +525,7 @@ non_apt_routine = "verify-pin"              # vh-ct-update verifies binary sha25
 
 [sandbox]
 systemd_profile  = "strict"
-apparmor_profile = "roles/ircbot/templates/etc/apparmor.d/vanityhost.ircbot"
+apparmor_profile = "roles/ircbot/templates/etc/apparmor.d/usr.local.bin.ircbot"
 
 [config_schema]
 section = "ircbot"

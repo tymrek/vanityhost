@@ -1,0 +1,103 @@
+# lab fixture (lab/test-roles-pair.sh): the shape of docs/design/ircbot.md without its programs.
+# Copied into the lab VM's roles/ by the test only; never part of a real install.
+#   vcpair        backnet + the private bridge; may reach only vcpair-fetch:9100 (BOT-OUT else)
+#   vcpair-fetch  the private bridge only; internet egress through the host's SNAT; listens 9100
+#   vcpair-spare  the private bridge only; no egress at all
+schema_version = 1
+name        = "vcpair"
+description = "lab fixture: a two-container role with a private bridge"
+kind        = "service"
+after       = ["znc"]
+
+[network]
+private_bridges = [
+  { label = "pair", cidr_key = "roles.vcpair.private_cidr", host_ip_key = "roles.vcpair.private_host_ip" },
+]
+
+[[containers]]
+suffix       = ""
+packages     = ["curl"]
+[containers.limits]
+memory    = "256MiB"
+processes = 128
+[containers.network]
+bridges = [
+  { role = "backnet",      device = "eth0", ip_key = "backnet_ip" },
+  { role = "private:pair", device = "eth1", ip_key = "private_ip" },
+]
+[containers.network.egress]
+mode             = "restricted"
+log_prefix       = "BOT-OUT: "
+input_log_prefix = "BOT-OUT: "
+[[containers.network.egress.allow]]
+proto = "tcp"
+ports = [9100]
+dest  = "container:fetch"
+note  = "the fetcher's IPC port"
+
+[[containers]]
+suffix       = "fetch"
+packages     = ["curl", "python3"]               # python3-minimal has no http.server
+verify_units = ["vcpair-ipc.service"]
+[containers.limits]
+memory    = "256MiB"
+processes = 128
+[containers.network]
+bridges = [{ role = "private:pair", device = "eth0", ip_key = "fetch_ip" }]
+[[containers.network.ports.listen]]
+proto = "tcp"
+port  = 9100
+[containers.network.egress]
+mode             = "internet"
+reason           = "fetches pages from any public web server"
+allow_dns_host   = true
+log_prefix       = "BOT-OUT: "
+input_log_prefix = "BOT-OUT: "
+[[containers.accounts]]
+name = "vcfetch"
+home = "/var/lib/vcfetch"
+[[containers.secrets]]
+name       = "token"
+config_key = "secrets.vcpair_token"
+dest_path  = "/etc/vcfetch/token"            # 0600 vcfetch:vcfetch: the defaults (policy 7)
+
+[[containers]]
+suffix       = "spare"
+packages     = ["curl"]                     # the test's probes
+mask_units   = ["systemd-resolved.service"] # no DNS, no listener at all (addendum 2 B1's lab case)
+[containers.limits]
+memory    = "128MiB"
+processes = 64
+[containers.network]
+bridges = [{ role = "private:pair", device = "eth0", ip_key = "spare_ip" }]
+[containers.network.egress]
+mode             = "none"
+log_prefix       = "BOT-OUT: "
+input_log_prefix = "BOT-OUT: "
+
+[logging]
+[[logging.programs]]
+name            = "vcpair-ipc"
+facility        = "daemon"
+forward_by_name = true
+disposition     = "ignored"
+reason          = "the fixture's IPC server: no security signal"
+
+[backup]
+paths = [{ path = "/var/lib/vcfetch", optional = true }]
+
+[config_schema.role_keys]
+backnet_ip      = { type = "ipv4", required = true }
+private_ip      = { type = "ipv4", required = true }
+fetch_ip        = { type = "ipv4", required = true }
+spare_ip        = { type = "ipv4", required = true }
+private_cidr    = { type = "cidr", required = true }
+private_host_ip = { type = "ipv4", required = true }
+
+[selftest]
+lab_test   = "lab/test-roles-pair.sh"
+min_checks = 10
+
+[docs]
+config_ref_section = "manifest-roles"
+cheatsheet_section = "manifest-roles"

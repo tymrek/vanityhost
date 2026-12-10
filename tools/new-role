@@ -121,7 +121,7 @@ def edit_manifest(text, n, o):
                             'systemd_profile = "nested-runtime"')
         text = text.replace('apt_strategy = "auto"', 'apt_strategy    = "auto"\nnon_apt_routine = "verify-digest"')
     if o["apparmor"]:
-        text = text.replace('systemd_profile = "', f'apparmor_profile = "roles/{n}/templates/etc/apparmor.d/vanityhost.{n}"\nsystemd_profile = "', 1)
+        text = text.replace('systemd_profile = "', f'apparmor_profile = "roles/{n}/templates/etc/apparmor.d/usr.local.bin.{n}"\nsystemd_profile = "', 1)
     return text
 
 
@@ -148,7 +148,7 @@ def main(argv):
     try:
         for rel, out in zip(files, dest_rel):
             text = open(os.path.join(src, rel), encoding="utf-8").read()
-            text = text.replace("@@{role_description}", f"vanityhost role {n}")
+            text = text.replace("@@{role_description}", n)   # neutral (policy 9): nothing in a container names the install
             text = text.replace("@@{role}", n).replace("@@{ROLE}", n.upper())
             if rel == "manifest.toml":
                 text = edit_manifest(text, n, o)

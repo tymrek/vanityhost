@@ -38,8 +38,10 @@ else
   n=0 hits=""
   for c in "${running[@]}"; do
     [[ $skip == *" $c "* ]] && continue
-    out=$(incus exec "$c" -- ss -Hltn 2>/dev/null; echo "END")
-    if [[ $out != *END || ${out%END} == "" ]]; then hits+=" $c(ss failed or no TCP listener at all)"; continue; fi
+    # END comes from inside the container and only after ss succeeded: an empty listener list
+    # (a hardened container listening on nothing) is a pass, a failed ss is not
+    out=$(incus exec "$c" -- sh -c 'ss -Hltn && echo END' 2>/dev/null || true)
+    if [[ $out != *END ]]; then hits+=" $c(ss didn't run)"; continue; fi
     n=$((n + 1))
     h=$(awk '{print $4}' <<<"${out%END}" | grep -vE '^(127\.|\[::1\])' | grep -E ":($DBPORTS)$" | tr '\n' ' ' || true)
     [[ -n $h ]] && hits+=" $c:$h"
@@ -49,40 +51,40 @@ else
 fi
 expect 1 "database ports"
 
-# one line per check to run: KIND<TAB>ROLE<TAB>CONTAINER-ROLE-KEY<TAB>SUFFIX<TAB>ARGS...
+# one line per check to run: KIND US ROLE US CONTAINER US ARGS... (US = \x1f, the unit separator:
+# not IFS whitespace, so an empty field stays a field; a tab would collapse with its neighbour)
 plan=$(python3 -I -B - "$J" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))
 for m in d["roles"]:
     n = m["name"]
-    cts = [(m["container"], "")] if m.get("container") else [(c, c["suffix"]) for c in m["containers"]]
-    ns = m["nesting"]
-    for c, sfx in cts:
+    for u in m["units"]:   # one per container, each with its own sections (lib/roles.py units())
+        ct, ns, net = u["ct"], u["nesting"], u["network"]
         def row(*a):
-            print("\t".join([a[0], n, sfx] + [str(x) for x in a[1:]]))
+            print("\x1f".join([a[0], n, ct] + [str(x) for x in a[1:]]))
         row("nesting", "1" if ns["enabled"] else "0", ns.get("runtime", ""))
-        decoy_ports = [str(p["port"]) for p in m["network"]["ports"]["listen"] if m["kind"] == "decoy"]
+        decoy_ports = [str(p["port"]) for p in net["ports"]["listen"] if m["kind"] == "decoy"]
         row("dbport", ",".join(decoy_ports))
-        if m["database"]["mode"] == "socket-server":
-            row("dbsocket", m["database"]["socket"], {"postgresql": 5432, "mariadb": 3306}[m["database"]["engine"]])
-        for p in m["network"]["ports"]["listen"]:
+        if u["database"]["mode"] == "socket-server":
+            row("dbsocket", u["database"]["socket"], {"postgresql": 5432, "mariadb": 3306}[u["database"]["engine"]])
+        for p in net["ports"]["listen"]:
             if not p["optional"] and p["port"]:
                 row("listen", p["proto"], p["port"])
-        for u in c["verify_units"]:
-            row("unit", u)
-        for u in c["mask_units"]:
-            row("mask", u)
+        for x in u["verify_units"]:
+            row("unit", x)
+        for x in u["mask_units"]:
+            row("mask", x)
         for k in ("memory", "cpu", "processes"):
-            v = c["limits"][k]
+            v = u["limits"][k]
             if v:
                 row("limit", k, v)
-        for a in m["accounts"]:
+        for a in u["accounts"]:
             if not a["name"].startswith("config:") and not a["when_config"] and a["home"]:
                 row("account", a["name"], a["home"], a["shell"])
-        if m["sandbox"]["systemd_profile"] == "strict" and c["verify_units"]:
-            row("sandbox", c["verify_units"][0])
+        if u["sandbox"]["systemd_profile"] == "strict" and u["verify_units"]:
+            row("sandbox", u["verify_units"][0])
     if m["selftest"]["passive_script"]:
-        print("\t".join(["script", n, "", m["selftest"]["passive_script"]]))
+        print("\x1f".join(["script", n, "", m["selftest"]["passive_script"]]))
 PY
 ) || { bad "can't read $J"; done_; }
 
@@ -91,26 +93,25 @@ if [[ -z $plan ]]; then
   done_
 fi
 
-cname() { local c; c=$(ctname "$1"); [[ -n $2 ]] && c="$c-$2"; echo "$c"; }
-want=0
+# counted before the loop: a row the loop never reached is a missing check, not one fewer expected
+want=$(grep -c . <<<"$plan")
 mark
-while IFS=$'\t' read -r kind role sfx a b c_; do
-  c=$(cname "$role" "$sfx")
-  want=$((want + 1))
+while IFS=$'\x1f' read -r kind role c a b c_ <&3; do   # fd 3: incus exec reads stdin
   case $kind in
     nesting)
       v=$(incus config get "$c" security.nesting 2>/dev/null)
       if [[ $a == 1 ]]; then [[ $v == true ]] && ok "$c: nested runtime $b (declared: nesting.enabled)" || bad "$c: nesting declared but security.nesting=${v:-unset}"
       else [[ -z $v || $v == false ]] && ok "$c: not nested" || bad "$c: security.nesting=$v but the manifest doesn't declare nesting"; fi ;;
     dbport)
-      out=$(incus exec "$c" -- ss -Hltn 2>/dev/null; echo "END")
+      out=$(incus exec "$c" -- sh -c 'ss -Hltn && echo END' 2>/dev/null || true)
       if [[ $out != *END ]]; then bad "$c: ss didn't run"; continue; fi
       hit=$(awk '{print $4}' <<<"${out%END}" | grep -vE '^(127\.|\[::1\])' | grep -E ':(5432|3306|6379|27017)$' |
             grep -vE ":(${a//,/|})$" || true)
       [[ -z $a ]] && hit=$(awk '{print $4}' <<<"${out%END}" | grep -vE '^(127\.|\[::1\])' | grep -E ':(5432|3306|6379|27017)$' || true)
       [[ -z $hit ]] && ok "$c: no database port beyond loopback" || bad "$c: a database port on a non-loopback address: $hit (§0 rule 1)" ;;
     dbsocket)
-      x=$(incus exec "$c" -- ss -Hlx 2>/dev/null; echo END)
+      x=$(incus exec "$c" -- sh -c 'ss -Hlx && echo END' 2>/dev/null || true)
+      [[ $x == *END ]] || { bad "$c: ss -Hlx didn't run"; continue; }
       t=$(incus exec "$c" -- ss -Hltn 2>/dev/null | awk '{print $4}' | grep -E ":$b$" || true)
       [[ $x == *"$a"* && -z $t ]] && ok "$c: the database listens on its Unix socket $a only" ||
         bad "$c: database socket $a $( [[ $x == *"$a"* ]] && echo present || echo missing ), TCP :$b ${t:-none}" ;;
@@ -128,13 +129,18 @@ while IFS=$'\t' read -r kind role sfx a b c_; do
       e=$(incus exec "$c" -- getent passwd "$a" 2>/dev/null | cut -d: -f6,7)
       [[ $e == "$b:$c_" ]] && ok "$c: account $a ($b, $c_)" || bad "$c: account $a is '${e:-missing}', the manifest says $b:$c_" ;;
     sandbox)
+      # systemd's view and the process's own: the image's lxc generator turns NoNewPrivileges off
+      # for every service (zzz-lxc-service.conf); render's zzzz-sandbox.conf puts it back
       s=$(incus exec "$c" -- systemctl show -p NoNewPrivileges -p ProtectSystem "$a" 2>/dev/null | sort | tr '\n' ' ')
-      [[ $s == "NoNewPrivileges=yes ProtectSystem=strict " ]] && ok "$c: $a sandboxed (NoNewPrivileges, ProtectSystem=strict)" ||
-        bad "$c: $a not sandboxed as declared (strict): $s" ;;
+      pid=$(incus exec "$c" -- systemctl show -p MainPID --value "$a" 2>/dev/null)
+      # shellcheck disable=SC2016  # awk's $2, not the shell's
+      nnp=$(incus exec "$c" -- awk '/^NoNewPrivs:/ {print $2}' "/proc/${pid:-0}/status" 2>/dev/null)
+      [[ $s == "NoNewPrivileges=yes ProtectSystem=strict " && $nnp == 1 ]] && ok "$c: $a sandboxed (NoNewPrivileges in effect, pid $pid; ProtectSystem=strict)" ||
+        bad "$c: $a not sandboxed as declared (strict): $s, the process's NoNewPrivs=${nnp:-?}" ;;
     script)
       if bash "${VH_ROOT:-$(dirname "$0")/../..}/$a"; then ok "$role: $a passed"; else bad "$role: $a failed"; fi ;;
     *) bad "65-roles: unknown check $kind" ;;
   esac
-done <<<"$plan"
+done 3<<<"$plan"
 expect "$want" "role manifest checks"
 done_

@@ -17,10 +17,19 @@ Starting point: `docs/design/role-template.md` §5.1, updated with all role-temp
 
 ### 1.1 Two containers on a `private:ircbot` bridge (Decision #1)
 
+> **Operator decision 2026-12-10 (NAT for ircbot-fetch).** The private bridge never NATs
+> (`lib/roles.py` refuses `nat = true`). ircbot-fetch, whose egress is `"internet"`, gets one
+> host SNAT rule on its own address, out of the uplink only (`ip edge_nat`:
+> `iifname vhpircbot ip saddr <fetch> oifname $PUBIF snat to <host>`), rendered from its egress
+> next to its BOT-OUT rules. Its log lines to logmon, and anything to the backnet or another
+> bridge, keep its real address; ircbot (no egress) gets no translation and no route out. The
+> framework's form of the rest of this design (per-container sections, `container:<suffix>`
+> pairs, DNS, naming): `docs/design/role-framework-changes.md` "Interface decisions".
+
 `ircbot` is a **two-container role** declared in a single `roles/ircbot/manifest.toml` using `[[containers]]` (`role-template.md` Decision #3) connected over a dedicated `private:ircbot` Incus bridge (example placeholder `10.10.30.0/29`, host `.1`):
 
 ```text
-                backnet (10.10.10.0/24)                     private:ircbot (10.10.30.0/29, nat=true, stop-dns-rebind)
+                backnet (10.10.10.0/24)                     private:ircbot (10.10.30.0/29, NO NAT, stop-dns-rebind)
   ┌──────────────────────────┐    ┌─────────────────────────────────────┐         ┌─────────────────────────────────────┐
   │ znc (10.10.10.223:6697)  │◄───│ ircbot (primary container)          │         │ ircbot-fetch (suffix = "fetch")     │
   │   TLS, dedicated user    │    │ • eth0: backnet 10.10.10.225        │  TCP    │ • eth0: private:ircbot 10.10.30.3   │
@@ -158,7 +167,7 @@ after       = ["znc"]
 
 [network]
 private_bridges = [
-  { label = "ircbot", cidr_key = "roles.ircbot.private_cidr", host_ip_key = "roles.ircbot.private_host_ip", nat = true, stop_dns_rebind = true },
+  { label = "ircbot", cidr_key = "roles.ircbot.private_cidr", host_ip_key = "roles.ircbot.private_host_ip" },
 ]
 
 # ---------------------------------------------------------------------------

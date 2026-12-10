@@ -128,7 +128,7 @@ SSHD
 }
 
 do_apply() {
-  [[ $(incus list "$C" -f csv -c s 2>/dev/null) == RUNNING ]] || fail "logmon is not running (06-logmon first)"
+  [[ $(ct_state "$C") == RUNNING ]] || fail "logmon is not running (06-logmon first)"
   [[ -n $SHA ]] || fail "[defcon].binary_sha256 is empty: pin the binary you built (sha256sum)"
   [[ -f $BIN ]] || fail "[defcon].binary_file $BIN not found on the host: build defcon (tools/build-defcon.sh) and place it there"
   local have

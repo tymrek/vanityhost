@@ -450,6 +450,43 @@ defcon.toml (rendered by 08-defcon): `aide_overdue_hours` (defcon ≥ 0.7.0). Th
 `auditd-stopped`, `aide-diff`, `aide-accepted`, `aide-failed`, `aide-overdue` need
 `host_name` set (lines from any other source are ignored: a container can't forge them).
 
+## Manifest roles
+
+A role under `roles/<name>/manifest.toml` (the schema: `docs/design/role-template.md` §1; every
+change since: `docs/design/role-framework-changes.md`; neon's guide: `docs/role-developer-guide.md`)
+is switched on and given its values in this config:
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `[roles.<name>].enabled` | bool | `false` | install the role (07-roles) |
+| `[roles.<name>].name` | string | `<name>` | the container name; with `[[containers]]`, `<name>` for the unsuffixed one and `<name>-<suffix>` for the others |
+| `[roles.<name>].<key>` | as declared | | every `config_schema.role_keys` entry: the containers' addresses (`ip_key` of each NIC, inside its bridge's range and used by nothing else), a private bridge's `cidr`/`host_ip` |
+| `[<section>].<key>` | as declared | | every `config_schema.keys` entry, in the table `config_schema.section` names |
+
+`lib/config.py check` (`config.roles-manifest`) refuses a missing or unknown key, a wrong type, an
+address outside its bridge or taken twice, a private bridge overlapping the backnet, honeynet,
+WireGuard or another role's, and a container name that is taken.
+
+**Private bridges** (`network.private_bridges`, a `[[containers]]` role): an Incus bridge named
+`vhp<label>` at `host_ip/<prefix of cidr>`, **never NAT'd**, no IPv6, dnsmasq with
+`stop-dns-rebind`, and a `bridge`-family block in `nftables-isolate.nft`: ARP, replies, the pairs
+the containers' `egress.allow` entries with `dest = "container:<suffix>"` declare, then log
+(the role's `log_prefix`) and drop. Logs from a container without a backnet NIC reach logmon
+routed (one accept to logmon's `logging.port`); logmon names it by its own address.
+
+**Egress** (each container's `network.egress`, default `"none"`): rendered into the `inet edge`
+forward chain before the backnet's general rule: explicit destinations, then (`deny_private`)
+RFC 1918, CGNAT, loopback, link-local, multicast and `[uplink].block` logged and dropped, then the
+internet accepts, then log and drop. A container with internet egress on a bridge that doesn't
+NAT gets one SNAT rule: its own address, out of the uplink only, to `[uplink].host_ip`; nothing
+it sends to logmon or another bridge is translated.
+
+**Updates and packages**: a container whose egress isn't `"internet"` and whose
+`updates.apt_strategy` is `auto` or `manual-refresh` needs `[updates].apt_proxy` (07-roles
+installs its packages through it too; the config check FAILs without it). On a host address
+(the backnet's or a private bridge's) the input chain admits that container to the proxy port;
+elsewhere the forward chain does.
+
 ## vh-backup (the puller)
 
 File: `--config FILE`, else `~/.config/vh-backup/config.toml`; installed per cluster by

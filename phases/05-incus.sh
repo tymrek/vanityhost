@@ -26,6 +26,9 @@
 #      raw.dnsmasq port=0 (dnsmasq serves no DNS at all; dns.mode alone leaves :53 open).
 #      DHCP stays, for its lease
 #      (an invariant: the honeypot's logs must keep its real source address).
+#      Every enabled manifest role's private bridge (roles-install.json, lib/mroles.py):
+#      vhp<label> at its host_ip/<prefix>, ipv4.nat false, ipv6.address none, raw.dnsmasq
+#      stop-dns-rebind (docs/config-reference.md#manifest-roles).
 #      Each key is compared and only a differing one is set; keys not managed here are
 #      left alone. A bridge whose address is taken by another interface is refused.
 #   4. Profile default: config boot.autostart, snapshots.schedule, snapshots.expiry
@@ -147,6 +150,26 @@ networks() {
   elif incus network show "$VH_HONEYNET_BRIDGE" >/dev/null 2>&1; then
     say "roles.honey is disabled; bridge $VH_HONEYNET_BRIDGE exists and is left alone (07-roles removes roles)"
   fi
+  private_bridges
+}
+
+# a manifest role's private bridges (network.private_bridges; docs/config-reference.md#manifest-roles):
+# never NAT'd (lib/roles.py refuses nat = true), no IPv6, dnsmasq refusing private answers;
+# who may talk to whom on it is nftables-isolate.nft's (03-firewall), egress the forward chain's
+private_bridges() {
+  local name hip prefix role n=0 want
+  want=$(python3 -I -B "$ROOT/lib/mroles.py" steps "$RENDER/roles-install.json" bridges) ||
+    fail "lib/mroles.py: can't read roles-install.json"
+  while IFS=$'\t' read -r name hip prefix role <&3; do   # fd 3: incus reads stdin
+    [[ -n $name ]] || continue
+    address_free "$hip" "$name"
+    bridge "$name" "ipv4.address=$hip/$prefix" "ipv4.nat=false" "ipv6.address=none" \
+      "raw.dnsmasq=stop-dns-rebind"
+    [[ $(incus network get "$name" ipv4.nat) == false ]] || fail "bridge $name: ipv4.nat is not false"
+    say "bridge $name: role $role's private bridge ($hip/$prefix, no NAT)"
+    n=$((n + 1))
+  done 3<<<"$want"
+  [[ $n -eq $(grep -c . <<<"$want" || true) ]] || fail "private bridges: $n of $(grep -c . <<<"$want") set up"
 }
 
 # PROFILE-DEVICE NAME KEY=VALUE...: add the device, or set only the keys that differ

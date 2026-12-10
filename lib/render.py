@@ -34,7 +34,8 @@ import tomllib
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import config as C  # noqa: E402  (lib/config.py)
-import roles as R  # noqa: E402  (lib/roles.py)
+import roles as R
+import mroles  # noqa: E402  (lib/roles.py)
 
 TEMPLATES = os.path.join(os.path.dirname(HERE), "templates")
 HONEYCREDS_PLACEHOLDER = '[ { "username": "REPLACED_AT_INSTALL", "password": "REPLACED_AT_INSTALL" } ]'
@@ -180,6 +181,15 @@ def build(cfg, serial):
     remote_dir = r("logging.remote_dir").rstrip("/")
     viewers = g("viewers.install", True)
     vw = lambda k: r(f"viewers.{k}")        # noqa: E731
+    # the enabled manifest roles (roles/<name>/manifest.toml), resolved against this config
+    # (lib/mroles.py); every addition below is empty when none is enabled
+    ms_all, merrs = R.discover()
+    if merrs:
+        raise RenderError("role manifests: " + "; ".join(merrs))
+    mp, perrs = mroles.plan(cfg, ms_all)
+    if perrs:
+        raise RenderError("manifest roles: " + "; ".join(perrs))
+    munits = [(r_, x) for r_ in mp["roles"] for x in r_["units"]]
 
     ctx = {
         "hostname": hostname, "domain": domain, "admin_user": r("host.admin_user"),
@@ -329,11 +339,14 @@ def build(cfg, serial):
         isolate_rate=fw("isolate_log_per_sec"),
         forward_honeynet=fwd_honey, forward_dnat=dnat, forward_wg=fwd_wg, nat_rules=nat,
         input_canary=inp_canary, forward_canary=fwd_canary, canary_ip=r("roles.canary.backnet_ip"),
+        **mroles.nft(cfg, mp, fw("fwd_drop_log_per_sec")),
     )
 
     # ---- logging: forward, caps, heartbeat
     fac = [f'$syslogfacility-text == "{f}"' for f in r("logging.forward.facilities")]
     progs = list(g("logging.forward.programs", []))
+    progs += [pr["name"] for r_ in mp["roles"] for pr in r_["manifest"]["logging"]["programs"]
+              if pr["forward_by_name"] and pr["name"] not in progs]
     if "sshd" in progs:   # SR-04: OpenSSH 10 (Debian 13) logs logins as these, not sshd
         progs += [p for p in ("sshd-session", "sshd-auth") if p not in progs]
     prog = [f'$programname == "{p}"' for p in progs]
@@ -351,7 +364,8 @@ def build(cfg, serial):
         cond.append(lead + (p[0].ljust(w) + " or " + p[1] if len(p) == 2 else p[0]))
     cond[-1] += " ) then {"
     loc = lambda k: r(f"logging.local.{k}")  # noqa: E731
-    hb_hosts = [hostname] + [x for x in roles if x != "logmon"]
+    hb_hosts = [hostname] + [x for x in roles if x != "logmon"] + \
+        [x["name"] for r_, x in munits if r_["manifest"]["logging"]["heartbeat"]]
     expect = dict(g("defcon.expect_hosts", {}))
     for h in hb_hosts:
         expect.setdefault(h, 15)
@@ -375,6 +389,7 @@ def build(cfg, serial):
                    key=lambda t: ipaddress.ip_address(t[0]))
     if on("honey"):
         srch.append((r("roles.honey.honeynet_ip"), "honey"))
+    srch += sorted(mroles.srchost(mp).items(), key=lambda t: ipaddress.ip_address(t[0]))   # every NIC (question 6)
     srch_lines = [f'    {{ "index": "{a}", "value": "{n}" }}' + ("," if i < len(srch) - 1 else "")
                   for i, (a, n) in enumerate(srch)]
     rr = lambda k: r(f"logging.receive_rotate.{k}")  # noqa: E731
@@ -393,22 +408,28 @@ def build(cfg, serial):
                   "logmon": ["rsyslog.service", "defcon.service", "defcon-heartbeat.timer"]}
         usettings = {
             # updated in this order, logmon last (decision 9); the decoys are only counted
-            "auto": [[x, C.ct_name(cfg, x)] for x in UPDATE_ROLES if x in roles],
+            "auto": [[x, C.ct_name(cfg, x)] for x in UPDATE_ROLES if x in roles and x != "logmon"] +
+                    [[x["name"], x["name"]] for r_, x in munits if x["u"]["updates"]["apt_strategy"] == "auto"] +
+                    [[x, C.ct_name(cfg, x)] for x in ("logmon",) if x in roles],
             "decoys": [[x, C.ct_name(cfg, x), rem] for x, rem in (("canary", "manual-refresh"), ("honey", "rebuild-only"))
-                       if x in roles],
-            "verify": {x: verify[x] for x in UPDATE_ROLES if x in roles},
+                       if x in roles] +
+                      [[x["name"], x["name"], x["u"]["updates"]["apt_strategy"]] for r_, x in munits
+                       if x["u"]["updates"]["apt_strategy"] != "auto"],
+            "verify": {**{x: verify[x] for x in UPDATE_ROLES if x in roles},
+                       **{x["name"]: x["u"]["verify_units"] + ["rsyslog.service", "heartbeat.timer"]
+                          for r_, x in munits if x["u"]["updates"]["apt_strategy"] == "auto"}},
             "caddy_series": "2.6.",   # as 07-roles: www stays on Debian trixie's 2.6
             "logmon": C.ct_name(cfg, "logmon"), "out_dir": r("defcon.out_dir").rstrip("/"),
             **{k: uk[k] for k in ("stale_days", "escalate_days", "decoy_stale_days", "decoy_escalate_days",
                                   "host_reboot_days")},
             # pins outside apt (role manifests, Decision #7): their age is checked every run
             "pin_stale_days": uk["pin_stale_days"],
-            "pins": [{"role": m["name"], "pin": a["name"], "version": a["version"], "pinned": a["pinned_date"]}
+            "pins": [{"role": u["name"], "pin": a["name"], "version": a["version"], "pinned": a["pinned_date"]}
                      for m in R.discover()[0] if m["name"] in roles or g(f"roles.{m['name']}.enabled", False)
-                     for a in m["artefacts"]] +
-                    [{"role": m["name"], "pin": i["name"], "version": i["ref"].rsplit("@", 1)[1][:19], "pinned": i["pinned_date"]}
+                     for u in R.units(m) for a in u["artefacts"]] +
+                    [{"role": u["name"], "pin": i["name"], "version": i["ref"].rsplit("@", 1)[1][:19], "pinned": i["pinned_date"]}
                      for m in R.discover()[0] if m["name"] in roles or g(f"roles.{m['name']}.enabled", False)
-                     for i in m["nesting"]["images"]],
+                     for u in R.units(m) for i in u["nesting"]["images"]],
         }
         ctx.update(updates_schedule=uk["schedule"], ct_update_settings_json=json.dumps(usettings, sort_keys=True),
                    updates_proxy_line=f'Acquire::http::Proxy "{uk["apt_proxy"]}";' if uk["apt_proxy"] else "")
@@ -429,7 +450,7 @@ def build(cfg, serial):
         settings.update(
             pool_dir=f"/var/lib/incus/storage-pools/{pool}", steady_snapshots=max(1, expiry // period),
             snapshot_expiry_days=max(1, expiry // 86400),
-            containers={x: C.ct_name(cfg, x) for x in roles},
+            containers={**{x: C.ct_name(cfg, x) for x in roles}, **{x["name"]: x["name"] for r_, x in munits}},
             logmon=C.ct_name(cfg, "logmon"), out_dir=r("defcon.out_dir").rstrip("/"))
         ctx.update(disk_interval=dk["interval"], disk_settings_json=json.dumps(settings, sort_keys=True))
 
@@ -520,6 +541,13 @@ def build(cfg, serial):
         acc.append(("logmon", g("defcon.pull_user", "spool"), 100, 999, d("out_dir").rstrip("/"), "/bin/sh", "08-defcon"))
     if on("znc"):
         acc.append(("znc", "znc", 100, 999, r("roles.znc.datadir").rstrip("/"), "/usr/sbin/nologin", "07-roles"))
+    for r_, x in munits:   # every manifest role's [[accounts]], in its own container
+        for a in x["u"]["accounts"]:
+            if a["when_config"] and not g(a["when_config"], False):
+                continue
+            nm = g(a["name"][7:]) if a["name"].startswith("config:") else a["name"]
+            home = g(a["home_key"]) if a["home_key"] else a["home"]
+            acc.append((x["name"], nm, a["uid_min"], a["uid_max"], home, a["shell"], f"07-roles: roles/{r_['name']}"))
     acc_lines = []
     for h, n, lo, hi, home, sh, by in acc:
         acc_lines += ["", f"[[expected_accounts]]   # {by}", f'host    = "{h}"', f'name    = "{n}"',
@@ -548,8 +576,9 @@ def build(cfg, serial):
         defcon_state_name=state_dir[len("/var/lib/"):],
         defcon_trusted=toml_list(trusted), defcon_secrets=secrets,
         defcon_internal=toml_list([r("backnet.cidr"), r("honeynet.cidr"),
-                                   str(ipaddress.ip_interface(r("wireguard.address")).network)]),
-        defcon_containers=toml_list([r("backnet.cidr"), r("honeynet.cidr")]),
+                                   str(ipaddress.ip_interface(r("wireguard.address")).network)] +
+                                  [b["cidr"] for b in mp["bridges"]]),
+        defcon_containers=toml_list([r("backnet.cidr"), r("honeynet.cidr")] + [b["cidr"] for b in mp["bridges"]]),
         # the lab: alerts printed to the journal, never sent ([defcon].dry_run)
         defcon_dry_run=" --dry-run" if g("defcon.dry_run", False) else "",
         **{f"defcon_{k}": d(k) for k in ("silence_minutes", "batch_minutes", "suppress_hours",
@@ -559,11 +588,14 @@ def build(cfg, serial):
         # 0.7.1 (SR-33): "host:program" entries are ignored only from that host; the
         # honeypot's quarantine program only from the honeypot
         defcon_ignore_programs=toml_wrapped(g("defcon.ignore_programs", [
-            f"{C.ct_name(cfg, 'honey')}:{p}" if p == "honey-untrusted" else p for p in DEFCON_IGNORE_PROGRAMS])),
+            f"{C.ct_name(cfg, 'honey')}:{p}" if p == "honey-untrusted" else p for p in DEFCON_IGNORE_PROGRAMS]) +
+            # Decision #5: a manifest role's ignored programs, only from its own containers
+            [f"{x['name']}:{pr['name']}" for r_, x in munits for pr in r_["manifest"]["logging"]["programs"]
+             if pr["disposition"] == "ignored"]),
         # 0.7.1: logmon's own source name (SR-33: only its defcon lines are dropped) and the
         # container bridges (SR-34: an IPv6 FWD-DROP from one is a container)
         defcon_self_name=C.ct_name(cfg, "logmon"),
-        defcon_bridges=toml_list([backnet_bridge] + ([honey_bridge] if on("honey") else [])),
+        defcon_bridges=toml_list([backnet_bridge] + ([honey_bridge] if on("honey") else []) + [b["name"] for b in mp["bridges"]]),
         # 11-backup: the pull user's completed sessions are the pulls (defcon >= 0.4.4)
         defcon_backup=[
             "# backup-overdue: no completed pull by this user for this long (defcon >= 0.4.4)",
@@ -693,6 +725,7 @@ def build(cfg, serial):
         ctx.update(admin_shell=shell,
                    dotfile_names=" ".join(os.path.basename(f) for f in dots) or "no dotfiles",
                    dotfile_pushes=[f'incus file push {f} "$c/root/{os.path.basename(f)}"' for f in dots])
+    ctx["_mplan"] = mp
     return ctx, roles
 
 
@@ -856,6 +889,49 @@ def manifest(cfg, ctx, roles):
         add(h, "/etc/vanityhost/ct-update.json", "host/etc/vanityhost/ct-update.json")
         add(h, "/etc/systemd/system/vh-ct-update.service", "host/etc/systemd/system/vh-ct-update.service")
         add(h, "/etc/systemd/system/vh-ct-update.timer", "host/etc/systemd/system/vh-ct-update.timer")
+
+    # manifest roles: per container the common files, the update drop-ins, and the role's own
+    # templates: roles/<r>/templates/<path> (one container) or roles/<r>/templates/<suffix>/<path>
+    # ("primary" for the unsuffixed one) with [[containers]]; templates/host/ is the host's (viewers:
+    # not built yet). A role key is @@{<key>} in its templates (it may not shadow a global name).
+    mctx = ctx.setdefault("_mrole_ctx", {})
+    for r_ in ctx["_mplan"]["roles"]:
+        mf = r_["manifest"]
+        multi = mf.get("containers") is not None
+        keys = {k.split(".", 1)[1]: v for k, v in r_["vals"].items()}
+        clash = sorted(set(keys) & set(ctx))
+        if clash:
+            raise RenderError(f"roles/{r_['name']}: config keys {clash} shadow global template names: rename them")
+        for x in r_["units"]:
+            t = x["name"]
+            common(t, forward=mf["logging"]["forward"], heartbeat=mf["logging"]["heartbeat"])
+            if g("updates.enabled", True) and x["u"]["updates"]["apt_strategy"] in ("auto", "manual-refresh"):
+                add(t, "/etc/apt/apt.conf.d/52security-only", "updates/etc/apt/apt.conf.d/52security-only")
+                if g("updates.needrestart", True):
+                    add(t, "/etc/needrestart/conf.d/50-auto.conf", "updates/etc/needrestart/conf.d/50-auto.conf")
+            mctx[t] = dict(keys, role=r_["name"], ROLE=r_["name"].upper(), ct_name=t)
+            # the image's lxc generator turns NoNewPrivileges off for every service: a strict
+            # unit gets it back, in a drop-in sorting after the generator's zzz-lxc-service.conf
+            if x["u"]["sandbox"]["systemd_profile"] == "strict":
+                for svc in x["u"]["verify_units"]:
+                    if svc.endswith(".service"):
+                        add(t, f"/etc/systemd/system/{svc}.d/zzzz-sandbox.conf",
+                            "common/etc/systemd/system/sandbox.d/zzzz-sandbox.conf")
+            tdir = os.path.join(R.ROOT, "roles", r_["name"], "templates")
+            if multi:
+                tdir = os.path.join(tdir, x["suffix"] or "primary")
+            if not os.path.isdir(tdir):
+                continue
+            for dp, dns, fns in os.walk(tdir):
+                dns[:] = sorted(d_ for d_ in dns if not (dp == tdir and d_ == "host") and
+                                not (not multi and dp == tdir and d_ in ("primary",)))
+                for fn in sorted(fns):
+                    full = os.path.join(dp, fn)
+                    rel = "/" + os.path.relpath(full, tdir)
+                    if "@@{" in rel:
+                        raise RenderError(f"{full}: an unfilled name (tools/new-role fills @@{{role}})")
+                    mode = "0755" if re.match(r"^/usr/(local/)?s?bin/", rel) else "0644"
+                    add(t, rel, os.path.relpath(full, TEMPLATES), mode)
     return m
 
 
@@ -953,9 +1029,11 @@ def main(argv):
     try:
         ctx, roles = build(cfg, serial)
         items = manifest(cfg, ctx, roles)
+        mp = ctx.pop("_mplan")
+        mctx = ctx.pop("_mrole_ctx", {})
         rendered = []
         for target, path, src, mode in items:
-            text = fill(tpl(src), ctx, src)
+            text = fill(tpl(src), {**ctx, **mctx.get(target, {})}, src)
             if src.endswith("/opencanary.conf"):
                 text = opencanary_services(text, cfg, "canary" if src.startswith("canary/") else "honey")
             if neutral(cfg) and target not in ("host", "logmon"):
@@ -970,7 +1048,11 @@ def main(argv):
         rms, rerrs = R.discover()
         if rerrs:
             raise RenderError("role manifests: " + "; ".join(rerrs))
-        roles_check = {"schema_version": 1, "roles": [m for m in rms if C.opt(cfg, f"roles.{m['name']}.enabled", False)]}
+        # each unit with its container's name as installed ([roles.<n>].name and the suffix)
+        cts = {(r_["name"], x["suffix"]): x["name"] for r_ in mp["roles"] for x in r_["units"]}
+        roles_check = {"schema_version": 2, "roles": [
+            dict(m, units=[dict(u, ct=cts.get((m["name"], u["suffix"]), R.ct_name(m["name"], u["suffix"]))) for u in R.units(m)])
+            for m in rms if C.opt(cfg, f"roles.{m['name']}.enabled", False)]}
     except C.Missing as e:
         print(f"render: required key {e} is missing", file=sys.stderr)
         return 2
@@ -990,7 +1072,11 @@ def main(argv):
     with open(os.path.join(out, "roles-check.json"), "w", encoding="utf-8") as f:
         json.dump(roles_check, f, indent=1, sort_keys=True)
         f.write("\n")
-    print(f"render: {len(rendered)} files for {', '.join(['host'] + roles)} -> {out}")
+    # what 05-incus (private bridges) and 07-roles (the containers) do for the manifest roles
+    with open(os.path.join(out, "roles-install.json"), "w", encoding="utf-8") as f:
+        json.dump(mroles.install_json(mp, cfg), f, indent=1, sort_keys=True)
+        f.write("\n")
+    print(f"render: {len(rendered)} files for {', '.join(['host'] + roles + [x['name'] for r_ in mp['roles'] for x in r_['units']])} -> {out}")
     return 0
 
 

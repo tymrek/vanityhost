@@ -27,6 +27,17 @@ only these, through vh-view).
 | `clusterwatch --check 10` | no window: run every tab once (streams for 10 s), print what each got, one `SUMMARY` line per tab (OK / QUIET = connected, nothing new / FAIL); exit 0 when no tab failed |
 | `tools/install-clusterwatch.sh` | (in the repo, on the workstation) build, `--check 10` (refuses on FAIL), install to `/usr/local/bin` (sudo) |
 
+## Manifest roles
+
+| Command | What |
+|---|---|
+| `python3 -I lib/roles.py check [NAME]` | validate the manifests (offline) |
+| `python3 -I lib/config.py check config.toml` | `config.roles-manifest`: the enabled ones against this config |
+| `jq . build/r/roles-install.json` | what 05-incus and 07-roles will do for them (after a render) |
+| `sudo phases/05-incus.sh -c config.toml apply` | the private bridges |
+| `sudo phases/07-roles.sh -c config.toml apply` | the containers |
+| `lab/test-roles-pair.sh` | the two-container lab test (lab/fixtures/roles/vcpair) |
+
 ## Viewer user (09-viewers)
 
 | Command | What it does |

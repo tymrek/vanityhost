@@ -24,6 +24,9 @@
 #   ct_x NAME CMD...            incus exec NAME -- CMD...
 
 ct_x() { local c=$1; shift; incus exec "$c" -- "$@"; }
+# NAME -> its status (RUNNING, STOPPED, ...), empty if none. Not `incus list NAME`: that matches
+# every instance whose name starts with NAME (vcpair -> vcpair, vcpair-fetch, vcpair-spare)
+ct_state() { incus list -f csv -c ns 2>/dev/null | awk -F, -v n="$1" '$1 == n {print $2}'; }
 
 ct_ensure() {
   local c=$1 net=$2 ip=$3 cur_net cur_ip i
@@ -39,7 +42,7 @@ ct_ensure() {
       fail "container $c exists with eth0 '${cur_net:-?}' '${cur_ip:-?}', not $net $ip: refusing to renumber it"
     unchanged "container $c: eth0 $net $ip"
   fi
-  if [[ $(incus list "$c" -f csv -c s) != RUNNING ]]; then
+  if [[ $(ct_state "$c") != RUNNING ]]; then
     incus start "$c" || fail "incus start $c"
     changed "container $c started"
   fi
