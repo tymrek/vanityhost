@@ -21,7 +21,7 @@ only these, through vh-view).
 
 | Command | What it does |
 |---|---|
-| `clusterwatch` | the window (settings: `~/.config/clusterwatch/config.toml`) |
+| `clusterwatch` | the window (settings: `~/.config/clusterwatch/config.toml`; stream reconnects dedupe the `-n 20` backlog and insert a dim `--- reconnected ---` marker) |
 | `clusterwatch --config FILE` | with another settings file |
 | `clusterwatch --tab N` | open on tab N (0-5) |
 | `clusterwatch --check 10` | no window: run every tab once (streams for 10 s), print what each got, one `SUMMARY` line per tab (OK / QUIET = connected, nothing new / FAIL); exit 0 when no tab failed |
