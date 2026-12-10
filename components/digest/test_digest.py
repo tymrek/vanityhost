@@ -289,12 +289,12 @@ def main():
         os.remove(aj)
 
         # 9. built-in voice styles & prompt rules (styled text before unchanged facts block)
-        for st_name, needle in (
-            ("shipping forecast", "Shipping Forecast"),
-            ("captain's log", "captain's daily log"),
-            ("noir detective", "noir detective"),
-            ("nature documentary", "nature documentary"),
-            ("haiku", "ONE haiku on a single headline line"),
+        for st_name, needles in (
+            ("shipping forecast", ("Shipping Forecast", "Use no numbers other than those in the JSON", "no Beaufort force numbers")),
+            ("captain's log", ("captain's daily log", "Use no numbers other than those in the JSON", "no stardate")),
+            ("noir detective", ("noir detective",)),
+            ("nature documentary", ("nature documentary",)),
+            ("haiku", ("ONE haiku on a single headline line",)),
         ):
             SEEN.clear()
             r = run(d, base + f'[llm]\nprovider = "ollama"\nendpoint = "{url}"\nmodel = "m1"\nstyle = "{st_name}"\n')
@@ -304,24 +304,27 @@ def main():
             checks = [
                 r.returncode == 0,
                 len(SEEN) == 1,
-                needle in req_text,
+                all(n in req_text for n in needles),
                 "Keep EVERY number" in req_text,
+                "Style flavour never adds numbers" in req_text,
                 0 < styled_pos < facts_pos,
                 f"style: {st_name}" in r.stdout,
             ]
-            (ok if all(checks) else bad)(f"style '{st_name}': prompt voice rule, styled text before facts, name in footer ({checks})")
+            (ok if all(checks) else bad)(f"style '{st_name}': prompt voice + no-extra-numbers rule, styled text before facts, name in footer ({checks})")
 
-        # 10. number-preservation validation: missing number, changed number, changed IP -> fallback
-        for label, bad_reply in (
-            ("missing count (drops 540)", "Quiet night: 1 DEFCON 2, 3 DEFCON 3, 500 top, 12 DEFCON 5, 1 visitor."),
-            ("changed count (540 -> 541)", "Busy night: 1 DEFCON 2, 3 DEFCON 3, 541 routine, 500 top, 12 DEFCON 5, 1 visitor."),
-            ("altered IP (203.0.113.50 -> 203.0.113.99)", "1 DEFCON 2, 3 DEFCON 3, 540 DEFCON 4, 203.0.113.99 sent 500, 12 DEFCON 5, 1 visitor."),
+        # 10. number-preservation validation: missing number, changed number, changed IP, style-invented numbers -> fallback
+        for label, st_name, bad_reply in (
+            ("missing count (drops 540)", "noir detective", "Quiet night: 1 DEFCON 2, 3 DEFCON 3, 500 top, 12 DEFCON 5, 1 visitor."),
+            ("changed count (540 -> 541)", "noir detective", "Busy night: 1 DEFCON 2, 3 DEFCON 3, 541 routine, 500 top, 12 DEFCON 5, 1 visitor."),
+            ("altered IP (203.0.113.50 -> 203.0.113.99)", "noir detective", "1 DEFCON 2, 3 DEFCON 3, 540 DEFCON 4, 203.0.113.99 sent 500, 12 DEFCON 5, 1 visitor."),
+            ("style-invented Beaufort Force 6", "shipping forecast", "Northwesterly Force 6, 1 DEFCON 2, 3 DEFCON 3, 540 DEFCON 4 (top 203.0.113.50 with 500), 12 DEFCON 5, 1 visitor."),
+            ("style-invented Stardate 2026.343", "captain's log", "Captain's log, Stardate 2026.343: 1 DEFCON 2, 3 DEFCON 3, 540 DEFCON 4 (top 203.0.113.50 with 500), 12 DEFCON 5, 1 visitor."),
         ):
             MODE["reply"] = bad_reply
-            r = run(d, base + f'[llm]\nprovider = "ollama"\nendpoint = "{url}"\nmodel = "m1"\nstyle = "noir detective"\n')
+            r = run(d, base + f'[llm]\nprovider = "ollama"\nendpoint = "{url}"\nmodel = "m1"\nstyle = "{st_name}"\n')
             MODE["reply"] = None
             (ok if r.returncode == 0 and "Needs attention" in r.stdout
-             and "number check failed" in r.stdout and "fallback from noir detective" in r.stdout else bad)(
+             and "number check failed" in r.stdout and f"fallback from {st_name}" in r.stdout else bad)(
                 f"validation ({label}): falls back to plain text and notes it in footer")
 
         # 11. style = "random": deterministic per date, never repeats two days running, style in footer
@@ -377,7 +380,7 @@ def main():
         r = run(d, base + '[llm]\nstyles = "noir"\n')
         (ok if r.returncode == 2 else bad)(f"config error: non-list [llm].styles -> exit 2 ({r.stderr.strip()[:80]})")
     srv.shutdown()
-    count_ok(35)
+    count_ok(37)
     if FAILED:
         print(f"FAILED: {len(FAILED)}")
         return 1

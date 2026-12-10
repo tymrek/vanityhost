@@ -67,11 +67,14 @@ LEVEL_NAME = {1: "critical", 2: "serious", 3: "notable", 4: "hostile-routine", 5
 BUILTIN_STYLES = {
     "shipping forecast": (
         "Write in the calm, clipped, deadpan cadence of the BBC Radio 4 Shipping Forecast "
-        "(short maritime-report phrases, outlook, visibility; prose only, no rhyme or verse)."
+        "(short maritime-report phrases, outlook, visibility; prose only, no rhyme or verse). "
+        "Use no numbers other than those in the JSON: describe wind, sea and visibility in words "
+        "only, with no Beaufort force numbers."
     ),
     "captain's log": (
         "Write as a starship or bridge captain's daily log entry: terse, matter-of-fact, "
-        "commanding voice, opening with the date as a log entry (prose only, no rhyme or verse)."
+        "commanding voice (prose only, no rhyme or verse). Use no numbers other than those in "
+        "the JSON: open with the real date from the data, and no stardate."
     ),
     "noir detective": (
         "Write in a dry, world-weary 1940s noir detective monologue: short punchy sentences, "
@@ -481,6 +484,7 @@ Using ONLY the JSON below, write 4 to 7 short sentences for the owner, an experi
 - mention change against the previous day when it is given.
 Rules for every style:
 - Keep EVERY number (counts, DEFCON levels, percentages, IP addresses, deltas, hours) exactly as given in the JSON; never round, spell out as words instead of digits, omit, or invent any number.
+- Style flavour never adds numbers (no forces, stardates, times or measurements that aren't in the JSON).
 - Write ONLY the prose section: the plain facts and alerts block will be appended unchanged underneath (do not repeat or alter it).
 Plain text, no headings, no lists, no markdown.
 

@@ -51,7 +51,8 @@ Built-in styles: `"shipping forecast"`, `"captain's log"`, `"noir detective"`,
 Setting `style = "random"` picks a style each day from `[llm].styles` (default: all five
 built-in styles), deterministic per date and never repeating two days running; the chosen
 style is printed in the footer. Every prompt instructs the model to preserve every number
-verbatim, and the styled text always appears above the unchanged computed facts/alerts
+verbatim and forbids style-invented numbers (such as Beaufort forces, stardates, or extra
+measurements), and the styled text always appears above the unchanged computed facts/alerts
 block. If the model drops or alters any fact number (or invents one), vh-digest falls back
 to the plain template prose for that day and notes the fallback in the footer. `style` has
 no effect with `provider = "none"`.
