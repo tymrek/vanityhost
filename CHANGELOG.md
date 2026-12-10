@@ -1,0 +1,77 @@
+# Changelog
+
+All notable changes to vanityhost are recorded here. Format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Dates and entries are derived from
+repository commits.
+
+## [Unreleased]
+
+- Dual-licensing (`LICENSE-APACHE`, `LICENSE-MIT`, Apache-2.0 OR MIT).
+- `defcon 0.8.2` (in progress; additional rules and source bindings).
+- Optional manifest roles in development: two-container `ircbot` and read-only WireGuard mTLS phone `panel`.
+- Extending the `zzzz-sandbox.conf` `NoNewPrivileges=yes` drop-in to pre-manifest container services and replacing backnet bridge NAT (`[backnet].nat`).
+- Documentation round: refreshed `docs/install.md`, `docs/troubleshooting.md`, `docs/migration.md`; new `docs/security.md`, `docs/architecture.md`, `CONTRIBUTING.md`, `SECURITY.md`, `CHANGELOG.md`, and expanded `README.md`.
+
+## [2026-12-10]
+
+### Added
+- **`defcon 0.8.1`** (`0d60f98`, `e8232fc`, `cefc36d`): binds trusted service program names (`opencanary`, `named`, `caddy-access`, `znc`) and host programs to their configured senders via `[program_sources]`; `--programs` prints active bindings; `50-defcon` and `tools/role-rule-samples.py` test forged lines from other containers.
+- **`defcon 0.8.0`** (`fcfb9b0`, `aba5f35`, `5bea6c6`): adds `pin-stale`, `pin-ok`, and `bot-egress` rules, and binds `kernel` firewall lines strictly to `host_name` so containers cannot forge `FWD-DROP:`/`BOT-OUT:` lines.
+- **Roles framework** (`fcfb9b0`, `7da220e`, `2a4038c`, `aba5f35`): fail-closed manifest validator (`lib/roles.py`), install/firewall planner (`lib/mroles.py`), `roles/_template/`, `tools/new-role`, passive verifier `tests/passive/65-roles.sh`, forged-line replay gate `tools/role-rule-samples.py`, default-deny egress (`egress.mode = "none"`), uplink-only SNAT for `egress.mode = "internet"` containers, multi-container `[[containers]]` support with per-role private bridges (`vhp<label>`, no NAT, `stop-dns-rebind`), `0600` service-owned secret defaults, `zzzz-sandbox.conf` (`NoNewPrivileges=yes`) drop-in, and `docs/role-developer-guide.md`.
+- **`clusterwatch 0.1.11`** (`57404c9`, `4fc6abd`, `c211bee`): merges Windows x86_64 MSVC/wgpu build, reconnect backlog deduplication, and optional Digest tab (`latest.txt`); replaces hand-rolled SHA-256 with `sha2 0.11`; refreshes `Cargo.lock` off yanked `pin-project-lite 0.2.18`.
+
+### Fixed
+- `vh-ct-update` sets `APT::Update::Error-Mode=any` so lost update paths fail loudly instead of exiting `0` (`14e2282`).
+- `52security-only` stripped of giveaway comments for neutral installs (`7da220e`).
+
+## [2026-12-09]
+
+### Added
+- **`defcon 0.7.1`** (`ad2eaec`, `a8babb3`): hardens `vh-view` allowlist (SR-01), account/group/shell rules (`su -l`, `gpasswd -M/-A`, `usermod -g/-U/-L`, `chsh`, exact nologin shells, SR-06/07), `self_name` + `host:program` ignores (SR-33), container IPv6 detection (SR-34), fixed canary MAC IPv6 rules (SR-18), `lib/sshkeys.py` forced-command key parser (SR-35), and `rsync -e` path checks (SR-36).
+- **`vh-digest` voice styles & atomic `latest.txt`** (`50ad1b8`, `bf02d96`, `90a51d5`): deterministic daily style selection, number validation with plain-text fallback, and fsynced `latest.txt` output.
+- **`clusterwatch` reconnect & Digest tab** (`90dcb49`, `c5ff064`, `e5c0153`): backlog deduplication with dim reconnect marker and optional Digest tab polling `latest.txt` with persistent seen hash.
+
+## [2026-12-04]
+
+### Added
+- **`defcon 0.7.0` & `14-integrity`** (`4486dea`, `7f073ce`): host-only `auditd` watches locked with `-e 2` (`50-vanityhost.rules`), nightly `vh-aide` at 04:30, `vh-phase` change windows, SR-08 event sources (`systemd`, `vh-incus`, `vh-wg`, segfaults, clock), `vh-backup-serve` (SR-11), `fix-rollback`, hash-locked OpenCanary venv (SR-23), and `tests/passive/88-integrity.sh`.
+- **`defcon 0.6.0` & pre-go-live security review** (`6af8c13`, `8cef87d`, `21d5263`, `40bce0b`): `tools/security-gate.sh`, real-event coverage harness (`tests/coverage/coverage.sh`), `unknown-log-program` rename guard (SR-15), `vh-view-refused` (SR-01), `honeypot-to-host` `HONEY-IN:` (SR-14), `honeynet` DNS disabled (SR-16), `logmon` local forwarding (SR-02), `znc` adminlog (SR-03), `sshd-session`/`sshd-auth` forwarding (SR-04), control-char stripping in viewers (SR-20), and `docs/security-review*.md` / `docs/security-fix-verification.md` (`b51d52f`).
+- **`12-updates` & `defcon 0.5.1`** (`efcf418`, `026e1d2`): host-driven nightly `vh-ct-update` running Debian-Security `unattended-upgrades` (`logmon` last, decoys counted from host, never reboots), `container-updates-behind`/`container-update-failed`/`host-reboot-pending`/`updates-check-overdue`, and `tests/passive/82-updates.sh`.
+- **`clusterwatch` Windows support** (`61914db`, `dbd7cf3`): Windows `x86_64-pc-windows-msvc` build with `wgpu` renderer.
+
+## [2026-12-03]
+
+### Added
+- **M1 acceptance & `install.sh`** (`3fac4e1`): top-level `install.sh` with config check, full render, `preflight.sh`, three-confirm flow (`02`/`03`/`04`), and M1 acceptance pass in the lab.
+- **`components/defcon` imported** (`596d0f0`, `a934f74`): `defcon` moved into the repository as source of truth; `tools/build-defcon.sh` builds and pins from `components/defcon`.
+- **Per-install neutrality (`tools/new-config`)** (`c5da377`, `0b6df04`): one-time randomisation of names, private ranges, ports, web fingerprint, and Linux-only decoy profiles, verified by `70-fingerprint` and `tools/test-new-config.py`.
+- **`vh-digest`** (`ed45d3e`, `0ca039e`): daily summary puller (`components/digest/vh-digest`, default `provider = "none"`) with read-only `rrsync -ro` pull user in `08-defcon`.
+- **`defcon 0.4.3`** (`ea59b13`): logs `counted` totals for suppressed/open-incident repeats and ignores its own `defcon` lines.
+- **`11-backup`, `vh-backup`, `phases/restore.sh`, & `defcon 0.4.4`** (`827ad46`, `05c6c7e`, `a2f5be0`, `48d307a`): nightly age-sealed host export (public recipients only, pinned `age-plugin-yubikey 0.5.1`), off-box `vh-backup` puller with pinned `restic 0.19.1` and S3 object-locked copy, `restore.sh`, `backup-export-failed`/`backup-overdue`, and `tests/passive/80-backup.sh`.
+- **`defcon 0.4.5`** (`6f3d257`, `a2c9709`): matches Debian 13 OpenSSH 10 `sshd-session` lines and `AllowUsers` refusals; adds real SSH login and backup-pull red-team checks.
+- **`13-disk` & `defcon 0.5.0`** (`045be6d`, `30b378c`): persistent `offsets.json` tail positions, derived `[[expected_accounts]]`/`[[expected_groups]]`, `vh-diskcheck` growth-aware disk alerting (`disk-space`, `disk-inodes`, `disk-projected`, `disk-steady-state`, `disk-container`, `disk-check-overdue` with verified `CLEAR`), and `tests/passive/85-disk.sh`.
+
+### Fixed
+- `vh-backup-export` uses `mv -T --exchange` so subsequent nightly exports swap cleanly; `restore.sh` preserves `web_root` `0755` permissions (`0058f9d`).
+- Strict test harnesses (`tests/lib.sh`, `lab/testlib.sh`) prevent silent passes when subcommands fail (`30bb75d`).
+
+## [2026-12-02]
+
+### Added
+- **`components/clusterwatch` (`0.1.6`–`0.1.9`)** (`b113050`, `2c9d8a4`, `9e23555`, `7707576`): imported into the repository; externalised config file, `--check` OK/QUIET/FAIL mode, `tools/install-clusterwatch.sh`.
+- **`09-viewers`** (`5b0fa8f`): read-only viewers (`weblog`, `scopelog`, `honeylog`, `attackcheck`, `defconlog`, `dnscheck`), `/etc/sudoers.d/viewers`, and restricted `viewer` user forced to `/usr/local/bin/vh-view`.
+- **`defcon 0.4.2`** (`e5ba69b`, `9f71969`): attaches `Runbook: docs/runbook.md#<rule>` to every alert and keys `user-added` per host and account; full `docs/runbook.md` written (`7707576`).
+- **`10-selftest`** (`f8f44b9`, `5a01ebf`): passive check suite (`tests/passive/*`), `--report-only` health check, and active `redteam` checks (`tests/active/redteam.sh`).
+
+## [2026-12-01]
+
+### Added
+- **`05-incus`, `06-logmon`, `07-roles`, `08-defcon`** (`b813384`, `499f9c8`, `3591d39`, `eaa9950`): unprivileged Incus host setup, `logmon` source-IP rsyslog receiver, mandatory internal `canary` decoy, `www`/`ns`/`znc`/`honey` roles, LLMNR/mDNS drop-in, Caddy `(security_headers)` on 404s, and `08-defcon` with SHA-256 binary pin.
+- **`defcon 0.4.1`** (`d042d84`, `eaa9950`): formalises DEFCON 1–5 doctrine (`canary-hit` and `honey-internal` at DEFCON 1) and removes built-in trusted IPs in favour of rendered `defcon.toml`.
+
+## [2026-11-30]
+
+### Added
+- **M1a templates & renderer** (`6667a16`): stdlib `lib/render.py`, `templates/`, and `tools/golden-diff.py`.
+- **VirtualBox lab & phases `01-base`–`04-wireguard`** (`677abe5`, `ccbb372`, `300efe4`, `9bf8bb6`, `bbe286f`, `269a596`): unattended Debian 13 lab VM (`lab/vbox-lab.sh`), `01-base`, `02-uplink`, `03-firewall`, `04-wireguard` (confirm over WireGuard only), and shared PID-1 rollback timer (`phases/revert.sh`).
+- **`defcon 0.4.0` baseline** (`5b74e2b`, `911cec9`): initial imported baseline with `dnscheck` rules.
