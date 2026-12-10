@@ -19,6 +19,8 @@ use std::thread;
 use std::time::Duration;
 
 const MAX_LINES: usize = 5000;
+const RECONNECT_BACKLOG: usize = 20;
+const RECONNECTED_MARKER: &str = "\u{1b}[90m--- reconnected ---\u{1b}[0m";
 
 /// The tabs: title, viewer command on the host, how it runs.
 const TABS: [(&str, &str, Kind); 6] = [
@@ -183,8 +185,129 @@ fn rsync_e_safe(p: &str) -> bool {
 
 enum Msg {
     Line(String),
+    Marker(String),
     Replace(Vec<String>),
     Status(String),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ReconnectEvent {
+    Marker,
+    Line(String),
+}
+
+struct ReconnectState {
+    tail: Vec<String>,
+    buf: Vec<String>,
+    best_match: usize,
+    marker_emitted: bool,
+}
+
+/// Deduplicates the overlapping `-n 20` backlog printed when an SSH stream reconnects.
+///
+/// Tracks the last `max_overlap` lines shown before a disconnect and matches the longest
+/// suffix of that tail against the prefix of the new backlog, dropping only lines already
+/// shown without losing lines that arrived during the gap or over-deduping identical runs.
+struct ReconnectDeduper {
+    max_overlap: usize,
+    recent: VecDeque<String>,
+    reconnecting: Option<ReconnectState>,
+}
+
+impl ReconnectDeduper {
+    fn new(max_overlap: usize) -> Self {
+        Self { max_overlap, recent: VecDeque::new(), reconnecting: None }
+    }
+
+    fn record(&mut self, line: &str) {
+        if self.max_overlap == 0 {
+            return;
+        }
+        if self.recent.len() == self.max_overlap {
+            self.recent.pop_front();
+        }
+        self.recent.push_back(line.to_string());
+    }
+
+    fn start_reconnect(&mut self) {
+        self.reconnecting = Some(ReconnectState {
+            tail: self.recent.iter().cloned().collect(),
+            buf: Vec::new(),
+            best_match: 0,
+            marker_emitted: false,
+        });
+    }
+
+    fn abort_reconnect(&mut self) {
+        self.reconnecting = None;
+    }
+
+    fn is_reconnecting(&self) -> bool {
+        self.reconnecting.is_some()
+    }
+
+    fn push(&mut self, line: String) -> Vec<ReconnectEvent> {
+        let Some(mut st) = self.reconnecting.take() else {
+            self.record(&line);
+            return vec![ReconnectEvent::Line(line)];
+        };
+
+        if st.tail.is_empty() {
+            let mut out = Vec::new();
+            if !st.marker_emitted {
+                out.push(ReconnectEvent::Marker);
+            }
+            self.record(&line);
+            out.push(ReconnectEvent::Line(line));
+            return out;
+        }
+
+        st.buf.push(line);
+        let blen = st.buf.len();
+        let tlen = st.tail.len();
+
+        let mut any_match = false;
+        let mut can_extend = false;
+        if blen <= tlen {
+            let max_start = tlen - blen;
+            for s in 0..=max_start {
+                if st.tail[s..s + blen] == st.buf[..] {
+                    any_match = true;
+                    if s == max_start {
+                        st.best_match = blen;
+                    } else {
+                        can_extend = true;
+                    }
+                }
+            }
+        }
+
+        if any_match && can_extend {
+            self.reconnecting = Some(st);
+            return Vec::new();
+        }
+
+        self.emit_resolved(st)
+    }
+
+    fn finish_backlog(&mut self) -> Vec<ReconnectEvent> {
+        match self.reconnecting.take() {
+            Some(st) => self.emit_resolved(st),
+            None => Vec::new(),
+        }
+    }
+
+    fn emit_resolved(&mut self, st: ReconnectState) -> Vec<ReconnectEvent> {
+        let mut out = Vec::new();
+        if !st.marker_emitted {
+            out.push(ReconnectEvent::Marker);
+        }
+        for l in st.buf.into_iter().skip(st.best_match) {
+            self.record(&l);
+            out.push(ReconnectEvent::Line(l));
+        }
+        out
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -439,9 +562,24 @@ fn ssh_cmd_with(remote: &[String], extra: &[&str]) -> Result<Command, String> {
     Ok(c)
 }
 
+fn send_events(events: Vec<ReconnectEvent>, tx: &mpsc::Sender<Msg>, ctx: &egui::Context) -> bool {
+    for ev in events {
+        let msg = match ev {
+            ReconnectEvent::Marker => Msg::Marker(RECONNECTED_MARKER.to_string()),
+            ReconnectEvent::Line(l) => Msg::Line(l),
+        };
+        if tx.send(msg).is_err() {
+            return false;
+        }
+        ctx.request_repaint();
+    }
+    true
+}
+
 fn spawn_stream(remote: Vec<String>, tx: mpsc::Sender<Msg>, children: Arc<Mutex<Vec<Child>>>, ctx: egui::Context) {
     thread::spawn(move || {
         let mut first = true;
+        let mut deduper = ReconnectDeduper::new(RECONNECT_BACKLOG);
         loop {
             if !wg_up() {
                 let _ = tx.send(Msg::Status("waiting for WireGuard".into()));
@@ -450,7 +588,7 @@ fn spawn_stream(remote: Vec<String>, tx: mpsc::Sender<Msg>, children: Arc<Mutex<
                 continue;
             }
             let mut args = remote.clone();
-            args.extend(["-n".to_string(), if first { "200" } else { "20" }.to_string()]);
+            args.extend(["-n".to_string(), if first { 200 } else { RECONNECT_BACKLOG }.to_string()]);
             let mut cmd = match ssh_cmd(&args) {
                 Ok(c) => c,
                 Err(e) => {
@@ -476,12 +614,61 @@ fn spawn_stream(remote: Vec<String>, tx: mpsc::Sender<Msg>, children: Arc<Mutex<
             children.lock().unwrap().push(child);
             let _ = tx.send(Msg::Status("live".into()));
             ctx.request_repaint();
-            for line in BufReader::new(out).lines().map_while(Result::ok) {
-                if tx.send(Msg::Line(line)).is_err() {
-                    return;
-                }
-                ctx.request_repaint();
+
+            if !first {
+                deduper.start_reconnect();
             }
+            let (ltx, lrx) = mpsc::channel::<String>();
+            thread::spawn(move || {
+                for line in BufReader::new(out).lines().map_while(Result::ok) {
+                    if ltx.send(line).is_err() {
+                        break;
+                    }
+                }
+            });
+
+            let started = std::time::Instant::now();
+            let mut saw_line = false;
+            loop {
+                let timeout = if deduper.is_reconnecting() {
+                    Duration::from_millis(500)
+                } else {
+                    Duration::from_secs(5)
+                };
+                match lrx.recv_timeout(timeout) {
+                    Ok(line) => {
+                        saw_line = true;
+                        let events = deduper.push(line);
+                        if !send_events(events, &tx, &ctx) {
+                            return;
+                        }
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        // Settle buffered reconnect overlap on idle, or confirm an empty-backlog
+                        // reconnect once past ssh's ConnectTimeout (10 s).
+                        if deduper.is_reconnecting() && (saw_line || started.elapsed() >= Duration::from_secs(11)) {
+                            let events = deduper.finish_backlog();
+                            if !send_events(events, &tx, &ctx) {
+                                return;
+                            }
+                        }
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        if deduper.is_reconnecting() {
+                            if saw_line {
+                                let events = deduper.finish_backlog();
+                                if !send_events(events, &tx, &ctx) {
+                                    return;
+                                }
+                            } else {
+                                deduper.abort_reconnect();
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+
             let mut e = String::new();
             let _ = err.read_to_string(&mut e);
             {
@@ -503,7 +690,9 @@ fn spawn_stream(remote: Vec<String>, tx: mpsc::Sender<Msg>, children: Arc<Mutex<
             };
             let _ = tx.send(Msg::Status(format!("disconnected: {reason}{hint}; retrying in 10 s")));
             ctx.request_repaint();
-            first = false;
+            if saw_line || started.elapsed() >= Duration::from_secs(11) {
+                first = false;
+            }
             thread::sleep(Duration::from_secs(10));
         }
     });
@@ -599,6 +788,7 @@ fn spawn_health(h: Arc<Mutex<Health>>, ctx: egui::Context) {
 
 fn ansi_color(code: &str) -> Option<Color32> {
     Some(match code {
+        "2" | "90" => Color32::from_gray(125),
         "31" => Color32::from_rgb(255, 110, 110),
         "32" => Color32::from_rgb(120, 220, 120),
         "33" => Color32::from_rgb(240, 200, 80),
@@ -873,6 +1063,15 @@ impl App {
                         }
                         if i != self.sel {
                             t.unread += 1;
+                        }
+                    }
+                    Msg::Marker(l) => {
+                        t.lines.push_back((t.next_seq, l));
+                        t.next_seq += 1;
+                        if t.lines.len() > MAX_LINES {
+                            if let Some((old, _)) = t.lines.pop_front() {
+                                t.picked.remove(&old);
+                            }
                         }
                     }
                     Msg::Replace(v) => {
@@ -1629,9 +1828,10 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::{
-        default_config_path_for, expand_path_for, find_ips, find_urls, format_copy_note,
-        format_gui_error, locate_windows_ssh, parse_sc_query_running, valid_wg_name,
-        windows_ssh_candidates,
+        ansi_color, default_config_path_for, expand_path_for, find_ips, find_urls,
+        format_copy_note, format_gui_error, locate_windows_ssh, parse_sc_query_running,
+        strip_ansi, valid_wg_name, windows_ssh_candidates, ReconnectDeduper, ReconnectEvent,
+        RECONNECTED_MARKER,
     };
     use std::path::{Path, PathBuf};
 
@@ -1789,5 +1989,173 @@ SERVICE_NAME: WireGuardTunnel$vanityhost
         assert!(msg.contains("3D acceleration"));
         assert!(msg.contains("--check 10"));
         assert_eq!(format_gui_error("boom", false), "clusterwatch: boom");
+    }
+
+    fn feed(d: &mut ReconnectDeduper, lines: &[&str]) -> Vec<ReconnectEvent> {
+        let mut out = Vec::new();
+        for l in lines {
+            out.extend(d.push((*l).to_string()));
+        }
+        out.extend(d.finish_backlog());
+        out
+    }
+
+    #[test]
+    fn reconnect_overlapping_backlog_drops_duplicates_keeps_new() {
+        let mut d = ReconnectDeduper::new(20);
+        for l in ["l1", "l2", "l3", "l4", "l5"] {
+            assert_eq!(d.push(l.into()), vec![ReconnectEvent::Line(l.into())]);
+        }
+
+        // Partial overlap: l3..l5 already shown, l6..l7 arrived during the gap
+        d.start_reconnect();
+        let evs = feed(&mut d, &["l3", "l4", "l5", "l6", "l7"]);
+        assert_eq!(
+            evs,
+            vec![
+                ReconnectEvent::Marker,
+                ReconnectEvent::Line("l6".into()),
+                ReconnectEvent::Line("l7".into()),
+            ]
+        );
+
+        // Full overlap (nothing arrived during the gap): only the marker is shown,
+        // and the next live line passes straight through
+        d.start_reconnect();
+        let evs = feed(&mut d, &["l4", "l5", "l6", "l7"]);
+        assert_eq!(evs, vec![ReconnectEvent::Marker]);
+        assert_eq!(d.push("l8".into()), vec![ReconnectEvent::Line("l8".into())]);
+    }
+
+    #[test]
+    fn reconnect_no_overlap_gap_longer_than_backlog_keeps_all() {
+        let mut d = ReconnectDeduper::new(5);
+        for i in 1..=10 {
+            d.push(format!("old-{i}"));
+        }
+
+        // Gap longer than the 5-line backlog: none of the new lines overlap
+        d.start_reconnect();
+        let evs = feed(&mut d, &["new-1", "new-2", "new-3", "new-4", "new-5"]);
+        assert_eq!(
+            evs,
+            vec![
+                ReconnectEvent::Marker,
+                ReconnectEvent::Line("new-1".into()),
+                ReconnectEvent::Line("new-2".into()),
+                ReconnectEvent::Line("new-3".into()),
+                ReconnectEvent::Line("new-4".into()),
+                ReconnectEvent::Line("new-5".into()),
+            ]
+        );
+
+        // False-start prefix: first line happens to match an older tail line, then diverges.
+        // Must not drop the matching first line.
+        let mut d2 = ReconnectDeduper::new(5);
+        for l in ["a", "b", "c"] {
+            d2.push(l.into());
+        }
+        d2.start_reconnect();
+        let evs = feed(&mut d2, &["a", "x", "y"]);
+        assert_eq!(
+            evs,
+            vec![
+                ReconnectEvent::Marker,
+                ReconnectEvent::Line("a".into()),
+                ReconnectEvent::Line("x".into()),
+                ReconnectEvent::Line("y".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn reconnect_identical_repeated_lines_does_not_over_dedupe() {
+        // Anchored run: 3 identical "dup" lines before disconnect, 2 more arrived in gap
+        let mut d = ReconnectDeduper::new(20);
+        for l in ["anchor", "dup", "dup", "dup"] {
+            d.push(l.into());
+        }
+        d.start_reconnect();
+        let evs = feed(&mut d, &["anchor", "dup", "dup", "dup", "dup", "dup"]);
+        assert_eq!(
+            evs,
+            vec![
+                ReconnectEvent::Marker,
+                ReconnectEvent::Line("dup".into()),
+                ReconnectEvent::Line("dup".into()),
+            ]
+        );
+
+        // Unanchored run: only 3 identical lines ever seen, 2 more arrived in gap
+        let mut d2 = ReconnectDeduper::new(20);
+        for l in ["dup", "dup", "dup"] {
+            d2.push(l.into());
+        }
+        d2.start_reconnect();
+        let evs = feed(&mut d2, &["dup", "dup", "dup", "dup", "dup"]);
+        assert_eq!(
+            evs,
+            vec![
+                ReconnectEvent::Marker,
+                ReconnectEvent::Line("dup".into()),
+                ReconnectEvent::Line("dup".into()),
+            ]
+        );
+
+        // Repeating pattern [a, b, a, b]: only the trailing [a, b] overlapped before "c"
+        let mut d3 = ReconnectDeduper::new(20);
+        for l in ["a", "b", "a", "b"] {
+            d3.push(l.into());
+        }
+        d3.start_reconnect();
+        let evs = feed(&mut d3, &["a", "b", "c"]);
+        assert_eq!(
+            evs,
+            vec![ReconnectEvent::Marker, ReconnectEvent::Line("c".into())]
+        );
+    }
+
+    #[test]
+    fn reconnect_with_empty_backlog_preserves_history_and_emits_marker() {
+        // Empty history + empty backlog -> marker only, then live line works
+        let mut d = ReconnectDeduper::new(20);
+        d.start_reconnect();
+        assert_eq!(d.finish_backlog(), vec![ReconnectEvent::Marker]);
+        assert_eq!(d.push("first".into()), vec![ReconnectEvent::Line("first".into())]);
+
+        // Non-empty history + empty backlog -> marker only, history kept for next reconnect
+        let mut d2 = ReconnectDeduper::new(20);
+        for l in ["l1", "l2", "l3"] {
+            d2.push(l.into());
+        }
+        d2.start_reconnect();
+        assert_eq!(d2.finish_backlog(), vec![ReconnectEvent::Marker]);
+        assert!(!d2.is_reconnecting());
+
+        // Subsequent reconnect still knows l1..l3 were shown
+        d2.start_reconnect();
+        let evs = feed(&mut d2, &["l2", "l3", "l4"]);
+        assert_eq!(
+            evs,
+            vec![ReconnectEvent::Marker, ReconnectEvent::Line("l4".into())]
+        );
+
+        // Failed reconnect (abort) leaves history intact and emits nothing
+        d2.start_reconnect();
+        d2.abort_reconnect();
+        assert!(!d2.is_reconnecting());
+        d2.start_reconnect();
+        let evs = feed(&mut d2, &["l3", "l4", "l5"]);
+        assert_eq!(
+            evs,
+            vec![ReconnectEvent::Marker, ReconnectEvent::Line("l5".into())]
+        );
+    }
+
+    #[test]
+    fn reconnected_marker_is_dim_and_strips_cleanly() {
+        assert!(ansi_color("90").is_some());
+        assert!(ansi_color("2").is_some());
+        assert_eq!(strip_ansi(RECONNECTED_MARKER), "--- reconnected ---");
     }
 }

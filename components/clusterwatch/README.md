@@ -4,9 +4,12 @@ Desktop log viewer for a vanityhost cluster (Rust, `eframe`/`egui`).
 
 One tab per log source, fed over SSH by the host's read-only viewer scripts
 (`weblog -w`, `scopelog`, `honeylog`, `defconlog`, `attackcheck 10`, `dnscheck`).
-Designed to connect as the restricted `viewer` user (`phases/09-viewers.sh`,
-forced command `/usr/local/bin/vh-view`) so neither operator nor customer
-sessions need an administrative shell on the server.
+When a streaming tab drops and reconnects, overlapping backlog lines (`-n 20`)
+already shown are skipped without losing lines from the gap, and a single dim
+`--- reconnected ---` marker line is inserted. Designed to connect as the
+restricted `viewer` user (`phases/09-viewers.sh`, forced command
+`/usr/local/bin/vh-view`) so neither operator nor customer sessions need an
+administrative shell on the server.
 
 ## Usage
 

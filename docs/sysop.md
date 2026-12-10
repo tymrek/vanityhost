@@ -20,11 +20,14 @@ viewer on the host over SSH:
 | Attack check | `attackcheck 10` | every 60 s |
 | DNS · ns | `dnscheck` | every 300 s |
 
-Tabs light up on new activity (red for problems, cleared once viewed). The status bar
-shows WireGuard, the DEFCON level and disk use from logmon's heartbeat. Lines can be
-selected (shift-click for ranges, sweep with the mouse) and go to the clipboard and X
-PRIMARY; URLs are underlined (right-click opens or copies); each tab follows new lines
-until you scroll away (Home/End/PgUp/PgDn/arrows).
+Tabs light up on new activity (red for problems, cleared once viewed). When a streaming
+SSH connection drops and reconnects, clusterwatch skips the overlapping `-n 20` backlog
+lines already shown, inserts a single dim `--- reconnected ---` marker line (without
+bumping unread counts), and appends only lines that arrived during the gap or after.
+The status bar shows WireGuard, the DEFCON level and disk use from logmon's heartbeat.
+Lines can be selected (shift-click for ranges, sweep with the mouse) and go to the
+clipboard and X PRIMARY; URLs are underlined (right-click opens or copies); each tab
+follows new lines until you scroll away (Home/End/PgUp/PgDn/arrows).
 
 **Settings** come from a config file read at startup: `--config FILE`, else
 `~/.config/clusterwatch/config.toml`. Every key is in
