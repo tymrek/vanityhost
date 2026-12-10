@@ -165,15 +165,16 @@ See [docs/role-developer-guide.md](role-developer-guide.md) for the complete spe
 operator policies, `tools/new-role` workflow, `manifest.toml` field reference,
 networking/database/nesting rules, worked `ircbot` example, and merge checklist.
 
-In brief (roles framework step 0, commit `9f87848`; changes logged in
+In brief (roles framework commit `5bea6c6`; changes logged in
 [docs/design/role-framework-changes.md](design/role-framework-changes.md)): run
 `tools/new-role NAME [--public] [--db sqlite|postgresql|mariadb] [--nesting podman|docker] [--apparmor]`
 to scaffold `roles/<name>/` from `roles/_template/`, fill in `manifest.toml` (including
 verbatim `samples` on every `[[defcon_rules]]` entry), hooks, templates, and passive/lab
 tests, and validate with `python3 -I lib/roles.py check`,
-`python3 -I tools/role-rule-samples.py`, and `tools/security-gate.sh`. During step 0, the
-six built-in roles remain hard-coded in `lib/config.py`, `lib/render.py`, and
-`phases/07-roles.sh` until migration steps 1–6 move each into its manifest.
+`python3 -I lib/config.py check`, `python3 -I tools/role-rule-samples.py`, and
+`tools/security-gate.sh`. Single- and multi-container manifest roles build end to end
+through `lib/mroles.py`, `05-incus`, and `07-roles`; the six built-in roles remain
+hard-coded until migration steps 1–6 move each into its manifest.
 
 ## Per-install randomisation (neutral configs)
 
