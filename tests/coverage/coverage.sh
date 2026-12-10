@@ -311,10 +311,11 @@ want=$((want + 2))
 WGIF=$(wg show interfaces 2>/dev/null | awk '{print $1}')
 PK=$(wg genkey | wg pubkey)
 PKRE=${PK//[+/=]/.}   # a regex for the key (base64: + / =)
-# the check is run at once (2026-12-10): its 1-min timer, with systemd's default AccuracySec=1min,
-# could fire after the row stopped waiting (a flaky FAIL)
+# the check is run at once, again on every poll (2026-12-10): its 1-min timer (AccuracySec=1min)
+# could fire after the row stopped waiting, and a start that joins a timer run already past its
+# `wg show` sees no new peer. Control: the peer was loaded and vh-wgcheck logged it on the host.
 row 6-wg host wg-peer-unexpected:2 "UNEXPECTED peer=$PKRE " "host: a real wg set: a peer added, vh-wgcheck run (its timer's own job), the peer removed" \
-  'wg set "$WGIF" peer "$PK" allowed-ips 10.255.255.250/32 && wg show "$WGIF" peers > "$SSHTMP/wg"; systemctl start vh-wgcheck.service; for i in $(seq 10); do journalctl -t vh-wg --since "-3min" -o cat 2>/dev/null | grep -q "peer=$PK" && break; sleep 2; done; wg set "$WGIF" peer "$PK" remove' 'grep -q "$PK" "$SSHTMP/wg"'
+  'wg set "$WGIF" peer "$PK" allowed-ips 10.255.255.250/32 && wg show "$WGIF" peers > "$SSHTMP/wg"; for i in $(seq 10); do systemctl start vh-wgcheck.service; journalctl -t vh-wg --since "-3min" -o cat 2>/dev/null | grep -q "peer=$PK" && { echo seen > "$SSHTMP/wgseen"; break; }; sleep 2; done; wg set "$WGIF" peer "$PK" remove' 'grep -q "$PK" "$SSHTMP/wg" && test -s "$SSHTMP/wgseen"'
 row 7-systemd www service-stopped:2 "Stopped heartbeat\.timer" "www: a real systemctl stop/start of a timer" 'ct www systemctl stop heartbeat.timer && ct www systemctl start heartbeat.timer'
 printf 'Package: vc-cov\nVersion: 1.0\nArchitecture: all\nMaintainer: lab <lab@example.invalid>\nDescription: coverage\n' > "$SSHTMP/control"
 mkdir -p "$SSHTMP/deb/DEBIAN" && cp "$SSHTMP/control" "$SSHTMP/deb/DEBIAN/" && dpkg-deb --root-owner-group -b "$SSHTMP/deb" "$SSHTMP/vc-cov.deb" >/dev/null
@@ -446,7 +447,7 @@ want=$((want + 2))
 # name) reaches honeylog's output without the ESC
 if [[ -x /usr/local/bin/honeylog ]]; then
   ct www timeout 6 bash -c "exec 3<>/dev/tcp/$VH_ROLES_HONEY_PUBLIC_IP/21; head -c 20 <&3 >/dev/null; printf 'USER $TAG-esc\033[31mred\r\nPASS x\r\n' >&3; sleep 2" >/dev/null 2>&1 || true
-  sleep 3; out=$(timeout 6 /usr/local/bin/honeylog -n 200 2>/dev/null | grep -a "$TAG-esc" || true)
+  out=""; for _ in $(seq 15); do sleep 2; out=$(timeout 6 /usr/local/bin/honeylog -n 200 2>/dev/null | grep -a "$TAG-esc" || true); [[ -n $out ]] && break; done
   if [[ -z $out ]]; then bad "20-escape: the login never showed in honeylog: the check proved nothing"
   elif grep -q $'\033\[31m' <<<"$out"; then bad "20-escape: honeylog printed the attacker's ESC sequence (SR-20)"
   else ok "20-escape: honeylog shows the login with its ESC replaced"; fi

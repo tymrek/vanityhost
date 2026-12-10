@@ -89,7 +89,9 @@ case1() {
   t0=$(run date +%s)
   sleep 1
   # canary hit from www (first wait until OpenCanary listens: right after a restore it may not yet)
-  for _ in $(seq 30); do run incus exec www -- timeout 2 bash -c "</dev/tcp/$CANARY/80" >/dev/null 2>&1 && break; sleep 2; done
+  local up=0
+  for _ in $(seq 60); do run incus exec www -- timeout 2 bash -c "</dev/tcp/$CANARY/80" >/dev/null 2>&1 && { up=1; break; }; sleep 2; done
+  [[ $up -eq 1 ]] && ok "OpenCanary listens on $CANARY:80" || bad "OpenCanary never listened on $CANARY:80 in 2 min: the canary checks below prove nothing"
   t0=$(run date -u +%s)
   run incus exec www -- timeout 6 bash -c "exec 3<>/dev/tcp/$CANARY/80; printf 'POST /index.html HTTP/1.0\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 20\r\n\r\nusername=$tag&p=1' >&3; head -c 50 <&3" >/dev/null 2>&1 || true
   alert "$t0" "DEFCON 1.*" && alert "$t0" "canary-hit" && ok "canary hit from www -> DEFCON 1 canary-hit" || bad "no DEFCON 1 canary-hit"
