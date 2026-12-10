@@ -21,7 +21,7 @@ clusterwatch --help | --version
 - `--config FILE` — TOML config file. Default:
   - Linux: `$XDG_CONFIG_HOME/clusterwatch/config.toml` (or `~/.config/clusterwatch/config.toml`)
   - Windows: `%APPDATA%\clusterwatch\config.toml`
-- `--tab N` — initial tab index (`0..5`).
+- `--tab N` — initial tab index (`0..5`, or `6` for Digest when `digest_file` is set).
 - `--check [SECONDS]` — headless connection test (default 20 s, no window); runs
   every tab once and prints `SUMMARY` lines (`OK` / `QUIET` / `FAIL`). Exit `0`
   when no tab failed, `1` on failure, `2` if WireGuard is down or config is
@@ -40,9 +40,11 @@ cargo build --release
 
 On Linux, `clusterwatch` checks `wg_interface` with `ip link show`, starts
 `wg_unit` with `systemctl start` if down, pulls `logmon`'s heartbeat with
-`rsync` (when `heartbeat_remote` is set), and mirrors text selections to the X11
-PRIMARY selection via `arboard`. See `docs/sysop.md#clusterwatch` and
-`tools/install-clusterwatch.sh`.
+`rsync` (when `heartbeat_remote` is set), optionally shows a non-scrolling
+**Digest** tab when `digest_file` is set (polled every 60 s; turns red when a
+new digest has DEFCON 3 or worse, cleared once viewed; hidden when unset), and
+mirrors text selections to the X11 PRIMARY selection via `arboard`. See
+`docs/sysop.md#clusterwatch` and `tools/install-clusterwatch.sh`.
 
 ## Windows
 

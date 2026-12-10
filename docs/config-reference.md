@@ -74,7 +74,7 @@ File: `--config FILE`, else `$XDG_CONFIG_HOME/clusterwatch/config.toml`
 (`~/.config/clusterwatch/config.toml`). Read once at startup; a missing file stops
 clusterwatch with a hint, an unknown key is refused by name. Every key is optional; the
 defaults are the example values (`components/clusterwatch/clusterwatch.example.toml`).
-`~` at the start of a path is expanded (in `heartbeat_key` and in `ssh_args`).
+`~` at the start of a path is expanded (in `heartbeat_key`, `digest_file`, and `ssh_args`).
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
@@ -85,6 +85,7 @@ defaults are the example values (`components/clusterwatch/clusterwatch.example.t
 | `wg_unit` | string | `"wg-quick@wg0"` | Started (`systemctl start`, via polkit) when `wg_interface` is down at launch. `""` = never start anything. |
 | `heartbeat_remote` | string | `"logmon@10.10.10.224:defcon/heartbeat"` | `rsync` source of logmon's heartbeat file (DEFCON level, disk use) for the status bar. `""` = no health data. |
 | `heartbeat_key` | string | `"~/.ssh/logmon_ed25519"` | SSH key for that `rsync`. |
+| `digest_file` | string | `""` | Path to the local digest file written atomically by `vh-digest` (e.g. `"~/.local/state/vh-digest/latest.txt"`). When set, adds a non-scrolling **Digest** tab polled every 60 s that turns red on a new DEFCON 3 or worse digest until viewed; when empty (`""`), the tab is hidden (keeps customer/Windows builds free of an empty tab). |
 
 ---
 

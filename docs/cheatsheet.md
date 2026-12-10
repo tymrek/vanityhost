@@ -21,9 +21,9 @@ only these, through vh-view).
 
 | Command | What it does |
 |---|---|
-| `clusterwatch` | the window (settings: `~/.config/clusterwatch/config.toml`; stream reconnects dedupe the `-n 20` backlog and insert a dim `--- reconnected ---` marker) |
+| `clusterwatch` | the window (settings: `~/.config/clusterwatch/config.toml`; stream reconnects dedupe the `-n 20` backlog and insert a dim `--- reconnected ---` marker; set `digest_file` to show the Digest tab) |
 | `clusterwatch --config FILE` | with another settings file |
-| `clusterwatch --tab N` | open on tab N (0-5) |
+| `clusterwatch --tab N` | open on tab N (0-5, or 6 for Digest when `digest_file` is set) |
 | `clusterwatch --check 10` | no window: run every tab once (streams for 10 s), print what each got, one `SUMMARY` line per tab (OK / QUIET = connected, nothing new / FAIL); exit 0 when no tab failed |
 | `tools/install-clusterwatch.sh` | (in the repo, on the workstation) build, `--check 10` (refuses on FAIL), install to `/usr/local/bin` (sudo) |
 
