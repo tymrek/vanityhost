@@ -12,7 +12,7 @@
 #      [updates].apt_proxy; the container's input is opened to it only.
 #   3. controls: apt-get update without the proxy FAILs (no egress); with it, the proxy saw the
 #      container's requests
-#   4. the real vh-ct-update (--settings: just this container, --no-push) logs OK or APPLIED for
+#   4. the repo's vh-ct-update (--settings: just this container, --no-push) logs OK or APPLIED for
 #      it and no FAILED; with the proxy line removed (no update path) it logs FAILED stage=update
 # Everything is removed afterwards (container, rules, proxy, state).
 # usage: lab/test-role-updates.sh [--no-restore]
@@ -70,7 +70,7 @@ cleanup() {
   nft delete table inet vctest 2>/dev/null
   [[ -n ${H:-} ]] && nft delete rule inet edge input handle "$H" 2>/dev/null
   [[ -n ${PP:-} ]] && kill "$PP" 2>/dev/null
-  rm -f /root/vcupd-settings.json /var/lib/vanityhost/ct-update/"$N".json /root/vcproxy.py
+  rm -f /root/vh-ct-update.cur /root/vcupd-settings.json /var/lib/vanityhost/ct-update/"$N".json /root/vcproxy.py
 }
 trap cleanup EXIT
 cat > /root/vcproxy.py <<'PY'
@@ -151,7 +151,7 @@ s.update(auto=[[sys.argv[1], sys.argv[1]]], decoys=[], verify={}, pins=[])
 json.dump(s, open("/root/vcupd-settings.json", "w"))
 PY
 t0=$(date +%s)
-/usr/local/sbin/vh-ct-update --settings /root/vcupd-settings.json --no-push >/dev/null 2>&1; rc=$?
+/root/vh-ct-update.cur --settings /root/vcupd-settings.json --no-push >/dev/null 2>&1; rc=$?
 sleep 2
 lines=$(journalctl -t vh-updates --since "@$t0" -o cat --no-pager | grep "role=$N " || true)
 if [[ $rc -eq 0 && $lines =~ (^|$'\n')\ *(OK|APPLIED)\ role=$N\  && $lines != *FAILED* ]]; then
@@ -162,13 +162,16 @@ fi
 # a lost update path is a FAILED (apt-get update's Error-Mode=any; before it, apt exited 0)
 incus exec "$N" -- sed -i '/^Acquire::http::Proxy/d' /etc/apt/apt.conf.d/52security-only
 t0=$(date +%s)
-/usr/local/sbin/vh-ct-update --settings /root/vcupd-settings.json --no-push >/dev/null 2>&1
+/root/vh-ct-update.cur --settings /root/vcupd-settings.json --no-push >/dev/null 2>&1
 sleep 2
 lines=$(journalctl -t vh-updates --since "@$t0" -o cat --no-pager | grep "role=$N " || true)
 [[ $lines == *"FAILED role=$N stage=update"* ]] && say ok "without its update path: vh-ct-update logs FAILED stage=update for $N" ||
   say bad "without its update path vh-ct-update logged: ${lines:-nothing} (expected FAILED stage=update)"
 VM
 "$HERE/lab-put.sh" "$SCR/vm.sh" /root/vcupd-test.sh > /dev/null
+# the repo's vh-ct-update, not the snapshot's (r11-step0 predates Error-Mode=any, 14e2282)
+"$HERE/lab-put.sh" templates/host/usr/local/sbin/vh-ct-update /root/vh-ct-update.cur > /dev/null
+run chmod 0755 /root/vh-ct-update.cur
 BR=$(python3 -I -c 'import tomllib; print(tomllib.load(open("lab/lab.toml", "rb"))["backnet"].get("bridge", "incusbr0"))')
 mark
 while IFS= read -r l; do

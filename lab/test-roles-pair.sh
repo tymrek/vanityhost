@@ -10,7 +10,7 @@
 #
 # crash: the fixture validates; a config (lab.toml + the role, an apt proxy, a secret) passes
 #   `config.py check` (config.roles-manifest PASS).
-# VM (from snapshot r12-step0b): an allowlisting apt proxy on the host's backnet address stands
+# VM (from snapshot r13-defcon080b): an allowlisting apt proxy on the host's backnet address stands
 #   in for [updates].apt_proxy; then 03-firewall (apply + confirm, from crash), 05-incus, 06-logmon,
 #   07-roles and 08-defcon with that config, and:
 #   - the bridge: no NAT, no IPv6, stop-dns-rebind
@@ -80,8 +80,8 @@ r=$( (cd "$SCR/repo" && python3 -I lib/config.py check lab/pair.toml) 2>&1 | gre
 tar -C "$SCR/repo" -czf "$SCR/pair.tgz" roles/vcpair lab/pair.toml
 
 if [[ ${1:-} != --no-restore ]]; then
-  hr "restore r12-step0b"
-  "${LAB[@]}" restore r12-step0b 2>&1 | grep -v '%' || true
+  hr "restore r13-defcon080b"
+  "${LAB[@]}" restore r13-defcon080b 2>&1 | grep -v '%' || true
 fi
 "${LAB[@]}" push > /dev/null
 "$HERE/lab-put.sh" "$SCR/pair.tgz" /root/vcpair.tgz > /dev/null

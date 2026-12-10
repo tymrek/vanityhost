@@ -143,3 +143,25 @@ with real events in the lab:
   `APPLIED`/`OK`/`SKIPPED` are `container-updates-ok` (5). `updates-check-overdue`: no
   `vh-updates` line from `host_name` for `updates_overdue_hours` (DEFCON 3), twice that (2);
   0 (the default) turns it off.
+
+## 0.7.0, 0.7.1
+
+File integrity and SR-08 (auditd records, change windows, AIDE, systemd/Incus/WireGuard/
+segfault/clock rules, backup-pull exit status), then the 2026-12-09 verification fixes:
+vanityhost `docs/security-review.md` §7 and `docs/security-fix-verification.md`.
+
+## 0.8.0
+
+The vanityhost role framework (`docs/design/role-template.md`, `role-framework-changes.md`):
+
+- **`pin-stale`** (DEFCON 3, keyed `role/pin`): vh-ct-update's `PIN-STALE role=R pin=P
+  version=V pinned=DATE age_days=N threshold_days=T` with `N >= T > 0`; **`pin-ok`** (5)
+  records `PIN-OK`. Like every `vh-updates` line, only from `host_name`.
+- **`bot-egress`** (DEFCON 2, keyed by source address): a kernel `BOT-OUT:` line, a role
+  container's packet its egress rules dropped (a private or internal destination, or anything
+  outside its allow list): a bypassed URL fetcher or a compromised container.
+- **Kernel lines only from the host.** Every firewall line (`FWD-DROP`, `BOT-OUT`,
+  `CANARY-OUT`, `HONEY-OUT`, `TELESCOPE`, ...) is accepted only from `host_name`; a
+  container that logs as `kernel` (`logger -t kernel …`) could otherwise raise them with any
+  `SRC` it writes. Logged as `defcon: ignored forged kernel line from <host>: …` and dropped.
+  With `host_name` unset (a pre-0.5 config) kernel lines are taken from any source, as before.

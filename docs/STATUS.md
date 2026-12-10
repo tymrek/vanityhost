@@ -963,8 +963,7 @@ VM on crash, which stays on 23.10 for now.
     line (one 9-incus miss in round 2: delay or loss, unknown). Lab (r12-step0b: r10-installed +
     defcon 0.8.0 + 05/08/12 re-applied): selftest 132/0, coverage 77/0 in 4 of 5 runs since the 6-wg fix (the fifth: 9-incus),
     test-role-updates 6/6, red team 16/0, test-08 20, test-defcon-050 81, gate 10/10.
-    Not built yet: rendering/installing a migrated role (steps 1-7), private
-    per-role bridges, egress rendering; so no two-container role yet.
+    Since built: 21d.
 21c. **Done (2026-12-10): neon's clusterwatch/digest branches merged** (clusterwatch-windows dbd7cf3,
     clusterwatch-reconnect 90dcb49, clusterwatch-digest-tab e5c0153, digest-styles 90a51d5; check-private
     clean). Conflicts: clusterwatch's SR-36 path check (now only where rsync runs: never on Windows, whose
@@ -972,6 +971,37 @@ VM on crash, which stays on 23.10 for now.
     **0.1.11**, `rust-version = "1.88"` (the digest hash's `slice::as_chunks`; Debian 13's rustc can't
     build it: rustup stable; the `sha2` switch is queued for neon). Tests: clusterwatch 22, clippy clean
     on Linux and `cargo xwin` (x86_64-pc-windows-msvc), Windows release build OK; test_digest 40.
+21d. **Done (2026-12-10): a two-container role builds end to end in the lab** (aba5f35 and the
+    commit after it; every change: docs/design/role-framework-changes.md). **The ircbot build goes to neon.**
+    - Item 0 (operator decision): a container with internet egress gets one SNAT rule for its own
+      address, out of the uplink only, next to its BOT-OUT rules; private bridges never NAT (roles.py
+      still refuses nat=true); logmon, the backnet and other bridges are never translated. The other
+      five interface questions are decided in role-framework-changes.md ("Interface decisions").
+    - Item 1: lib/mroles.py (plan, nft, install steps), 05-incus private bridges (vhp<label>,
+      ipv4.nat=false, no IPv6, stop-dns-rebind), the isolate table (SR-27 bridge isolation, pair rules),
+      egress rendering incl. SNAT, render's manifest units, 07-roles' manifest driver, 65-roles per container.
+    - Addendum 2: neon/role-dev-guide 2cf822b and neon/clusterwatch-sha2 4fc6abd merged (check-private
+      clean; toml_edit re-resolved, yanked crates updated); B1 an empty `ss` is a pass (lab case: vcpair-spare);
+      B2 forged variants for every role rule sample, multi-line samples for bursts; B3 neutral naming
+      (apparmor `usr.local.bin.<role>`, Description = the role); B4 secrets 0600 to the role's service
+      account by default, world-readable refused; B5 the NAT refusal text names the SNAT path.
+    - **defcon 0.8.0 released** from aba5f35 (sha256 56caef32…1685, pinned): kernel (firewall) lines
+      accepted only from host_name, so a container's `logger -t kernel` can't raise FWD-DROP/BOT-OUT/...
+      with a forged SRC. Fix sets stay on 0.6.0 (nothing under fixes/ changed; no labtest rerun).
+    - Found and reported (not changed): the backnet has Incus bridge NAT (bridge-wide masquerade,
+      production too, [backnet].nat=true), contradicting "updates leave via uplink-only SNAT"; the
+      image's lxc systemd generator sets NoNewPrivileges=no (and more) for every service in every
+      container incl. production's defcon and znc (manifest roles get a zzzz-sandbox.conf drop-in and a
+      /proc NoNewPrivs check); defcon raises honey-internal and dns-axfr-denied from opencanary/named
+      lines sent by any container.
+    - Tests: test-roles 106, render variants 37, test-new-config 10, test_digest 40, defcon 53 unit
+      tests, role-rule-samples (control + forged variants), shellcheck clean, example render byte-identical.
+      Lab (snapshot **r13-defcon080b**: r12-step0b + defcon 0.8.0 + 07/08 re-applied): selftest 132/0,
+      coverage 77/0 on the second run (the first: 3c-gpasswd-A late and 16-defcon-stop's
+      "Only running operations" right after restore), red team 16/0, test-08 20, test-defcon-050 81,
+      lab/test-roles-pair.sh 16/16 (first try: spare's apt-get update failed upstream; rerun clean),
+      test-role-updates 6/6 (it ran the snapshot's pre-Error-Mode vh-ct-update; now uploads the repo's),
+      gate 10/10 with pip-audit in the lab.
 22. Next: P1 (the pilot customer) per docs/ROADMAP.md; the production fix sets are waiting to be applied.
 23. After P1: **P2, customer console** (added to `docs/ROADMAP.md` 2026-11-30). A restricted
    viewer user (`restrict,command="vh-view"`; the dispatcher allows only
