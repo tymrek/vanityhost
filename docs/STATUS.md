@@ -1002,6 +1002,28 @@ VM on crash, which stays on 23.10 for now.
       lab/test-roles-pair.sh 16/16 (first try: spare's apt-get update failed upstream; rerun clean),
       test-role-updates 6/6 (it ran the snapshot's pre-Error-Mode vh-ct-update; now uploads the repo's),
       gate 10/10 with pip-audit in the lab.
+21e. **In progress (2026-12-10): source binding, licence, docs merge** (third code list + addenda 3, 5, 6).
+    - **defcon 0.8.1** (0d60f98, e8232fc, cefc36d; pushed): trusted program names bound to their
+      senders (`[program_sources]`, `defcon --programs` prints `bound PROG SENDERS`): host programs
+      to the host, opencanary to honey+canary, named to ns, caddy-access to www, znc to znc. A forged
+      line raises none of that program's rules; 50-defcon FAILs on one; red team F3; forged variants
+      in role-rule-samples. **defcon 0.8.2** (19ee116): such a line, and every honey quarantine line
+      (`honey-untrusted`, no longer ignored), is `log-forgery` (DEFCON 2); `canary_name`. Production
+      stays on 0.6.0 (the applied fix sets).
+    - **nasLogin** (production finding, 2026-12-10): OpenCanary 0.9.10's `basicLogin` skin has no
+      redirect.html, so every GET / of the canary was a 500. The example, every profile and the lab use
+      nasLogin; `lib/config.py check` refuses other skins; test-07 fetches the page and expects 200.
+      The canary-defcon fix set's README notes the live change on irc.
+    - `defconlog -N`/`--no-follow` (vh-view takes the lowercase form); logmon has no heartbeat by design
+      (defcon-heartbeat is its dead-man): collect-remote.sh's logmon heartbeat grab is a proposal for irc.
+    - **R3 decided: Apache-2.0 OR MIT** (28b659b, 2e1e293: LICENSE-APACHE, LICENSE-MIT, Cargo
+      `license`, SPDX lines in 102 scripts; templates/ not swept: installed files are golden-diffed).
+      Dependency scan: nothing copyleft; webpki-roots (defcon) is CDLA-Permissive-2.0 (Mozilla's CA
+      list), epaint_default_fonts (clusterwatch) adds OFL-1.1 and the Ubuntu font licence; nothing vendored.
+    - **neon/docs merged** (8e96b8f): install/troubleshooting/migration caught up; docs/security.md,
+      docs/architecture.md, CONTRIBUTING, SECURITY (security contact still TODO: the operator's), CHANGELOG.
+    - Still open from the list: the lost coverage line (3c-gpasswd-A), NoNewPrivileges vs the lxc
+      generator (+ fix set 2026-12-10-nnp), backnet NAT off with per-address SNAT, 10-selftest last in install.sh.
 22. Next: P1 (the pilot customer) per docs/ROADMAP.md; the production fix sets are waiting to be applied.
 23. After P1: **P2, customer console** (added to `docs/ROADMAP.md` 2026-11-30). A restricted
    viewer user (`restrict,command="vh-view"`; the dispatcher allows only
@@ -1020,7 +1042,7 @@ roadmap's suggested default; none is decided yet.
 
 | # | Question | Suggested default | Blocks |
 |---|----------|-------------------|--------|
-| R2 | defcon/clusterwatch: move into this repo or submodules | move into `components/` | M1 phase 08-defcon, release track. Note: defcon 0.4's built-in `trusted` default holds the real home IP; scrub it before it enters this repo |
+| R2 | defcon/clusterwatch: move into this repo or submodules | **decided and done: `components/`** (defcon 2026-12-03, clusterwatch 2026-12-02; `~/Rust/*` frozen) | M1 phase 08-defcon, release track. Note: defcon 0.4's built-in `trusted` default holds the real home IP; scrub it before it enters this repo |
 | R3 | License | **decided 2026-12-10: Apache-2.0 OR MIT** (LICENSE-APACHE, LICENSE-MIT, SPDX headers) | nothing (visibility stays the operator's decision) |
 | R4 | CMS admin access path for WireGuard clients: split-horizon DNS in ns, or hosts entries | split-horizon view in BIND for 10.20.0.0/24 | M3 |
 | R5 | Default passive FTP range size | 50 ports | M2e ftp role |

@@ -121,5 +121,10 @@ only these, through vh-view).
 | `python3 -I tools/role-rule-samples.py components/defcon/target/release/defcon build/r/logmon/etc/defcon/defcon.toml` | replay every role rule's `samples` through defcon (also in the security gate) |
 | `sudo /usr/local/sbin/vh-ct-update --pins-only` | (host) the pin-age check alone: PIN-STALE / PIN-OK lines |
 | `python3 -I tools/test-sshkeys.py` | lib/sshkeys.py (the forced-command key parser of 08, 09, 11) against real ssh-keygen keys (SR-26, SR-35) |
+| `tools/security-gate.sh` · `tools/security-gate.sh --pip-audit-in-lab` | the pre-release security gate (offline) · plus pip-audit of the OpenCanary venv in the lab VM (crash has none; the lab must be running) |
+| `/usr/local/bin/defcon --config /etc/defcon/defcon.toml --programs` | (logmon) the rule programs and the `bound PROG SENDERS` lines: who may log as a trusted program (runbook#log-forgery) |
+
+Further reading: [security.md](security.md) (the current security posture: boundaries, controls and
+their tests, residual risks) · [architecture.md](architecture.md) (components, networks and the log path, with a diagram).
 
 Packaging a new container role: [role-developer-guide.md](role-developer-guide.md).

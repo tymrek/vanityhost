@@ -639,10 +639,12 @@ A zone transfer or NOTIFY failed (named's log via dnscheck). Same checks as
 and `[defcon].ignore_programs` doesn't list (SR-15, the rename guard; keyed `host:program`,
 so each pair raises once per `suppress_hours`). The self-test (50-defcon) fails on the same
 condition over the last 24 h. Since 0.7.1 (SR-33) an ignore entry can be `host:program`
-(ignored from that host only: the default has `honey:honey-untrusted`), and only logmon's
+(ignored from that host only), and only logmon's
 own `defcon` lines are dropped (`[defcon].self_name`): a program calling itself `defcon`
 anywhere else is unknown-log-program. A trusted program name from the wrong sender is
-[log-forgery](#log-forgery) (defcon ≥ 0.8.2), not this.
+[log-forgery](#log-forgery) (defcon ≥ 0.8.2), not this: `defcon --config
+/etc/defcon/defcon.toml --programs` on logmon lists the handled programs and, as `bound PROG
+SENDERS` lines (`-` = nobody), which senders may use each bound name.
 **Means:** a daemon renamed by an upgrade (Debian 13's `sshd` → `sshd-session` made defcon
 blind to logins until 0.4.5), or a new service. Either way defcon reads nothing from it now.
 **Do:** `incus exec logmon -- tail /var/log/remote/<host>/<program>.log`. A renamed daemon

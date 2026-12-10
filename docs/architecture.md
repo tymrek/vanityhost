@@ -97,8 +97,8 @@ flowchart TB
 
 1. **Emission:** The host (`kernel` nftables, `sshd`, `auditd`, `vh-diskcheck`, `vh-ct-update`, `vh-aide`, `vh-backup-export`, `vh-view`, `heartbeat`) and every container emit logs to local `rsyslog` (and local capped journals).
 2. **Forwarding:** Every host and container forwards configured facilities and program names over TCP `514` to `logmon` (`50-forward.conf`). Containers on `honeynet` and `canary` are permitted to reach `logmon:514` and nothing else.
-3. **Source-IP naming & quarantine:** `logmon`'s `10-receive.conf` resolves the sender's IP via `srchost.json` (ignoring the self-reported syslog hostname) and writes `/var/log/remote/<sender>/<program>.log`. Unexpected programs from `honey` are quarantined to `honey/untrusted.log`.
-4. **Scoring (`defcon`):** `defcon` tails `/var/log/remote/*/*.log` with persistent offsets (`offsets.json`), enforces `[program_sources]` sender bindings (`0.8.1`), scores events into DEFCON 1–5, and tracks heartbeats (`[defcon.expect_hosts]`).
+3. **Source-IP naming & quarantine:** `logmon`'s `10-receive.conf` resolves the sender's IP via `srchost.json` (ignoring the self-reported syslog hostname) and writes `/var/log/remote/<sender>/<program>.log`. Unexpected programs from `honey` are quarantined to `honey/untrusted.log` (defcon `log-forgery`, DEFCON 2).
+4. **Scoring (`defcon`):** `defcon` tails `/var/log/remote/*/*.log` with persistent offsets (`offsets.json`), enforces `[program_sources]` sender bindings (`0.8.1`; a forged line is `log-forgery`, DEFCON 2, since `0.8.2`), scores events into DEFCON 1–5, and tracks heartbeats (`[defcon.expect_hosts]`).
 5. **Alerting & digests:** DEFCON 1–2 events page immediately to Discord/ntfy with `docs/runbook.md#<rule>` anchors; DEFCON 3 events are batched. Daily summaries and state files land in `/var/spool/logmon/defcon/`, where the operator's workstation pulls them read-only via `vh-digest` (over WireGuard) and live streams are watched through `clusterwatch` via `vh-view`.
 
 ---
