@@ -303,7 +303,10 @@ upgrade (or www's Caddy left 2.6). The other containers are still updated. Key: 
 night's snapshot (taken at 00:00, before the 03:30 run): `incus snapshot list <ct>`,
 `incus snapshot restore <ct> <snapshot>`, then hold the package until Debian fixes it.
 update/upgrade: apt's own message in the journal (a mirror down, a dpkg lock left by a crash:
-`incus exec <ct> -- dpkg --configure -a`). Fix, then `sudo phases/12-updates.sh -c
+`incus exec <ct> -- dpkg --configure -a`). `stage=update` on every container at once: the
+cluster's update path is gone (`[updates].apt_proxy` down, or the backnet's NAT): a fetch that
+fails is a failure since 2026-12-10 (`APT::Update::Error-Mode=any`; before, apt exited 0 and the
+run said OK). Fix, then `sudo phases/12-updates.sh -c
 config.toml run`.
 
 ## host-reboot-pending

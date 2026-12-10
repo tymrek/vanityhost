@@ -109,11 +109,14 @@ replay() { # LINES (stdin): defcon's rules for exactly these lines, "rule:level"
 #   TRIGGER  a command string (eval'd on the host) that makes the real event happen
 #   CONTROL  for events that may log nothing: a command proving the event happened anyway
 row() {
-  local id=$1 where=$2 want=$3 pat=$4 desc=$5 trig=$6 ctl=${7:-} t0 em="" lm="" rules="" files="" verdict i w miss=""
+  local id=$1 where=$2 want=$3 pat=$4 desc=$5 trig=$6 ctl=${7:-} t0 em="" lm="" rules="" files="" verdict i w miss="" late=""
   if [[ $where == ext ]]; then t0=${VH_COVERAGE_EXT_T0:?ext rows need VH_COVERAGE_EXT_T0}
   else sleep 1; t0=$(date +%s); eval "$trig" || { bad "$id: the trigger failed: nothing happened ($desc)"; printf '%s\t%s\t%s\t-\t-\t-\tFAIL (trigger)\n' "$id" "$desc" "$want" >> "$OUT"; return; }; fi
   if [[ -n $ctl ]] && ! eval "$ctl"; then bad "$id: the control failed: the event didn't happen ($desc)"; printf '%s\t%s\t%s\t-\t-\t-\tFAIL (control)\n' "$id" "$desc" "$want" >> "$OUT"; return; fi
-  for ((i = 0; i < 10; i++)); do lm=$(on_logmon "$t0" "$pat"); [[ -n $lm ]] && break; sleep 2; done
+  # up to 70 s (2026-12-10: a host line that arrived after the old 20 s was indistinguishable
+  # from a lost one); a line later than 20 s still counts, and the row says how late it was
+  for ((i = 0; i < 35; i++)); do lm=$(on_logmon "$t0" "$pat"); [[ -n $lm ]] && break; sleep 2; done
+  (( i >= 10 && i < 35 )) && late="; LATE: on logmon after ~$((i * 2)) s"
   sleep 1; lm=$(on_logmon "$t0" "$pat")
   em=$(emitted "$where" "$t0" "$pat")
   if [[ -n $lm ]]; then
@@ -140,7 +143,7 @@ row() {
       for w in ${want//,/ }; do [[ " $rules " == *" $w "* ]] || miss+="$w "; done
       if [[ $files == none ]]; then verdict="FAIL (not on logmon)"; bad "$id: never reached logmon ($desc; emitted ${em})"
       elif [[ -n $miss ]]; then verdict="FAIL (defcon: ${rules% }, want ${miss% })"; bad "$id: defcon gives ${rules% }, want ${miss% } ($desc)"
-      else verdict="covered"; ok "$id: covered: ${files% } -> ${want} ($desc; emitted ${em})"; fi ;;
+      else verdict="covered${late}"; ok "$id: covered: ${files% } -> ${want} ($desc; emitted ${em}${late})"; fi ;;
   esac
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$desc" "$want" "$em" "${files% }" "${rules% }" "$verdict" >> "$OUT"
 }
