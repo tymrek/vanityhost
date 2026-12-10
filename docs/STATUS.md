@@ -1022,8 +1022,19 @@ VM on crash, which stays on 23.10 for now.
       list), epaint_default_fonts (clusterwatch) adds OFL-1.1 and the Ubuntu font licence; nothing vendored.
     - **neon/docs merged** (8e96b8f): install/troubleshooting/migration caught up; docs/security.md,
       docs/architecture.md, CONTRIBUTING, SECURITY (security contact still TODO: the operator's), CHANGELOG.
-    - Still open from the list: the lost coverage line (3c-gpasswd-A), NoNewPrivileges vs the lxc
-      generator (+ fix set 2026-12-10-nnp), backnet NAT off with per-address SNAT, 10-selftest last in install.sh.
+    - install.sh runs 10-selftest last (not renumbered: state files, docs, fix sets); M1 acceptance not rerun yet.
+    - Lab round 9 (r15-defcon082): selftest 133/0, red team 21/0, test-09 26, test-roles-pair 18/18 twice,
+      coverage 77/0, gate 10/10. test-07 FAILED: the page checks wanted 200 but nasLogin answers 302 to its
+      page (check now follows one redirect, not rerun); znc.conf mode/content; refresh-canary rc=1 (case 9
+      stopped early). **Not pushed.**
+    - Branch `code/ircbot-merge` (worktree, not merged into v0.1, not lab-tested): neon/role-dev-guide-2,
+      neon/ircbot with defcon 0.8.3 (manifest programs bound via logging.programs[].containers), TOML
+      role keys, ircbot-fetch DNS hardening + seccomp bind fix (addendum 4); DHCP pools on every bridge
+      (addendum 7 item 3); [backnet].nat = false with per-address uplink SNAT + lab/test-backnet-snat.sh
+      (third list item 4). defcon 0.8.3 not built or pinned.
+    - Still open: the lost coverage line (3c-gpasswd-A), NoNewPrivileges vs the lxc generator (+ fix set
+      2026-12-10-nnp), fix sets dhcp-range and backnet-snat (after nnp), labtest rerun for the canary
+      README, addendum 4 lab run, addendum 7 items 1-2 (neon's panel round 2 report not in yet).
 22. Next: P1 (the pilot customer) per docs/ROADMAP.md; the production fix sets are waiting to be applied.
 23. After P1: **P2, customer console** (added to `docs/ROADMAP.md` 2026-11-30). A restricted
    viewer user (`restrict,command="vh-view"`; the dispatcher allows only

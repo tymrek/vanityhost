@@ -140,8 +140,8 @@ case1() {
   grep -q "FTP server ready" <<<"$out" && ok "honey: FTP banner on $HONEY_PUB:21" || bad "honey: no FTP banner"
   in_logmon honey/opencanary.log "$tag" && ok "honey: the FTP login attempt reached logmon (honey/opencanary.log)" || bad "honey: no event at logmon"
   # the HTTP page answers (OpenCanary 0.9.10's basicLogin skin 500s on GET /: nasLogin only)
-  out=$(timeout 8 bash -c "exec 3<>/dev/tcp/$HONEY_PUB/80; printf 'GET / HTTP/1.0\r\nHost: $HONEY_PUB\r\n\r\n' >&3; head -n 1 <&3" 2>/dev/null | tr -d '\r') || true
-  [[ $out == "HTTP/1."?" 200"* ]] && ok "honey: login page GET / on $HONEY_PUB:80 -> ${out#HTTP/1.? }" || bad "honey: login page GET / -> '${out:-no answer}', not 200"
+  out=$(page_get - "$HONEY_PUB")
+  [[ $out == "HTTP/1."?" 200"* ]] && ok "honey: login page (GET /, one redirect followed) on $HONEY_PUB:80 -> ${out#HTTP/1.? }" || bad "honey: login page GET / -> '${out:-no answer}', not 200"
   out=$(run bash -c "incus exec honey -- sh -c '
     echo py: \$(/opt/opencanary/bin/python -c \"import sys; print(\\\"%d.%d\\\" % sys.version_info[:2])\")
     echo oc: \$(/opt/opencanary/bin/pip show opencanary | awk \"/^Version:/ {print \\\$2}\")
@@ -281,6 +281,18 @@ case6() {
 }
 
 # an OpenCanary HTTP login attempt on the canary, from container FROM or from crash ("-")
+page_get() { # [CT|-] ADDR: the status line of GET /, following one redirect (nasLogin: 302 -> its page)
+  local ct=$1 a=$2 req loc out
+  req="exec 3<>/dev/tcp/$a/80; printf 'GET %s HTTP/1.0\r\nHost: $a\r\n\r\n' \"\$P\" >&3; head -c 2000 <&3"
+  fetch() { if [[ $ct == - ]]; then P=$1 timeout 8 bash -c "$req" 2>/dev/null; else run incus exec "$ct" -- env P="$1" timeout 8 bash -c "$req" 2>/dev/null; fi; }
+  out=$(fetch / | tr -d '\r') || true
+  if [[ $(head -n 1 <<<"$out") == "HTTP/1."?" 30"[1278]* ]]; then
+    loc=$(sed -n 's/^[Ll]ocation: *//p' <<<"$out" | head -n 1); loc=/${loc#http*://*/}; loc=${loc#//}
+    out=$(fetch "${loc:-/}" | tr -d '\r') || true
+  fi
+  head -n 1 <<<"$out"
+}
+
 canary_http() { # FROM TAG
   local body="username=$2&password=x"
   local req="printf 'POST /index.html HTTP/1.0\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: ${#body}\r\n\r\n$body' >&3"
@@ -302,8 +314,8 @@ case7() {
   [[ $out == "$CANARY" ]] && ok "canary on the backnet at $CANARY" || bad "canary address $out"
   # the page itself, not just the port (production, 2026-12-10: OpenCanary 0.9.10's basicLogin
   # skin has no redirect.html, so every GET / was a 500 while port 80 listened)
-  out=$(run incus exec www -- timeout 6 bash -c "exec 3<>/dev/tcp/$CANARY/80; printf 'GET / HTTP/1.0\r\nHost: $CANARY\r\n\r\n' >&3; head -n 1 <&3" 2>/dev/null | tr -d '\r')
-  [[ $out == "HTTP/1."?" 200"* ]] && ok "canary's login page: GET / -> ${out#HTTP/1.? }" || bad "canary's login page: GET / -> '${out:-no answer}', not 200"
+  out=$(page_get www "$CANARY")
+  [[ $out == "HTTP/1."?" 200"* ]] && ok "canary's login page (GET /, one redirect followed) -> ${out#HTTP/1.? }" || bad "canary's login page: GET / -> '${out:-no answer}', not 200"
 
   # 1. from www (backnet): the hit is logged with www's real source address
   canary_http www "$tag-www" | indent
