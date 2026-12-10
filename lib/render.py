@@ -372,6 +372,18 @@ def build(cfg, serial):
         # SR-27: the containers on the backnet only (not the honeypot, not the internet)
         fwd_wg.append(f'iifname "{wg_if}" ip daddr {r("backnet.cidr")} icmp type echo-request accept')
     ping = g("roles.www.ping_limit_per_sec", 0) if on("www") else 0
+    # a manifest role on the honeynet (addendum 8 bug 2): the bridge's DHCP accept comes first,
+    # before the roles' per-address drops (their DHCP renewals are unicast from their address),
+    # and the bridge-wide HONEY-IN drop is there with or without honey. No such role: unchanged.
+    mrules = mroles.nft(cfg, mp, fw("fwd_drop_log_per_sec"))
+    hn_roles = any(nic["bridge_role"] == "honeynet" for r_ in mp["roles"] for x in r_["units"] for nic in x["nics"])
+    if hn_roles:
+        dhcp = f'iifname "{honey_bridge}" meta nfproto ipv4 udp dport 67 accept   # honeynet: DHCP (fixed leases)'
+        mrules["input_roles"] = [dhcp] + mrules["input_roles"]
+        inp_honey = [f'iifname "{honey_bridge}" meta pkttype != unicast drop',
+                     f'iifname "{honey_bridge}" limit rate {fw("honey_out_log_per_sec")}/second '
+                     f'log prefix "HONEY-IN: " level info',
+                     f'iifname "{honey_bridge}" drop']
     ctx.update(
         public_defines=[f"define {n:<6} = {a:<18} # {c}" for n, a, c in pub_defs],
         backnet_defines=[f"define {n:<6} = {a}" for n, a in back_defs],
@@ -394,7 +406,7 @@ def build(cfg, serial):
         forward_honeynet=fwd_honey, forward_dnat=dnat, forward_wg=fwd_wg, nat_rules=nat + nat_backnet,
         forward_backnet=fwd_backnet,
         input_canary=inp_canary, forward_canary=fwd_canary, canary_ip=r("roles.canary.backnet_ip"),
-        **mroles.nft(cfg, mp, fw("fwd_drop_log_per_sec")),
+        **mrules,
     )
 
     # ---- logging: forward, caps, heartbeat
