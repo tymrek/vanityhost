@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# /usr/local/bin/tarpit-run: read /etc/tarpit/ports.json and exec tarssh with strict
+# Landlock + seccomp sandboxing, randomized banners (no vanityhost fingerprint), and kv logs.
+set -euo pipefail
+
+PORTS_FILE=/etc/tarpit/ports.json
+BIN=/usr/local/bin/tarssh
+MAX_CLIENTS=@@{max_clients}
+DELAY_MS=@@{delay_ms}
+WRITE_TIMEOUT=@@{write_timeout}
+
+if [[ ! -x "$BIN" ]]; then
+  echo "tarpit-run: missing executable $BIN" >&2
+  exit 1
+fi
+
+if [[ ! -r "$PORTS_FILE" ]]; then
+  echo "tarpit-run: missing readable $PORTS_FILE" >&2
+  exit 1
+fi
+
+# Extract integer ports from the "all_ports" JSON array without requiring Python in the decoy.
+mapfile -t PORTS < <(
+  awk '/"all_ports"/{f=1} f{print} f && /]/{exit}' "$PORTS_FILE" \
+    | tr -cs '0-9' '\n' \
+    | awk '$1 >= 1 && $1 <= 65535 && !seen[$1]++ { print $1 }'
+)
+
+if [[ ${#PORTS[@]} -eq 0 ]]; then
+  echo "tarpit-run: no valid ports found in $PORTS_FILE" >&2
+  exit 1
+fi
+
+LISTEN_ARGS=()
+for p in "${PORTS[@]}"; do
+  LISTEN_ARGS+=(-l "0.0.0.0:${p}")
+done
+
+exec "$BIN" \
+  "${LISTEN_ARGS[@]}" \
+  --max-clients "$MAX_CLIENTS" \
+  --delay-ms "$DELAY_MS" \
+  --timeout "$WRITE_TIMEOUT" \
+  --banner random \
+  --log-format kv \
+  --disable-log-timestamps \
+  --disable-log-ident \
+  --disable-log-level \
+  --linux-sandbox strict \
+  -v

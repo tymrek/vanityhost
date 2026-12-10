@@ -986,3 +986,67 @@ from an untrusted address. Before 0.6.0 nothing scored it. Since SR-21 the viewe
 
 The account can't do more than this: no shell, no pty, no forwarding, root-owned files, and
 sudo only for the six read-only viewers ([sysop.md](sysop.md#the-viewer-user-and-vh-view)).
+
+---
+
+# Tarpit
+
+## tarpit-activity
+
+**Event:** `tarssh` `--log-format kv` lines (`START`, `ACCEPT`, `CLOSE`, `STATS`) from the
+`tarpit` container on `honeynet`, forwarded to `logmon`.
+
+**Severity:** **DEFCON 5** (normal; never pages and never batches). A tarpit is expected to
+attract unsolicited SSH scanners continuously; its output is summarized once a day by
+`vh-digest` (clients trapped, longest trapped time, and top source prefix/ASN if present).
+A `tarssh` line from any sender other than the `tarpit` container is rejected as a forgery
+(`unknown-log-program`, DEFCON 3).
+
+**Do:** nothing. Check the morning digest or `incus exec logmon -- tail -n 50 /var/log/remote/tarpit/*.log`
+only out of curiosity.
+
+## tarpit-flood
+
+**Event:** `tarssh` reaches `max_clients` (default `1024`) under a sustained scanner wave
+(`ACCEPT ... n=1024/1024`), or the host's conntrack table or `logmon` log volume rises
+sharply from tarpit connections.
+
+**Severity:** **DEFCON 5** (no page from tarpit traffic itself; if log volume threatens disk
+space, `13-disk` alerts independently).
+
+**Do:**
+
+1. Confirm the container is bounded and healthy:
+   `incus info tarpit` and `incus exec tarpit -- systemctl status tarpit.service`.
+   `tarssh` refuses connections above `max_clients` and stays inside its `128MiB` / `1 CPU` /
+   `64 processes` container limits, so a flood cannot starve other roles.
+2. Check host conntrack usage (`sysctl net.netfilter.nf_conntrack_count net.netfilter.nf_conntrack_max`)
+   and `logmon` disk (`incus exec logmon -- du -sh /var/log/remote/tarpit`).
+3. If a single scanner prefix is saturating `max_clients` or log volume, either leave it
+   capped (the default `max_clients = 1024` is safe) or lower `roles.tarpit.max_clients` in
+   `config.toml` and re-apply `phases/07-roles.sh`. Never disable `honeynet` isolation.
+
+## tarpit-crash-loop
+
+**Event:** `tarpit.service` fails or enters a restart loop (`tarpit.service: Failed with result ...`
+from `systemd` in `tarpit`, hitting `StartLimitBurst=5` in `120s`).
+
+**Severity:** **DEFCON 3** (notable, batched — never a page; the tarpit is non-critical,
+and a crash loop is worth investigating at leisure).
+
+**Do:**
+
+1. Inspect the container journal:
+   `incus exec tarpit -- journalctl -u tarpit.service -n 50 --no-pager`.
+2. Common causes:
+   - Missing or malformed `/etc/tarpit/ports.json` (re-run `tools/tarpit-ports` or
+     `phases/07-roles.sh`).
+   - Binary hash mismatch or missing `/usr/local/bin/tarssh` (`sha256sum` against the pin in
+     `roles/tarpit/manifest.toml`).
+   - Sandbox refusal (`--linux-sandbox strict` Landlock/seccomp): verify the host kernel
+     supports Landlock ABI >= 1 and that `tarpit.service` has
+     `CapabilityBoundingSet=CAP_NET_BIND_SERVICE` and `AmbientCapabilities=CAP_NET_BIND_SERVICE`.
+3. Confirm no egress escape occurred (`scopelog` / `HONEY-OUT:` / `HONEY-IN:`). If `HONEY-OUT`
+   or `HONEY-IN` fired alongside the crash, treat the container as compromised and rebuild it
+   (`kind = "decoy"`, stateless).
+
