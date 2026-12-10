@@ -257,7 +257,7 @@ Caddy HTTP/3 UDP buffers.
 | `[backnet].bridge` | string | `"incusbr0"` | Managed Incus bridge for backnet containers (`www`, `ns`, `logmon`, `canary`, `znc`). |
 | `[backnet].cidr` | CIDR | `"10.10.10.0/24"` | Backnet IPv4 range (IPv6 disabled). |
 | `[backnet].host_ip` | IPv4 | `"10.10.10.218"` | Bridge address on the host. |
-| `[backnet].nat` | bool | `true` | `ipv4.nat` on the backnet bridge (containers → internet; never → WireGuard). |
+| `[backnet].nat` | bool | `false` | `ipv4.nat` on the backnet bridge. `false` (Decision #1): no bridge NAT; 03-firewall forwards www, ns, znc, logmon and the DHCP pool to the uplink only, each SNAT'd there to `[uplink].host_ip` (nothing toward WireGuard or another bridge is translated). `true`: Incus's bridge-wide masquerade (the 2026-11-29 production shape). |
 | `[backnet].dhcp_range` | `"A-B"` | offsets .100–.199 of the cidr | `ipv4.dhcp.ranges`: dnsmasq's dynamic pool. Every container has a fixed address (a dhcp-host reservation, valid outside the pool), so the pool only serves a container launched without one, and must not hold a reserved address: `config.py check` FAILs a fixed address (the host, any `[roles.*]` `*_ip` in the net) inside it, `tools/new-config` never draws one there, 30-containers checks the live setting and that no container is in or from the pool. A private role bridge (`vhp<label>`, a /29) gets its last usable address as its pool; lib/mroles.py refuses a role address there. |
 | *(not a key)* | | | 05-incus sets `raw.dnsmasq` on the backnet to `stop-dns-rebind` + `rebind-domain-ok=/[site].domain/`: an upstream answer with a private address is refused (DNS rebinding; the role template's Decision #6). 10-firewall checks it. |
 | `[honeynet].bridge` | string | `"honeynet"` | Isolated bridge for `honey` (`ipv4.nat` is always `false` and `dns.mode=none` and `raw.dnsmasq=port=0`: no DNS server for the honeypot, SR-16; not configurable). |
@@ -391,8 +391,7 @@ check` validates it when `enabled` (absolute paths, the pull user's name, HH:MM,
 Container security updates ([design/container-updates.md](design/container-updates.md),
 [install.md#12-updates](install.md#12-updates)). Every key has a default. `config.py check`
 validates it when `enabled`: integers ≥ 1, escalate ≥ stale (both pairs), HH:MM, an
-http(s) proxy URL; **FAIL** when `[backnet].nat = false` and `apt_proxy` is empty (the
-containers couldn't reach security.debian.org); **WARN** when `schedule` is within 30 min
+http(s) proxy URL; **WARN** when `schedule` is within 30 min
 of the 00:00 snapshots or `[backup].schedule`.
 
 | Key | Type | Default | Meaning |
@@ -404,7 +403,7 @@ of the 00:00 snapshots or `[backup].schedule`.
 | `decoy_stale_days` · `decoy_escalate_days` | int | `35` · `60` | The same for the canary and honey (never updated automatically: `refresh-canary`, rebuild honey). |
 | `host_reboot_days` | int | `14` | `/run/reboot-required` on the host this long: `host-reboot-pending` DEFCON 3. |
 | `overdue_hours` | int | `36` | defcon's `updates_overdue_hours`: no `vh-updates` line this long, `updates-check-overdue` DEFCON 3; 2×, DEFCON 2. |
-| `apt_proxy` | URL | `""` | `Acquire::http::Proxy` in the containers' drop-in; required with `[backnet].nat = false`. |
+| `apt_proxy` | URL | `""` | `Acquire::http::Proxy` in the containers' drop-in; optional: backnet containers reach the mirrors through the host's uplink SNAT (or the bridge NAT); a manifest role off the backnet without egress needs it. |
 | `pin_stale_days` | int | `180` | A pin outside apt (a role manifest's `[[artefacts]]` / `[[nesting.images]]` `pinned_date`) older than this: vh-ct-update logs `PIN-STALE`, defcon ≥ 0.8.0 [pin-stale](runbook.md#pin-stale) DEFCON 3, the digest a bold pin line. `0` turns it off. |
 
 ## Host config: `[disk]` (13-disk)

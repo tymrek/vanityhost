@@ -299,6 +299,23 @@ def build(cfg, serial):
     honey_ports = sorted(s["port"] for s in g("honey.services", {}).values() if s.get("enabled")) if on("honey") else []
 
     inp_honey, fwd_honey, dnat, fwd_wg, nat = [], [], [], [], []
+    # backnet egress (Decision #1). [backnet].nat = true: Incus's bridge-wide masquerade (the
+    # 2026-11-29 shape, byte for byte). false: no bridge NAT; only the containers that need the
+    # internet (www, ns, znc, logmon) and the DHCP pool (07-roles provisions canary and honey from
+    # a dynamic address) are forwarded to the uplink, each SNAT'd to the host's uplink address
+    # there and only there: nothing toward the tunnel or another bridge is ever translated.
+    bb = r("backnet.bridge")
+    if g("backnet.nat", True):
+        fwd_backnet = [f'iifname "{bb}" oifname $PUBIF meta nfproto ipv4 accept   '
+                       f'# containers -> internet (IPv4: SR-18); never -> {r("wireguard.interface")}']
+        nat_backnet = []
+    else:
+        lo, hi = C.dhcp_range(r("backnet.cidr"), g("backnet.dhcp_range"))
+        src = "{ " + ", ".join([f"${n.upper()}" for n in ("www", "ns", "znc", "logmon") if on(n)] + [f"{lo}-{hi}"]) + " }"
+        fwd_backnet = [f'iifname "{bb}" oifname $PUBIF meta nfproto ipv4 ip saddr {src} accept   '
+                       f'# these -> internet (SR-18: IPv4); never -> {r("wireguard.interface")}']
+        nat_backnet = [f'iifname "{bb}" oifname $PUBIF ip saddr {src} snat to {r("uplink.host_ip")}   '
+                       f'# [backnet].nat = false: per address, the uplink only']
     # the internal canary may reach logmon:514 (bridged, `bridge isolate`) and DHCP on the
     # host; anything else it sends is CANARY-OUT (defcon: canary-egress) and dropped
     canary_out = f'limit rate {fw("honey_out_log_per_sec")}/second log prefix "CANARY-OUT: " level info'
@@ -374,7 +391,8 @@ def build(cfg, serial):
         input_ping=(f"iifname $PUBIF ip daddr $IP_WWW icmp type echo-request limit rate {ping}/second accept" if ping else ""),
         telescope_rate=fw("telescope_log_per_sec"), fwd_drop_rate=fw("fwd_drop_log_per_sec"),
         isolate_rate=fw("isolate_log_per_sec"),
-        forward_honeynet=fwd_honey, forward_dnat=dnat, forward_wg=fwd_wg, nat_rules=nat,
+        forward_honeynet=fwd_honey, forward_dnat=dnat, forward_wg=fwd_wg, nat_rules=nat + nat_backnet,
+        forward_backnet=fwd_backnet,
         input_canary=inp_canary, forward_canary=fwd_canary, canary_ip=r("roles.canary.backnet_ip"),
         **mroles.nft(cfg, mp, fw("fwd_drop_log_per_sec")),
     )

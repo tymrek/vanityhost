@@ -479,9 +479,6 @@ def check(cfg):
         proxy = str(uv("apt_proxy"))
         if proxy and not re.fullmatch(r"https?://[^\s\"]+", proxy):
             bad.append(f"updates.apt_proxy {proxy!r}: an http(s):// URL")
-        if not opt(cfg, "backnet.nat", True) and not proxy:
-            bad.append("updates: [backnet].nat = false and no apt_proxy: the containers can't reach "
-                       "security.debian.org (set apt_proxy, or [updates].enabled = false)")
         if bad:
             row("FAIL", "config.updates", "; ".join(bad))
         else:
