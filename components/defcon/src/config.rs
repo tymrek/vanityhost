@@ -81,6 +81,11 @@ pub struct Config {
     /// aide-overdue (0.7.0): no vh-aide line from host_name for this long is DEFCON 3,
     /// twice as long DEFCON 2 (0 = off: 14-integrity not installed)
     pub aide_overdue_hours: u64,
+    /// 0.8.1 (source binding): program name -> the senders (logmon's source names) allowed to
+    /// log under it; "@host" = host_name. A line from any other sender raises nothing under
+    /// that program's rules (unknown-log-program instead). Rendered by vanityhost; a program
+    /// not listed is bound only if it is one of rules::HOST_PROGRAMS (to host_name).
+    pub program_sources: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Deserialize, Clone, Debug, PartialEq)]
@@ -169,6 +174,7 @@ impl Default for Config {
             privileged_gids: vec![0, 4, 6, 15, 27, 42, 50],
             bridges: s(&["incusbr0", "honeynet"]),
             host_name: String::new(),
+            program_sources: BTreeMap::new(),
             disk_overdue_minutes: 0,
             updates_overdue_hours: 0,
             aide_overdue_hours: 0,

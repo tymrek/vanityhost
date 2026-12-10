@@ -382,7 +382,7 @@ def main():
                 bad("role-rule-samples: not run")
         else:
             bo = "2026-12-10T12:00:00+00:00 irc kernel: BOT-OUT: IN=incusbr0 OUT=eth0 SRC=10.10.10.240 DST=169.254.169.254 LEN=60 PROTO=TCP SPT=40000 DPT=80"
-            ax = "2026-12-10T12:00:00+00:00 ircbot named: client @0x1 192.0.2.7#53 (example.com): zone transfer 'example.com/AXFR/IN' denied"
+            su = "2026-12-10T12:00:00+00:00 ircbot sudo:  vcu : PWD=/ ; USER=root ; COMMAND=/usr/bin/id"
             for rid, lv, prog, samples, want_rc, want_out, what in (
                     ("bot-egress", 2, "kernel", [bo], 0, "2 forged variant(s); 0 failure",
                      "a sample that raises bot-egress passes, and its forgeries (from vcforger, from ircbot) don't"),
@@ -390,21 +390,22 @@ def main():
                      "a sample that raises nothing fails"),
                     ("bot-egress", 2, "kernel", [bo + "\n" + bo.replace("DPT=80", "DPT=443")], 0, "1 sample(s), 2 forged",
                      "a multi-line (burst) sample is replayed together and passes"),
-                    # a rule defcon binds to text, not to its sender (named's, from any container):
-                    # the forged variant raises it, so the gate refuses it
-                    ("dns-axfr-denied", 4, "named", [ax], 1, "by a FORGED line from 'vcforger'",
+                    # a rule any sender may raise about itself (sudo-unexpected; defcon 0.8.1 binds
+                    # named and opencanary, so they no longer serve): as a role rule its forged
+                    # variant raises it too, so the gate refuses it
+                    ("sudo-unexpected", 2, "sudo", [su], 1, "by a FORGED line from 'vcforger'",
                      "a rule a forged line from another container raises fails")):
                 m = copy.deepcopy(GOOD)
                 m["logging"]["programs"][0]["rule_ids"] = [rid]
                 m["docs"]["runbook_anchors"] = [rid]
                 m["defcon_rules"] = [{"id": rid, "levels": [lv], "program": prog, "summary": "a fixture rule", "samples": samples}]
-                if prog == "named":
-                    m["logging"]["programs"].append({"name": "named", "facility": "daemon", "disposition": "handled", "rule_ids": [rid]})
+                if prog == "sudo":
+                    m["logging"]["programs"].append({"name": "sudo", "facility": "authpriv", "disposition": "handled", "rule_ids": [rid]})
                 os.makedirs(os.path.join(tmp, "roles", "ircbot"), exist_ok=True)
                 open(os.path.join(tmp, "roles", "ircbot", "manifest.toml"), "w").write(toml(m))
                 r = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "tools", "role-rule-samples.py"), dbin, dtoml, tmp],
                                    capture_output=True, text=True)
-                ok(f"role-rule-samples: {what}") if r.returncode == want_rc and "control ok" in r.stdout and want_out in r.stdout else \
+                ok(f"role-rule-samples: {what}") if r.returncode == want_rc and "control(s) ok" in r.stdout and want_out in r.stdout else \
                     bad(f"role-rule-samples ({what}): rc={r.returncode} {r.stdout[-400:]} {r.stderr[-300:]}")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

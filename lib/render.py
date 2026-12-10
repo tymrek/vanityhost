@@ -160,6 +160,19 @@ def rname(email):
 UPDATE_ROLES = ("www", "ns", "znc", "logmon")
 
 
+
+# defcon 0.8.1: the programs only one service, or only the host, runs (components/defcon
+# rules::HOST_PROGRAMS / SERVICE_PROGRAMS), bound to their senders' names
+DEFCON_HOST_PROGRAMS = ["kernel", "vh-view", "vh-disk", "vh-updates", "dnscheck", "vh-backup-export", "audispd",
+                        "vh-phase", "vh-aide", "vh-incus", "vh-wg", "vh-backup-pull", "vh-fix"]
+
+
+def program_sources(cfg, on):
+    """[(program, [sender names])] for defcon's [program_sources]: [] when the role is off"""
+    ct = lambda r: [C.ct_name(cfg, r)] if on(r) else []   # noqa: E731
+    out = [("opencanary", ct("honey") + ct("canary")), ("named", ct("ns")), ("caddy-access", ct("www")), ("znc", ct("znc"))]
+    return out + [(p, ["@host"]) for p in DEFCON_HOST_PROGRAMS]
+
 def build(cfg, serial):
     g = lambda k, d=None: C.opt(cfg, k, d)  # noqa: E731
     r = lambda k: C.req(cfg, k)             # noqa: E731
@@ -610,6 +623,8 @@ def build(cfg, serial):
         # 0.5.0: the host's log-source name (the only source a disk CLEAR is accepted from)
         # and disk-check-overdue (13-disk installed: [disk].enabled)
         defcon_host_name=hostname,
+        # 0.8.1: trusted program names bound to their senders (the config's container names)
+        defcon_program_sources=[f'{k:<16} = {toml_list(v)}' for k, v in program_sources(cfg, on)],
         defcon_disk_overdue=g("disk.overdue_minutes", 60) if g("disk.enabled", True) else 0,
         defcon_updates_overdue=g("updates.overdue_hours", 36) if g("updates.enabled", True) else 0,
         defcon_aide_overdue=g("integrity.overdue_hours", 26) if g("integrity.enabled", True) else 0,

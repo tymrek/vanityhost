@@ -55,6 +55,12 @@ bridges = @@{defcon_bridges}
 [thresholds]
 @@{defcon_thresholds}
 
+# defcon >= 0.8.1: who may log under a trusted program name (logmon's source names; "@host" =
+# host_name). A line under one of these names from any other sender raises nothing under its
+# rules, only unknown-log-program (a forged line). An empty list: no container runs it here.
+[program_sources]
+@@{defcon_program_sources}
+
 # Hosts that must be heard from, with the allowed silence in minutes (DEFCON 2 after).
 # Listing this table replaces defcon's built-in list.
 [expect_hosts]

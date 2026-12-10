@@ -165,3 +165,26 @@ The vanityhost role framework (`docs/design/role-template.md`, `role-framework-c
   container that logs as `kernel` (`logger -t kernel …`) could otherwise raise them with any
   `SRC` it writes. Logged as `defcon: ignored forged kernel line from <host>: …` and dropped.
   With `host_name` unset (a pre-0.5 config) kernel lines are taken from any source, as before.
+
+## 0.8.1
+
+**Trusted program names bound to their senders** (the class of 0.8.0's kernel fix). logmon
+names every line by its sender's address; a rule that trusted the program name alone could
+be raised by any container logging under that name (`logger -t named …`). Now:
+
+| program | accepted only from |
+|---|---|
+| `kernel`, `vh-view`, `vh-disk`, `vh-updates`, `dnscheck`, `vh-backup-export`, `audispd`, `vh-phase`, `vh-aide`, `vh-incus`, `vh-wg`, `vh-backup-pull`, `vh-fix` | `host_name` |
+| `opencanary` | honey, canary |
+| `named` | ns |
+| `caddy-access` | www |
+| `znc` | znc |
+
+`[program_sources]` (program → sender names, `"@host"` = `host_name`, `[]` = nobody: the
+role is off) overrides the defaults above; vanityhost renders it from the config's container
+names. A line under a bound name from any other sender raises none of that program's rules:
+it is `unknown-log-program` (DEFCON 3, "a forged line?"), and `ignore_programs` doesn't hide it.
+Programs whose sender is the subject of its own line (`sshd*`, `sudo`, `su`, `passwd`,
+`chpasswd`, the group and account tools, `chsh`, `systemd`, `heartbeat`) stay unbound: a line
+from www raises its event about www. With `host_name` unset the host programs are not bound
+(pre-0.5 configs), as in 0.8.0.

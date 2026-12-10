@@ -51,6 +51,22 @@ pub const HANDLED_PROGRAMS: &[&str] = &[
     "systemd", "vh-backup-pull", "vh-fix", "chsh",
 ];
 
+/// Programs only the host runs (0.8.1, source binding): a line under one of these names from
+/// any other sender is a forgery. Bound to `host_name` unless `[program_sources]` says
+/// otherwise; with `host_name` unset (a pre-0.5 config) not bound.
+pub const HOST_PROGRAMS: &[&str] = &[
+    "kernel", "vh-view", "vh-disk", "vh-updates", "dnscheck", "vh-backup-export", "audispd",
+    "vh-phase", "vh-aide", "vh-incus", "vh-wg", "vh-backup-pull", "vh-fix",
+];
+
+/// Programs only one service's containers run (0.8.1): their default senders, logmon's
+/// source names for vanityhost's default container names. `[program_sources]` (rendered from
+/// the config's names) overrides them. A wrong name is loud, not silent: the real lines go to
+/// the rename guard (unknown-log-program, DEFCON 3).
+pub const SERVICE_PROGRAMS: &[(&str, &[&str])] = &[
+    ("opencanary", &["honey", "canary"]), ("named", &["ns"]), ("caddy-access", &["www"]), ("znc", &["znc"]),
+];
+
 /// systemd units whose stop or failure matters (SR-08, 0.7.0): (unit prefix, DEFCON outside a
 /// change window). Security plumbing at 2 (logging, the watches, the firewall, defcon); the
 /// services at 3. Any other unit's stop is DEFCON 5 (recorded only).
@@ -956,6 +972,19 @@ impl Rules {
         if own(&l, &self.cfg.self_name) {
             return;
         }
+        // 0.8.1: a trusted program name from a sender it isn't bound to (a container logging
+        // as named, opencanary, kernel, vh-updates, ...) raises nothing under that program's
+        // rules: it goes to the rename guard, like any unrecognised program, and the ignore
+        // list doesn't apply (logmon names every line by its sender's address)
+        if let Some(allowed) = self.bound(l.prog) {
+            if !allowed.iter().any(|a| a == l.host) {
+                out.push(Ev { level: 3, rule: "unknown-log-program", key: format!("{}:{}", l.host, l.prog), host: l.host.to_string(),
+                    text: format!("'{}' logging from {}, but {} may log as '{}': a forged line? (sample: {})",
+                                  l.prog, l.host, if allowed.is_empty() { "nothing here".to_string() } else { format!("only {}", allowed.join(", ")) },
+                                  l.prog, sanitize(&l.msg.chars().take(160).collect::<String>())) });
+                return;
+            }
+        }
         let host = l.host.to_string();
         let mut ev = |level: u8, rule: &'static str, key: &str, text: String| {
             out.push(Ev { level, rule, key: key.to_string(), host: host.clone(), text });
@@ -1022,6 +1051,26 @@ impl Rules {
         for (level, rule, key, text) in evs {
             ev(level, rule, &key, text);
         }
+    }
+
+    /// The senders allowed to log as PROG (0.8.1): `[program_sources]` (rendered: opencanary ->
+    /// honey + canary, named -> ns, caddy-access -> www, znc -> znc, the host's programs ->
+    /// "@host"), else HOST_PROGRAMS -> host_name, SERVICE_PROGRAMS -> their default names. "@host" means host_name. None: not bound (every sender
+    /// is the subject of its own line, e.g. sshd, sudo, systemd), or nothing to bind it to.
+    fn bound(&self, prog: &str) -> Option<Vec<String>> {
+        let names: Vec<String> = match self.cfg.program_sources.get(prog) {
+            // listed with no sender: no container runs it here (the role is off), nobody may
+            Some(v) if v.is_empty() => return Some(Vec::new()),
+            Some(v) => v.clone(),
+            None if HOST_PROGRAMS.contains(&prog) => vec!["@host".into()],
+            None if SERVICE_PROGRAMS.iter().any(|(p, _)| *p == prog) =>
+                SERVICE_PROGRAMS.iter().find(|(p, _)| *p == prog).map(|(_, h)| h.iter().map(|x| x.to_string()).collect()).unwrap_or_default(),
+            None => return None,
+        };
+        let r: Vec<String> = names.into_iter()
+            .filter_map(|n| if n == "@host" { (!self.cfg.host_name.is_empty()).then(|| self.cfg.host_name.clone()) } else { Some(n) })
+            .collect();
+        (!r.is_empty()).then_some(r)
     }
 
     fn kernel(&mut self, host: &str, msg: &str, now: u64, push: &mut impl FnMut(u8, &'static str, &str, String)) {
@@ -1319,8 +1368,9 @@ mod tests {
             "2026-12-04T17:02:11+00:00 www vh-fix: ROLLBACK /etc/nftables.conf restored from /x (no --confirm)",
             "2026-12-04T17:02:12+00:00 irc vh-fix: something else",
         ]);
-        assert_eq!(e.len(), 1, "only the host's ROLLBACK line: {e:?}");
+        assert_eq!(e.len(), 2, "the host's ROLLBACK line, and the forgery as one: {e:?}");
         assert_eq!((e[0].rule, e[0].level, e[0].key.as_str()), ("fix-rollback", 3, "/tmp/rb"));
+        assert_eq!((e[1].rule, e[1].level, e[1].key.as_str()), ("unknown-log-program", 3, "www:vh-fix"));
     }
     #[test]
     fn own_lines_raise_nothing() {
@@ -1803,10 +1853,76 @@ mod tests {
         }
         let got: Vec<(&str, u8, &str)> = out.iter().map(|e| (e.rule, e.level, e.key.as_str())).collect();
         assert_eq!(got, vec![
-            ("pin-stale", 3, "ircbot/ircbot"), ("pin-ok", 5, "ircbot/ircbot-fetch"), ("bot-egress", 2, "10.10.10.240"),
+            ("pin-stale", 3, "ircbot/ircbot"), ("pin-ok", 5, "ircbot/ircbot-fetch"),
+            ("unknown-log-program", 3, "www:vh-updates"), ("bot-egress", 2, "10.10.10.240"),
+            // 0.8.1: forged kernel lines go to the rename guard, never to their firewall rules
+            ("unknown-log-program", 3, "ircbot:kernel"), ("unknown-log-program", 3, "www:kernel"), ("unknown-log-program", 3, "www:kernel"),
         ]);
         assert!(out[0].text.contains("343 days old"), "{}", out[0].text);
-        assert!(out[2].text.contains("169.254.169.254 TCP/80"), "{}", out[2].text);
+        assert!(out[3].text.contains("169.254.169.254 TCP/80"), "{}", out[2].text);
+    }
+
+    #[test]
+    fn v081_render_binds_the_same_host_programs() {
+        // vanityhost's lib/render.py renders [program_sources]: its host list is this one
+        let src = include_str!("../../../lib/render.py");
+        let a = src.find("DEFCON_HOST_PROGRAMS = [").unwrap();
+        let b = a + src[a..].find(']').unwrap();
+        let mut r: Vec<&str> = src[a..b].split('"').skip(1).step_by(2).collect();
+        let mut h = HOST_PROGRAMS.to_vec();
+        r.sort(); h.sort();
+        assert_eq!(r, h);
+        for (p, _) in SERVICE_PROGRAMS {
+            assert!(src.contains(&format!("(\"{p}\", ct(")), "render binds {p}");
+        }
+    }
+
+    #[test]
+    fn v081_trusted_program_names_bound_to_their_senders() {
+        // 0.8.1: opencanary only from honey/canary, named only from ns (and caddy-access, znc);
+        // the same lines from www or ircbot raise nothing under those rules, only the rename guard
+        let canary = r#"{"dst_port":21,"logtype":2000,"src_host":"10.10.10.219","logdata":{}}"#;
+        let axfr = "client @0x7f 10.10.10.219#4000 (example.com): zone transfer 'example.com/AXFR/IN' denied";
+        let caddy = r#"{"request":{"client_ip":"5.5.5.5","method":"GET","uri":"/.env","headers":{"User-Agent":["x"]}},"status":404}"#;
+        let znc = "[irc] Login failed for user admin from 192.0.2.7";
+        for cfg in [Config { host_name: "irc".into(), ..cfg_lab() },
+                    Config { host_name: "irc".into(), program_sources: [
+                        ("opencanary".to_string(), vec!["hp".to_string(), "canary".to_string()]),
+                        ("named".to_string(), vec!["dns".to_string()])].into_iter().collect(), ..cfg_lab() }] {
+            let (hp, ns) = if cfg.program_sources.is_empty() { ("honey", "ns") } else { ("hp", "dns") };
+            let line = |h: &str, p: &str, m: &str| format!("2026-12-10T10:00:00+00:00 {h} {p}: {m}");
+            let real = run_cfg(cfg.clone(), &[&line(hp, "opencanary", canary), &line("canary", "opencanary", canary),
+                                              &line(ns, "named", axfr), &line("www", "caddy-access", caddy), &line("znc", "znc", znc)]);
+            let rules: Vec<&str> = real.iter().map(|e| e.rule).collect();
+            assert!(rules.iter().filter(|r| **r == "honey-internal").count() == 1, "{rules:?}");
+            assert!(rules.contains(&"canary-hit") || rules.iter().any(|r| r.starts_with("canary")), "{rules:?}");
+            assert!(rules.contains(&"dns-axfr-denied"), "{rules:?}");
+            assert!(rules.contains(&"znc-auth-fail"), "{rules:?}");
+            assert!(!rules.contains(&"unknown-log-program"), "{rules:?}");
+            for forger in ["www", "ircbot"] {
+                let p_named = if forger == "www" { "named" } else { "opencanary" };
+                let e = run_cfg(cfg.clone(), &[&line(forger, "opencanary", canary), &line(forger, "named", axfr),
+                                               &line("ircbot", "caddy-access", caddy), &line(forger, "znc", znc)]);
+                let got: Vec<(&str, u8)> = e.iter().map(|x| (x.rule, x.level)).collect();
+                assert_eq!(got, vec![("unknown-log-program", 3); 4], "forged by {forger}: {e:?}");
+                assert!(e.iter().any(|x| x.key == format!("{forger}:{p_named}")), "{e:?}");
+                assert!(e[0].text.contains("only ") && e[0].text.contains("a forged line?"), "{}", e[0].text);
+            }
+        }
+        // the ignore list doesn't hide a forgery: "named" ignored everywhere still binds
+        let cfg = Config { host_name: "irc".into(), ignore_programs: vec!["named".into(), "www:named".into()], ..cfg_lab() };
+        let e = run_cfg(cfg, &["2026-12-10T10:00:00+00:00 www named: x"]);
+        assert_eq!(e.len(), 1);
+        // a role that is off: listed with no sender, nobody may log as it
+        let cfg = Config { host_name: "irc".into(), program_sources: [("znc".to_string(), vec![])].into_iter().collect(), ..cfg_lab() };
+        let e = run_cfg(cfg, &["2026-12-10T10:00:00+00:00 znc znc: [irc] Login failed for user a"]);
+        assert_eq!((e[0].rule, e.len()), ("unknown-log-program", 1));
+        assert!(e[0].text.contains("nothing here may log"), "{}", e[0].text);
+        // a host program from a container, host_name set; unbound with host_name unset (pre-0.5)
+        let e = run_cfg(Config { host_name: "irc".into(), ..cfg_lab() }, &["2026-12-10T10:00:00+00:00 www dnscheck: PRIMARY-DOWN zone=example.com"]);
+        assert_eq!((e[0].rule, e.len()), ("unknown-log-program", 1));
+        let e = run_cfg(cfg_lab(), &["2026-12-10T10:00:00+00:00 www dnscheck: PRIMARY-DOWN zone=example.com"]);
+        assert_eq!((e[0].rule, e.len()), ("dns-primary-down", 1));
     }
 
     #[test]
@@ -1843,7 +1959,8 @@ mod tests {
         out.clear();
         r.process(&l("www vh-updates:  FAILED role=www stage=verify reason=x"), 1100, &mut out);
         r.process(&l("www vh-updates:  OK role=www pending=0 oldest_days=0"), 1100, &mut out);
-        assert!(out.is_empty(), "a container's vh-updates lines are ignored: {:?}", out.len());
+        let got: Vec<(&str, &str)> = out.iter().map(|e| (e.rule, e.key.as_str())).collect();
+        assert_eq!(got, vec![("unknown-log-program", "www:vh-updates"); 2], "a container's vh-updates lines: the rename guard only");
         assert_eq!(r.last_updates, Some(1000));
     }
 
@@ -1996,7 +2113,9 @@ mod tests {
         feed(&mut r, &forged.iter().map(|s| s.as_str()).collect::<Vec<_>>(), 1000, &mut out);
         feed(&mut r, &["www vh-phase:  START phase=x action=apply t=1796416550"], 1000, &mut out);
         r.due(u64::MAX, &mut out);
-        assert!(out.is_empty(), "{out:?}");
+        // 0.8.1: each forged line is the rename guard's, nothing else
+        assert!(out.iter().all(|e| e.rule == "unknown-log-program" && e.level == 3), "{out:?}");
+        assert_eq!(out.len(), 6, "{out:?}");
     }
 
     #[test]
@@ -2040,7 +2159,7 @@ mod tests {
             "www vh-aide:  CHANGED where=www path=/x change=added reason=not-dpkg",
         ], 1000, &mut out);
         let got: Vec<(u8, &str)> = out.iter().map(|e| (e.level, e.rule)).collect();
-        assert_eq!(got, vec![(2, "aide-diff"), (5, "aide-ok"), (5, "aide-ok"), (4, "aide-accepted"), (5, "aide-ok"), (3, "aide-failed")]);
+        assert_eq!(got, vec![(2, "aide-diff"), (5, "aide-ok"), (5, "aide-ok"), (4, "aide-accepted"), (5, "aide-ok"), (3, "aide-failed"), (3, "unknown-log-program")]);
         assert_eq!(r.last_aide, Some(1000));
     }
 
@@ -2100,7 +2219,7 @@ mod tests {
         ], 1000, &mut out);
         r.due(u64::MAX, &mut out);
         let got: Vec<(u8, &str)> = out.iter().map(|e| (e.level, e.rule)).collect();
-        assert_eq!(got, vec![(2, "incus-change"), (3, "incus-instance-state"), (5, "incus-event"), (2, "incus-change"), (2, "incus-change")]);
+        assert_eq!(got, vec![(3, "unknown-log-program"), (2, "incus-change"), (3, "incus-instance-state"), (5, "incus-event"), (2, "incus-change"), (2, "incus-change")]);
     }
 
     #[test]
@@ -2122,8 +2241,8 @@ mod tests {
         r.due(u64::MAX, &mut out);
         let got: Vec<(u8, &str)> = out.iter().map(|e| (e.level, e.rule)).collect();
         assert_eq!(got, vec![(2, "wg-peer-unexpected"), (2, "wg-peer-changed"), (3, "wg-peer-missing"), (5, "wg-ok"),
-            (2, "clock-set"), (4, "clock-set-expected")]);
-        assert!(out[4].text.contains("clock_settime") || out[4].text.contains("syscall 227"), "{}", out[4].text);
+            (3, "unknown-log-program"), (2, "clock-set"), (4, "clock-set-expected")]);
+        assert!(out[5].text.contains("clock_settime") || out[4].text.contains("syscall 227"), "{}", out[4].text);
     }
 
 }

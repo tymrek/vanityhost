@@ -641,8 +641,17 @@ so each pair raises once per `suppress_hours`). The self-test (50-defcon) fails 
 condition over the last 24 h. Since 0.7.1 (SR-33) an ignore entry can be `host:program`
 (ignored from that host only: the default has `honey:honey-untrusted`), and only logmon's
 own `defcon` lines are dropped (`[defcon].self_name`): a program calling itself `defcon`
-anywhere else is unknown-log-program.
-**Means:** a daemon renamed by an upgrade (Debian 13's `sshd` → `sshd-session` made defcon
+anywhere else is unknown-log-program. Since 0.8.1 also **a trusted program name from the
+wrong sender** (the text says "but only X may log as 'P': a forged line?"): `kernel` and the
+host's own programs (vh-updates, vh-disk, vh-aide, audispd, dnscheck, ...) only from
+`host_name`; `opencanary` only from honey and canary, `named` only from ns, `caddy-access`
+only from www, `znc` only from znc (`[program_sources]` in defcon.toml, rendered from the
+config's container names). Such a line raises nothing under that program's rules, and the
+ignore list never hides it.
+**Means:** for a forged line: the sending container (logmon names it by its source address)
+is writing log lines under another service's name, to raise or bury an alert: treat it as
+compromised, [honey-internal](#honey-internal)'s steps for that container. Otherwise:
+a daemon renamed by an upgrade (Debian 13's `sshd` → `sshd-session` made defcon
 blind to logins until 0.4.5), or a new service. Either way defcon reads nothing from it now.
 **Do:** `incus exec logmon -- tail /var/log/remote/<host>/<program>.log`. A renamed daemon
 whose old name a rule handles: a defcon fix (match the new name too), with real lines from
