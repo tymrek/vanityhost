@@ -10,7 +10,7 @@
 #
 # crash: the fixture validates; a config (lab.toml + the role, an apt proxy, a secret) passes
 #   `config.py check` (config.roles-manifest PASS).
-# VM (from snapshot r13-defcon080b): an allowlisting apt proxy on the host's backnet address stands
+# VM (from snapshot r14-defcon081b): an allowlisting apt proxy on the host's backnet address stands
 #   in for [updates].apt_proxy; then 03-firewall (apply + confirm, from crash), 05-incus, 06-logmon,
 #   07-roles and 08-defcon with that config, and:
 #   - the bridge: no NAT, no IPv6, stop-dns-rebind
@@ -83,8 +83,8 @@ r=$( (cd "$SCR/repo" && python3 -I lib/config.py check lab/pair.toml) 2>&1 | gre
 tar -C "$SCR/repo" -czf "$SCR/pair.tgz" roles/vcpair lab/pair.toml
 
 if [[ ${1:-} != --no-restore ]]; then
-  hr "restore r13-defcon080b"
-  "${LAB[@]}" restore r13-defcon080b 2>&1 | grep -v '%' || true
+  hr "restore r14-defcon081b"
+  "${LAB[@]}" restore r14-defcon081b 2>&1 | grep -v '%' || true
 fi
 "${LAB[@]}" push > /dev/null
 "$HERE/lab-put.sh" "$SCR/pair.tgz" /root/vcpair.tgz > /dev/null
@@ -268,7 +268,7 @@ fi
 
 # ---- defcon 0.8.1: a role container logging as named and opencanary raises no trusted rule
 tag="vcpairforge$RANDOM$RANDOM"; fip=10.110.30.11
-incus exec vcpair-fetch -- logger -p daemon.info -t named "client @0x1 $fip#4000 ($tag.example): zone transfer '$tag.example/AXFR/IN' denied"
+incus exec vcpair-fetch -- logger -p local6.info -t named "client @0x1 $fip#4000 ($tag.example): zone transfer '$tag.example/AXFR/IN' denied"
 incus exec vcpair-fetch -- logger -p local6.info -t opencanary "{\"dst_port\":21,\"logtype\":2000,\"src_host\":\"$fip\",\"logdata\":{\"USERNAME\":\"$tag\"}}"
 n=0
 for _ in $(seq 20); do

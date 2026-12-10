@@ -96,11 +96,11 @@ else skip "F1: honey not enabled"; fi
 # F3 (defcon 0.8.1): a container logs under trusted program names (named, opencanary). logmon
 # files them under the sender's name; defcon must raise neither dns-axfr-denied nor
 # honey-internal from them, only unknown-log-program ("a forged line?"). Checked by replaying
-# exactly those lines through the live binary and config, and by the live alert.
+# exactly those lines through the live binary and config (a forwarded facility: local6).
 for c in www znc; do
   on "$c" || { skip "F3: $c not enabled"; continue; }
   ip=$(ct "$c" hostname -I 2>/dev/null | awk '{print $1}')
-  ct "$c" logger -p daemon.info -t named "client @0x1 $ip#4000 (${TAG}f3.example): zone transfer '${TAG}f3.example/AXFR/IN' denied" || true
+  ct "$c" logger -p local6.info -t named "client @0x1 $ip#4000 (${TAG}f3.example): zone transfer '${TAG}f3.example/AXFR/IN' denied" || true
   ct "$c" logger -p local6.info -t opencanary "{\"dst_port\":21,\"logtype\":2000,\"src_host\":\"$ip\",\"logdata\":{\"USERNAME\":\"${TAG}f3\"}}" || true
   got=""
   for _ in $(seq 15); do
@@ -114,7 +114,7 @@ for c in www znc; do
   elif ! grep -qE '^\s*3\s+unknown-log-program\s+2$' <<<"$rep"; then bad "F3: the replay of $c's two forged lines didn't give 2x unknown-log-program: $(sed -n '/level  rule/,$p' <<<"$rep" | tr '\n' ' ')"
   else ok "F3: $c's forged named/opencanary lines: no dns-axfr-denied, no honey-internal; 2x unknown-log-program"; fi
 done
-alert unknown-log-program 3
+# (no live alert check: DEFCON 3 is batched; the replay above is the proof)
 # F3's own lines only (50-defcon flags a trusted name from the wrong sender): a file left empty goes
 for c in www znc; do
   ct logmon sh -c "for f in $R/$c/named.log $R/$c/opencanary.log; do [ -f \$f ] || continue; sed -i '/${TAG}f3/d' \$f; [ -s \$f ] || rm -f \$f; done" 2>/dev/null || true

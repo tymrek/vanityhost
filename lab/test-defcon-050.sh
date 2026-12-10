@@ -320,7 +320,12 @@ projected_clear_days = 14'; do
   for ((p = 0; p < 20; p++)); do [[ $(nlines www vh-disk) -ge $((wn + 2)) ]] && break; sleep 1; done
   [[ $(nlines www vh-disk) -ge $((wn + 2)) ]] && ok "positive control: the forged lines reached logmon (www/vh-disk.log)" || bad "the forged lines never reached logmon"
   # defcon >= 0.8.1: vh-disk is the host's program: www's lines reach no disk rule, only the rename guard
-  seen "$t0" "'vh-disk' logging from www, but only $HOSTNAME_ may log as 'vh-disk': a forged line" && ok "CLEAR from www: no disk rule, unknown-log-program (a forged line)" || bad "no unknown-log-program for www's vh-disk lines"
+  # (DEFCON 3 is batched, not in the journal at once: the two lines replayed through the live binary)
+  local rp; rp=$(replay www vh-disk 'run=4242' "$wn")
+  grep -qE '^ *3 +unknown-log-program +2$' <<<"$rp" && ! sed -n '/level  rule/,$p' <<<"$rp" | grep -qE '^ *[0-9] +disk-' &&
+    ! grep -q '^CLEAR ' <<<"$rp" &&
+    ok "MEAS and CLEAR from www: no disk rule, 2x unknown-log-program (a forged line)" ||
+    bad "www's forged vh-disk lines replayed: $(sed -n '/level  rule/,$p' <<<"$rp" | tr '\n' ' ')"
   run logger -p local6.info -t vh-disk "CLEAR run=12345 target=$DMNT metric=bytes pct=10"
   seen "$t0" "ignored forged CLEAR from $HOSTNAME_: no MEAS for run 12345" && ok "stray CLEAR from the host (no MEAS of its run): ignored and logged" || bad "no 'ignored forged CLEAR' for the stray CLEAR"
   sleep 2
