@@ -32,6 +32,9 @@ values. Keep real values in a git-ignored file (such as `clusterwatch.toml`).
 
 ## Linux
 
+Needs Rust 1.88 or newer (`rust-version` in Cargo.toml; the digest hash uses
+`slice::as_chunks`): rustup stable. Debian 13's packaged rustc is older and can't build it.
+
 ```sh
 cargo test
 cargo build --release

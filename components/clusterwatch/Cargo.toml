@@ -1,6 +1,7 @@
 [package]
 name = "clusterwatch"
-version = "0.1.10"
+version = "0.1.11"
+rust-version = "1.88"   # slice::as_chunks (the digest hash); Debian 13's packaged rustc is older: use rustup stable
 edition = "2021"
 description = "Desktop log viewer for a vanityhost cluster (tabs per source, activity highlight, WireGuard aware; settings from a config file)"
 

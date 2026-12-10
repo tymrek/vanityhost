@@ -944,6 +944,13 @@ VM on crash, which stays on 23.10 for now.
     run in the lab. Left: build/pin defcon 0.8.0, lab round (05, 08, 12, selftest, coverage rows for
     pin-stale and dns-rebind, gate with --pip-audit-in-lab), then migration steps 1-7; ircbot build to
     neon after; Caddy COOP/COEP fix set awaits the operator's go-ahead.
+21c. **Done (2026-12-10): neon's clusterwatch/digest branches merged** (clusterwatch-windows dbd7cf3,
+    clusterwatch-reconnect 90dcb49, clusterwatch-digest-tab e5c0153, digest-styles 90a51d5; check-private
+    clean). Conflicts: clusterwatch's SR-36 path check (now only where rsync runs: never on Windows, whose
+    key paths have backslashes, and only with a heartbeat_remote); test_digest's counts (40). clusterwatch
+    **0.1.11**, `rust-version = "1.88"` (the digest hash's `slice::as_chunks`; Debian 13's rustc can't
+    build it: rustup stable; the `sha2` switch is queued for neon). Tests: clusterwatch 22, clippy clean
+    on Linux and `cargo xwin` (x86_64-pc-windows-msvc), Windows release build OK; test_digest 40.
 22. Next: P1 (the pilot customer) per docs/ROADMAP.md; the production fix sets are waiting to be applied.
 23. After P1: **P2, customer console** (added to `docs/ROADMAP.md` 2026-11-30). A restricted
    viewer user (`restrict,command="vh-view"`; the dispatcher allows only
