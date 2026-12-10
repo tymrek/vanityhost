@@ -183,6 +183,7 @@ chown root:defcon '$SECRETS'; chmod 0640 '$SECRETS'"
 
   ct_install_file "$C" logmon /etc/defcon/defcon.toml && restart=1
   ct_install_file "$C" logmon /etc/systemd/system/defcon.service && { units=1; restart=1; }
+  ct_install_file "$C" logmon /etc/systemd/system/defcon.service.d/zzzz-sandbox.conf && { units=1; restart=1; }
   ct_install_file "$C" logmon /usr/local/bin/defcon-heartbeat 0755 || true
   ct_install_file "$C" logmon /etc/systemd/system/defcon-heartbeat.service && units=1
   ct_install_file "$C" logmon /etc/systemd/system/defcon-heartbeat.timer && units=1
@@ -192,6 +193,7 @@ chown root:defcon '$SECRETS'; chmod 0640 '$SECRETS'"
       sed 's/^/    /' "$WORK/replay" >&2
       ct_restore "$C" /etc/defcon/defcon.toml
       ct_restore "$C" /etc/systemd/system/defcon.service
+      ct_restore "$C" /etc/systemd/system/defcon.service.d/zzzz-sandbox.conf
       ct_x "$C" sh -c '[ -x /usr/local/bin/defcon.prev ] && mv -f /usr/local/bin/defcon.prev /usr/local/bin/defcon' || true
       fail "defcon rejected the new configuration (--replay /dev/null): previous files put back, defcon not restarted"
     fi

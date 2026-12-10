@@ -868,6 +868,7 @@ def manifest(cfg, ctx, roles):
         common("ns")
     if on("znc"):
         add("znc", "/etc/systemd/system/znc.service", "znc/etc/systemd/system/znc.service")
+        add("znc", "/etc/systemd/system/znc.service.d/zzzz-sandbox.conf", "common/etc/systemd/system/sandbox.d/zzzz-sandbox.conf")
         common("znc")
     cn = "canary"
     add(cn, "/etc/opencanaryd/opencanary.conf", "canary/etc/opencanaryd/opencanary.conf")
@@ -890,6 +891,9 @@ def manifest(cfg, ctx, roles):
     add(lm, "/etc/logrotate.d/remote", "logmon/etc/logrotate.d/remote")
     add(lm, "/etc/defcon/defcon.toml", "logmon/etc/defcon/defcon.toml")
     add(lm, "/etc/systemd/system/defcon.service", "logmon/etc/systemd/system/defcon.service")
+    # the image's lxc generator turns NoNewPrivileges off for every service; the drop-in puts
+    # the unit's own setting back (2026-12-10, fix set 2026-12-10-nnp)
+    add(lm, "/etc/systemd/system/defcon.service.d/zzzz-sandbox.conf", "common/etc/systemd/system/sandbox.d/zzzz-sandbox.conf")
     add(lm, "/usr/local/bin/defcon-heartbeat", "logmon/usr/local/bin/defcon-heartbeat", "0755")
     add(lm, "/etc/systemd/system/defcon-heartbeat.service", "logmon/etc/systemd/system/defcon-heartbeat.service")
     add(lm, "/etc/systemd/system/defcon-heartbeat.timer", "logmon/etc/systemd/system/defcon-heartbeat.timer")
