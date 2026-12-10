@@ -86,6 +86,7 @@ only these, through vh-view).
 | `systemctl --user list-timers 'vh-digest*'` | when it runs next |
 | `journalctl --user -u vh-digest-NAME -n 20` | the last run's messages |
 | `ls ~/vh-digest/digests/` | every digest written |
+| `cat ~/.local/state/vh-digest/latest.txt` | latest digest written atomically (date, highest DEFCON header, styled prose, facts block) |
 | `python3 -I components/digest/test_digest.py` | the offline test (no network, no model) |
 
 ## Backup ([install.md#11-backup](install.md#11-backup), restore: [sysop.md#restore](sysop.md#restore))

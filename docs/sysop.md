@@ -158,18 +158,23 @@ yet built ([ROADMAP.md#defcon-doctrine-decided-2026-12-01-defcon-041](ROADMAP.md
 `vh-digest` (`components/digest/vh-digest`) runs on the **operator's workstation**, not on
 the host. Once a day (via a systemd user timer with `Persistent=true`), it pulls defcon's
 hourly summaries and heartbeat from `logmon` over WireGuard via read-only `rsync`, computes
-all numbers locally, writes `digest-<day>.md` to `digest_dir`, and optionally posts to a
-Discord webhook (`webhook_file`).
+all numbers locally, writes `digest-<day>.md` to `digest_dir`, atomically updates
+`latest_file` (`~/.local/state/vh-digest/latest.txt`, with a `VH-DIGEST date=… defcon=… style=…`
+header), and optionally posts to a Discord webhook (`webhook_file`).
 
 - **Host-side pull access (`08-defcon`):** put the workstation's bare public key(s) in
   `[defcon].pull_authorized_keys_file` on the host, ensure `[wireguard.forward].logmon_ssh`
   is `true`, and run `sudo ./install.sh -c config.toml --only 08`. `08-defcon` creates
   `[defcon].pull_user` (default `spool`) in `logmon` with keys forced to
   `restrict,command="/usr/bin/rrsync -ro <[defcon].out_dir>"`.
-- **Prose generation:** `[llm].provider` defaults to `"none"` (deterministic plain-text
+- **Prose generation & styles:** `[llm].provider` defaults to `"none"` (deterministic plain-text
   template; nothing leaves the workstation). `ollama`, `openai-compatible` and `anthropic`
   are opt-in and receive only aggregated counts, rule names and validated IP addresses —
-  never raw log lines, URIs or attacker-controlled text.
+  never raw log lines, URIs or attacker-controlled text. `[llm].style` supports voice-based
+  styles (`"shipping forecast"`, `"captain's log"`, `"noir detective"`, `"nature documentary"`,
+  `"haiku"` headline) or `"random"` (deterministic per date from `[llm].styles`, never
+  repeating two days running); if the model drops or alters any fact number, vh-digest falls
+  back to plain template prose and says so in the footer.
 
 Commands on the workstation (no sudo):
 
