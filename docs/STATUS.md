@@ -1025,8 +1025,10 @@ VM on crash, which stays on 23.10 for now.
     - install.sh runs 10-selftest last (not renumbered: state files, docs, fix sets); M1 acceptance not rerun yet.
     - Lab round 9 (r15-defcon082): selftest 133/0, red team 21/0, test-09 26, test-roles-pair 18/18 twice,
       coverage 77/0, gate 10/10. test-07 FAILED: the page checks wanted 200 but nasLogin answers 302 to its
-      page (check now follows one redirect, not rerun); znc.conf mode/content; refresh-canary rc=1 (case 9
-      stopped early). **Not pushed.**
+      page; znc.conf content (the test predated SR-03's adminlog line); refresh-canary rc=1 (its fixed MAC
+      got the canary's old .230 lease back, where CANARY-OUT drops apt). All three fixed.
+    - **Lab round 10 (r15-defcon082), green:** selftest 133/0, red team passed, test-07 all 9 cases (62),
+      test-09 26, test-roles-pair 18 twice, coverage 77/0, gate 10/10. v0.1 pushed, main fast-forwarded.
     - Branch `code/ircbot-merge` (worktree, not merged into v0.1, not lab-tested): neon/role-dev-guide-2,
       neon/ircbot with defcon 0.8.3 (manifest programs bound via logging.programs[].containers), TOML
       role keys, ircbot-fetch DNS hardening + seccomp bind fix (addendum 4); DHCP pools on every bridge

@@ -34,6 +34,11 @@ repository commits.
   draws it (`19ee116`).
 - `vh-ct-update` sets `APT::Update::Error-Mode=any` so lost update paths fail loudly instead of exiting `0` (`14e2282`).
 - `52security-only` stripped of giveaway comments for neutral installs (`7da220e`).
+- `refresh-canary` installs from a random locally administered MAC, so dnsmasq can't hand back the
+  old lease (the canary's own .230, where CANARY-OUT drops everything, so `apt-get update` hung);
+  it refuses if the dynamic address is the canary's, and apt has timeouts.
+- test-07: the znc.conf check ignores the `LoadModule = adminlog` line the role adds (SR-03) and
+  checks it separately; the decoy login pages follow nasLogin's redirect to the right path.
 
 ## [2026-12-09]
 

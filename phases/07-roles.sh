@@ -373,8 +373,12 @@ canary_net() { # provision | live
   local c=$VH_CT_CANARY
   [[ $(ct_state "$c") != RUNNING ]] || incus stop "$c" >/dev/null
   [[ -n $(incus config device get "$c" eth0 type 2>/dev/null || true) ]] || incus config device override "$c" eth0 >/dev/null
-  # SR-18: its fixed MAC, which the firewall's IPv6 canary rules match
-  incus config device set "$c" eth0 "hwaddr=$VH_ROLES_CANARY_HWADDR" || fail "canary: could not set hwaddr $VH_ROLES_CANARY_HWADDR"
+  # SR-18: live, its fixed MAC, which the firewall's IPv6 canary rules match. To provision, a
+  # fresh random locally administered MAC: with the fixed one dnsmasq hands back the canary's
+  # own lease (its static address), where CANARY-OUT drops everything and apt hangs
+  local mac=$VH_ROLES_CANARY_HWADDR
+  [[ $1 == provision ]] && mac=$(printf '02:%02x:%02x:%02x:%02x:%02x' $((RANDOM % 256)) $((RANDOM % 256)) $((RANDOM % 256)) $((RANDOM % 256)) $((RANDOM % 256)))
+  incus config device set "$c" eth0 "hwaddr=$mac" || fail "canary: could not set hwaddr $mac"
   if [[ $1 == provision ]]; then
     incus config device set "$c" eth0 "network=$VH_BACKNET_BRIDGE" "ipv4.address=" ||
       { incus start "$c" >/dev/null 2>&1 || true; fail "canary: could not drop its static address"; }
@@ -499,7 +503,12 @@ do_refresh_canary() {
   oc_constraints
   ct_x "$c" systemctl stop opencanary.service >/dev/null 2>&1 || true
   canary_net provision
-  ct_x "$c" env DEBIAN_FRONTEND=noninteractive apt-get update -qq >/dev/null || { canary_net live; fail "canary: apt-get update failed"; }
+  local ip4
+  ip4=$(ct_x "$c" ip -4 -o addr show eth0 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -n1)
+  [[ -n $ip4 && $ip4 != "$VH_ROLES_CANARY_BACKNET_IP" ]] ||
+    { canary_net live; fail "canary: no dynamic address (got '${ip4:-none}'): its own address has no egress"; }
+  say "canary: dynamic address $ip4"
+  ct_x "$c" env DEBIAN_FRONTEND=noninteractive timeout 600 apt-get -o Acquire::http::Timeout=30 update -qq >/dev/null || { canary_net live; fail "canary: apt-get update failed"; }
   local before after
   # shellcheck disable=SC2016  # ${Package}/${Version} are dpkg-query's format
   before=$(ct_x "$c" dpkg-query -W -f='${Package}=${Version}\n' | sha256sum | cut -c1-12)

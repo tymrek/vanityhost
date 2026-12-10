@@ -13,7 +13,8 @@
 #            (honey/opencanary.log); OpenCanary's venv is Python 3.13 and opencanary
 #            0.9.10; opencanary.conf 0600 with the honeycreds filled (placeholder gone;
 #            nothing printed); eth0 on the honeynet; no egress
-#      znc   znc.conf 0600 znc:znc = the secrets file (by hash); TLS on its port over the
+#      znc   znc.conf 0600 znc:znc = the secrets file (by hash, without the adminlog line
+#            SR-03 adds) and LoadModule = adminlog in it; TLS on its port over the
 #            lab tunnel (crash's wg-lab)
 #      www   a 404 also carries HSTS and no Server header
 #      all   a heartbeat from the host and each role container arrives at logmon
@@ -159,12 +160,17 @@ case1() {
   # znc: reachable over WireGuard (crash's wg-lab reaches the lab backnet)
   out=$(run bash -c "
     echo conf: \$(incus exec znc -- stat -c '%a %U %G' $ZNC_DIR/configs/znc.conf)
-    a=\$(incus exec znc -- sha256sum $ZNC_DIR/configs/znc.conf | cut -d' ' -f1)
-    b=\$(sha256sum < $ZNC_SECRET | cut -d' ' -f1)
+    a=\$(incus exec znc -- grep -vx 'LoadModule = adminlog' $ZNC_DIR/configs/znc.conf | sha256sum | cut -d' ' -f1)
+    b=\$(grep -vx 'LoadModule = adminlog' $ZNC_SECRET | sha256sum | cut -d' ' -f1)
     [ -n \"\$a\" ] && [ \"\$a\" = \"\$b\" ] && echo same: yes || echo same: no
+    incus exec znc -- grep -qx 'LoadModule = adminlog' $ZNC_DIR/configs/znc.conf && echo adminlog: yes || echo adminlog: no
     echo unit: \$(incus exec znc -- systemctl is-active znc)" 2>&1) || true
+  printf '%s\n' "$out" | indent
+  # SR-03: the role adds "LoadModule = adminlog" to the installed copy (failed logins to
+  # syslog), so the two are compared without that line, and the line must be there
   grep -q "^conf: 600 znc znc" <<<"$out" && grep -q "^same: yes" <<<"$out" &&
-    ok "znc: znc.conf 0600 znc:znc, the secrets file's content (compared by hash)" || bad "znc: znc.conf mode/content wrong"
+    ok "znc: znc.conf 0600 znc:znc, the secrets file's content (by hash, without the adminlog line)" || bad "znc: znc.conf mode/content wrong"
+  grep -q "^adminlog: yes" <<<"$out" && ok "znc: LoadModule = adminlog in the installed znc.conf (SR-03)" || bad "znc: adminlog not loaded"
   grep -q "^unit: active" <<<"$out" && ok "znc: running" || bad "znc: not running"
   guard "$ZNC_IP"
   if timeout 15 openssl s_client -connect "$ZNC_IP:$ZNC_PORT" </dev/null 2>/dev/null | grep -q '^CONNECTED'; then
@@ -287,7 +293,8 @@ page_get() { # [CT|-] ADDR: the status line of GET /, following one redirect (na
   fetch() { if [[ $ct == - ]]; then P=$1 timeout 8 bash -c "$req" 2>/dev/null; else run incus exec "$ct" -- env P="$1" timeout 8 bash -c "$req" 2>/dev/null; fi; }
   out=$(fetch / | tr -d '\r') || true
   if [[ $(head -n 1 <<<"$out") == "HTTP/1."?" 30"[1278]* ]]; then
-    loc=$(sed -n 's/^[Ll]ocation: *//p' <<<"$out" | head -n 1); loc=/${loc#http*://*/}; loc=${loc#//}
+    loc=$(sed -n 's/^[Ll]ocation: *//p' <<<"$out" | head -n 1)
+    case $loc in http://* | https://*) loc=/${loc#*://*/} ;; /*) ;; *) loc=/$loc ;; esac   # absolute URL -> its path
     out=$(fetch "${loc:-/}" | tr -d '\r') || true
   fi
   head -n 1 <<<"$out"
