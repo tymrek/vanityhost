@@ -7,6 +7,9 @@
 Description=SSH tarpit (tarssh)
 After=network-online.target
 Wants=network-online.target
+# the crash loop: 5 starts in 120 s, then failed (in [Unit]: [Service] ignores StartLimitIntervalSec)
+StartLimitIntervalSec=120
+StartLimitBurst=5
 
 [Service]
 Type=simple
@@ -15,11 +18,13 @@ Group=tarpit
 ExecStart=/usr/local/bin/tarpit-run
 Restart=on-failure
 RestartSec=5
-StartLimitIntervalSec=120
-StartLimitBurst=5
 SyslogIdentifier=tarssh
 StandardOutput=journal
 StandardError=journal
+# the log cap (addendum 8): one CLOSE line per client; above 100 lines in 10 s journald drops
+# the rest and logs how many ("Suppressed N messages from tarpit.service")
+LogRateLimitIntervalSec=10s
+LogRateLimitBurst=100
 LimitNOFILE=2048
 UMask=0027
 StateDirectory=tarpit
