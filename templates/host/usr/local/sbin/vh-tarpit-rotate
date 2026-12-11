@@ -22,6 +22,8 @@ STATE=/var/lib/vanityhost/tarpit-ports.json
 TOOL=/usr/local/lib/vanityhost/tarpit-ports
 log() { logger -p daemon.notice -t vh-tarpit-rotate -- "$*" || true; }
 die() { log "FAILED: $*"; echo "vh-tarpit-rotate: FAILED: $*" >&2; exit 1; }
+# set -e alone exits without a word (labsim12, 2026-12-11: the first rotation died silently)
+trap 'die "line $LINENO: unexpected failure (exit $?)"' ERR
 
 if [[ ! -s $SEED ]]; then
   (umask 077; od -An -N32 -tx1 /dev/urandom | tr -d ' \n' > "$SEED.new" && mv -f "$SEED.new" "$SEED")
@@ -39,7 +41,9 @@ key=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["period
 [[ -n $want ]] || die "no ports drawn"
 
 # (1) the tarpit: its ports.json and tarssh listening on every port
-have=$(incus exec "$CT" -- sh -c 'cat /etc/tarpit/ports.json 2>/dev/null' |
+# no ports.json yet (a tarpit before its first rotation) is "nothing", not a failure: without
+# "|| true" pipefail ended the script here, silently, on every first rotation
+have=$(incus exec "$CT" -- sh -c 'cat /etc/tarpit/ports.json 2>/dev/null || true' |
   python3 -I -c 'import json,sys
 try: print(" ".join(map(str, json.load(sys.stdin)["all_ports"])))
 except Exception: print("")')
