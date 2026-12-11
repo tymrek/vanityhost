@@ -171,13 +171,15 @@ honey_net() {
   if [[ $mode == provision ]]; then
     # one call: the network and the address change together (the honeynet address isn't
     # valid on the backnet, so two calls would leave a device Incus rejects)
-    incus config device set "$c" eth0 "network=$VH_BACKNET_BRIDGE" "ipv4.address=" ||
+    # anti-spoofing off while it has no fixed address (ipv4_filtering needs one); back on below
+    incus config device set "$c" eth0 "network=$VH_BACKNET_BRIDGE" "ipv4.address=" "security.mac_filtering=false" "security.ipv4_filtering=false" "security.ipv6_filtering=false" ||
       { incus start "$c" >/dev/null 2>&1 || true; fail "honey: could not move eth0 to $VH_BACKNET_BRIDGE (container restarted as it was)"; }
     changed "honey: eth0 on $VH_BACKNET_BRIDGE (DHCP) to install packages; OpenCanary not running"
   else
     incus config device set "$c" eth0 "network=$VH_HONEYNET_BRIDGE" "ipv4.address=$VH_ROLES_HONEY_HONEYNET_IP" ||
       fail "honey: could not move eth0 back to $VH_HONEYNET_BRIDGE (container stopped: OpenCanary is not exposed)"
     changed "honey: eth0 back on $VH_HONEYNET_BRIDGE at $VH_ROLES_HONEY_HONEYNET_IP"
+    ct_nic_filter "$c" eth0
   fi
   incus start "$c" >/dev/null
   local i
@@ -361,6 +363,7 @@ role_honey() {
     unchanged "honey: OpenCanary $VH_HONEY_VERSION venv = $VH_HONEY_CONSTRAINTS (Python 3.13)"
   fi
   no_pip_cache "$c"
+  ct_nic_filter "$c" eth0   # an existing install too (2026-12-11)
   [[ $(incus config device get "$c" eth0 network) == "$VH_HONEYNET_BRIDGE" &&
      $(incus config device get "$c" eth0 ipv4.address) == "$ip" ]] ||
     fail "honey: eth0 is not on $VH_HONEYNET_BRIDGE at $ip"
@@ -407,13 +410,14 @@ canary_net() { # provision | live
   [[ $1 == provision ]] && mac=$(printf '02:%02x:%02x:%02x:%02x:%02x' $((RANDOM % 256)) $((RANDOM % 256)) $((RANDOM % 256)) $((RANDOM % 256)) $((RANDOM % 256)))
   incus config device set "$c" eth0 "hwaddr=$mac" || fail "canary: could not set hwaddr $mac"
   if [[ $1 == provision ]]; then
-    incus config device set "$c" eth0 "network=$VH_BACKNET_BRIDGE" "ipv4.address=" ||
+    incus config device set "$c" eth0 "network=$VH_BACKNET_BRIDGE" "ipv4.address=" "security.mac_filtering=false" "security.ipv4_filtering=false" "security.ipv6_filtering=false" ||
       { incus start "$c" >/dev/null 2>&1 || true; fail "canary: could not drop its static address"; }
     changed "canary: eth0 on a dynamic address to install packages; OpenCanary not running"
   else
     incus config device set "$c" eth0 "network=$VH_BACKNET_BRIDGE" "ipv4.address=$VH_ROLES_CANARY_BACKNET_IP" ||
       fail "canary: could not set $VH_ROLES_CANARY_BACKNET_IP (container stopped)"
     changed "canary: eth0 back at $VH_ROLES_CANARY_BACKNET_IP"
+    ct_nic_filter "$c" eth0
   fi
   incus start "$c" >/dev/null
   local i
@@ -460,6 +464,7 @@ role_canary() {
     unchanged "canary: OpenCanary $VH_HONEY_VERSION venv = $VH_HONEY_CONSTRAINTS (Python 3.13)"
   fi
   no_pip_cache "$c"
+  ct_nic_filter "$c" eth0   # an existing install too (2026-12-11)
   if [[ $(incus config device get "$c" eth0 hwaddr 2>/dev/null || true) != "$VH_ROLES_CANARY_HWADDR" ]]; then
     canary_net live   # restarts it with the fixed MAC (SR-18)
     changed "canary: eth0 hwaddr $VH_ROLES_CANARY_HWADDR (the firewall's IPv6 canary rules)"
@@ -810,6 +815,7 @@ mrole_nic() {
   done
   ct_x "$c" sh -c "ip -4 -o addr show dev $dev | grep -q ' $ip/'" 2>/dev/null || fail "container $c has no $ip on $dev after 60 s"
   [[ $(ct_x "$c" ip -4 route show default | grep -c .) -le 1 ]] || fail "container $c has more than one default route"
+  ct_nic_filter "$c" "$dev"
 }
 
 # C NAME HOME SHELL: a system account, created once; an existing one must match

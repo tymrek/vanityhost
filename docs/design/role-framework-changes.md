@@ -9,6 +9,9 @@ one line per change: date, commit, what changed. neon reconciles
 
 | Date | Commit | Change |
 |---|---|---|
+| 2026-12-11 | (code/r16) | **Pair policy amended (operator, 2026-12-11).** Same-trust pairs stay topology-only; a pair that crosses a trust boundary (one side handles untrusted input or faces the internet) gets **mTLS on top of the topology**: a role-local CA, keys generated in and never leaving the containers, certificates issued and renewed from the host, the firewall's pair rule unchanged. First user: ircbot and ircbot-fetch (neon/ircbot-mtls). |
+| 2026-12-11 | (code/r16) | **Anti-spoofing on every container NIC**: 07-roles (`ct_nic_filter`) sets `security.mac_filtering`, `ipv4_filtering` and `ipv6_filtering` on every NIC of every container, core and manifest roles, private bridges included (honey and canary: off only while they provision on a dynamic address). 30-containers checks every NIC; `lab/test-antispoof.sh` forges frames. |
+| 2026-12-11 | (code/r16) | **No resolver in manifest role containers**: systemd-resolved masked, a static `/etc/resolv.conf` (eth0's bridge dnsmasq with `allow_dns_host`, otherwise no nameserver); 65-roles `resolver`. |
 | 2026-12-10 | fcfb9b0 | Step 0: `lib/roles.py` (`check [NAME…]`, `json OUT`, `list`), `roles/_template/`, `tools/new-role NAME [--public] [--db sqlite\|postgresql\|mariadb] [--nesting podman\|docker] [--apparmor] [--dry-run]`, `tests/passive/65-roles.sh`, render writes `roles-check.json`, gate role checks. The six existing roles stay hard-coded; `discover()` skips a directory without `manifest.toml`. |
 | 2026-12-10 | fcfb9b0 | `[updates].pin_stale_days` (default 180) in the config; `vh-ct-update --pins-only`; `PIN-STALE`/`PIN-OK` lines; defcon rules `pin-stale` (3), `pin-ok` (5), `bot-egress` (2, kernel `BOT-OUT:`). |
 | 2026-12-10 | 7da220e | `[[defcon_rules]].samples` is **required**: at least one verbatim line as logmon stores it (`<time> <host> <program>: <message>`). `tools/role-rule-samples.py` replays each one alone through the real defcon (`--replay`, a defcon.toml rendered from config.example.toml) and requires the rule at one of its levels; a positive control runs first. Part of `tools/security-gate.sh`. The skeleton's TODO sample never raises a rule, so it fails until replaced. |
@@ -78,6 +81,12 @@ there; the golden diff is unchanged).
    `rebind-domain-ok`: the bridge serves no site names); a container may use the host's
    resolver only with `allow_dns_host = true`, otherwise its DNS is logged and dropped.
    Reason: DNS is a way out (SR-16); the fetcher needs it, its siblings don't.
+   (2026-12-11: no container runs systemd-resolved; `/etc/resolv.conf` is static, see
+   docs/security.md#role-container-resolver.)
+6. **Pairs across a trust boundary (2026-12-11).** Topology alone for same-trust pairs; mTLS
+   on top when one side handles untrusted input or faces the internet (see the developer
+   guide, Operator Policy 2). Reason: the operator's standing rule, security first in layers,
+   each tested and documented; the fetcher parses arbitrary web content.
 6. **Naming the sources.** srchost.json maps every address of every manifest container
    (each NIC) to its container name, and defcon's `[containers]` list includes the private
    bridges' CIDRs. Reason: a log line or a firewall line from any of its addresses is

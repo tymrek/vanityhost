@@ -55,6 +55,13 @@ Real names, addresses and paths for the production cluster: git-ignored `private
 - Installer: shell scripts first (idempotent, `set -euo pipefail`, shellcheck-clean), a
   Rust CLI may come later.
 - v0.1 goal: a lab VM comes out matching the example.com snapshot from one config file.
+- **Security first, in documented layers** (operator, 2026-12-11): "Lean towards security. Even
+  if it means more complexity, I want anyone trying to break in thinking this is absolutely
+  labyrinthine, with golden documentation of exactly how." Every layer is tested (selftest,
+  red team or lab) and documented where an operator will find it; each fix set and role
+  names its layers in its README. Same-host pairs: topology only when both sides have the
+  same trust; **mTLS on top** when one side handles untrusted input or faces the internet.
+  Every container NIC is anti-spoofing filtered (MAC, IPv4, IPv6).
 - **Tests never pass by not looking** (2026-12-03): a test that ran zero checks, or fewer
   than it expects, is a FAIL; every loop over checks has an expected-count assertion; a
   swallowed error is a FAIL; a check that passes on absence proves the looking happened

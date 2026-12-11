@@ -43,6 +43,7 @@ ct_ensure() {
       fail "container $c exists with eth0 '${cur_net:-?}' '${cur_ip:-?}', not $net $ip: refusing to renumber it"
     unchanged "container $c: eth0 $net $ip"
   fi
+  ct_nic_filter "$c" eth0
   if [[ $(ct_state "$c") != RUNNING ]]; then
     incus start "$c" || fail "incus start $c"
     changed "container $c started"
@@ -54,6 +55,21 @@ ct_ensure() {
   ct_x "$c" sh -c "ip -4 -o addr show dev eth0 | grep -q ' $ip/'" 2>/dev/null ||
     fail "container $c has no $ip on eth0 after 60 s"
   ct_x "$c" systemctl is-system-running --wait >/dev/null 2>&1 || true
+}
+
+# C DEV: anti-spoofing on a container NIC (operator decision 2026-12-11): Incus drops what the
+# container sends from any MAC but the NIC's own (mac_filtering), any IPv4 source but its
+# ipv4.address (ipv4_filtering; also its ARP), and any IPv6 but its own (ipv6_filtering: with
+# ipv6.address none on our bridges, no IPv6 at all). Every NIC has a fixed ipv4.address, which
+# ipv4_filtering needs. Set live (Incus re-applies its bridge filter at once).
+# docs/security.md#anti-spoofing; checked by 30-containers and 65-roles, lab/test-antispoof.sh.
+ct_nic_filter() {
+  local c=$1 dev=$2 k cur
+  for k in security.mac_filtering security.ipv4_filtering security.ipv6_filtering; do
+    cur=$(incus config device get "$c" "$dev" "$k" 2>/dev/null || true)
+    if [[ $cur == true ]]; then unchanged "$c: $dev $k"
+    else incus config device set "$c" "$dev" "$k=true" >/dev/null || fail "$c: $dev $k=true"; changed "$c: $dev $k=true"; fi
+  done
 }
 
 # C MEMORY CPU PROCESSES: Incus resource limits (SR-29: the decoys run code any internet

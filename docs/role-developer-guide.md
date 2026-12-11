@@ -345,10 +345,17 @@ checked by `tools/security-gate.sh` and follows the core phase contract (`phases
 ### Operator Policy 2 — Cross-container traffic
 
 - **Same-host pairs** (e.g. a two-container role): use a **private per-role bridge**
-  (`vhp<label>`) — **reachability by topology, no keys**. Two containers placed on a
-  dedicated bridge with `table bridge isolate` can communicate only on declared pairs;
-  adding symmetric keys or mTLS between same-host containers on an isolated host bridge
-  adds secret management without improving host isolation.
+  (`vhp<label>`). Two containers placed on a dedicated bridge with `table bridge isolate`
+  can communicate only on declared pairs, and every container NIC has Incus's MAC, IPv4 and
+  IPv6 anti-spoofing filters, so a pair rule's source address can't be forged.
+  - **Same-trust pairs** (neither side handles untrusted input or faces the internet):
+    **topology only**, no keys.
+  - **Pairs that cross a trust boundary** (one side handles untrusted input or faces the
+    internet, e.g. ircbot and its URL fetcher): **mTLS on top of the topology** (operator
+    decision 2026-12-11: "lean towards security, layers welcome, each one tested and
+    documented"). A role-local CA; each side's key is generated in its container and never
+    leaves it; certificates are issued and renewed from the host (a CSR flow); the pair rule
+    in the firewall stays as it is. The role's README names both layers and the tests of each.
 - **Pairs are declared as `egress.allow` entries**, not a separate pair table: set
   `dest = "container:<suffix>"` (`container:primary` for the unsuffixed container) or
   `dest = "role:<name>"` in `[[containers.network.egress.allow]]`. `lib/mroles.py`
@@ -1253,7 +1260,8 @@ Run this checklist before merging any new role:
 - [ ] **Networking**: `network.egress.mode = "none"` (or minimal `allow` with
   `deny_private = true`; `internet` has `reason` ≥ 10 chars and `deny_private = true`);
   every private bridge has `nat = false` and `stop-dns-rebind`; same-host pairs declared
-  in `egress.allow` (topology only, no extra keys); WireGuard used only for off-host
+  in `egress.allow` (topology only for same-trust pairs; mTLS on top for a pair that crosses
+  a trust boundary); every NIC anti-spoofing filtered (07-roles does it); WireGuard used only for off-host
   traffic; HTTP exposed via `www`/Caddy unless a public forward is justified.
 - [ ] **Multi-container (if `[[containers]]`)**: every container declares its own
   sections (zero inheritance); at most one `suffix = ""` (`"primary"` never used as a

@@ -54,6 +54,26 @@ for r in "${nnp_rows[@]}"; do
   [[ ${pid:-0} != 0 && $nnp == 1 ]] && ok "$c: $u runs with NoNewPrivs 1 (pid $pid)" || bad "$c: $u pid '${pid:-?}' NoNewPrivs '${nnp:-?}' (zzzz-sandbox.conf missing, or not restarted since)"
 done
 expect "${#nnp_rows[@]}" "NoNewPrivileges in the core containers"
+# 2026-12-11: anti-spoofing on every NIC of every container (core and manifest roles):
+# mac_filtering, ipv4_filtering, ipv6_filtering (docs/security.md#anti-spoofing)
+mark
+nics=$(incus query /1.0/instances?recursion=1 2>/dev/null | python3 -I -c '
+import json, sys
+for i in json.load(sys.stdin):
+    if i["type"] != "container":
+        continue
+    for d, v in sorted(i["expanded_devices"].items()):
+        if v.get("type") == "nic":
+            k = [x for x in ("mac", "ipv4", "ipv6") if v.get(f"security.{x}_filtering") != "true"]
+            print(i["name"], d, v.get("network", "?"), ",".join(k) or "-")' 2>/dev/null)
+n=0
+while read -r c d net miss; do
+  [[ -n $c ]] || continue
+  n=$((n + 1))
+  [[ $miss == - ]] && ok "$c: $d ($net) mac, ipv4 and ipv6 filtering on" || bad "$c: $d ($net) filtering off for: $miss (07-roles: ct_nic_filter)"
+done <<<"$nics"
+[[ $n -gt 0 ]] || bad "no container NIC listed: the anti-spoofing check proved nothing"
+expect "$(grep -c . <<<"$nics")" "anti-spoofing on container NICs"
 mark
 for u in incus-user.socket incus-user.service; do
   [[ $(systemctl is-enabled "$u" 2>/dev/null) == masked ]] && ok "$u masked" || bad "$u not masked"
