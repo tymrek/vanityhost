@@ -106,6 +106,14 @@ fn main() {
         .parent()
         .unwrap_or_else(|| Path::new("/var/lib/ircbot"));
 
+    // The runtime before the sandbox: building it calls epoll_create1 (and eventfd2), which the
+    // strict seccomp filter doesn't allow; afterwards it only uses epoll_ctl/epoll_pwait.
+    // (Round 13 lab: built after the filter, the bot was killed at its first syscall, SIGSYS.)
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio current_thread runtime");
+
     let sb_line = apply_sandbox(
         sandbox_mode,
         SandboxProfile::Bot,
@@ -119,10 +127,6 @@ fn main() {
     eprintln!("{sb_line}");
 
     let tls_config = build_pinned_tls_config(cert_sha256);
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("tokio current_thread runtime");
 
     rt.block_on(async move {
         let mut state = BotState::new(cfg, db, Instant::now());
