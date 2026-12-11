@@ -172,7 +172,7 @@ honey_net() {
     # one call: the network and the address change together (the honeynet address isn't
     # valid on the backnet, so two calls would leave a device Incus rejects)
     # anti-spoofing off while it has no fixed address (ipv4_filtering needs one); back on below
-    incus config device set "$c" eth0 "network=$VH_BACKNET_BRIDGE" "ipv4.address=" "security.mac_filtering=false" "security.ipv4_filtering=false" "security.ipv6_filtering=false" ||
+    incus config device set "$c" eth0 "network=$VH_BACKNET_BRIDGE" "ipv4.address=" "security.mac_filtering=false" "security.ipv4_filtering=false" ||
       { incus start "$c" >/dev/null 2>&1 || true; fail "honey: could not move eth0 to $VH_BACKNET_BRIDGE (container restarted as it was)"; }
     changed "honey: eth0 on $VH_BACKNET_BRIDGE (DHCP) to install packages; OpenCanary not running"
   else
@@ -410,7 +410,7 @@ canary_net() { # provision | live
   [[ $1 == provision ]] && mac=$(printf '02:%02x:%02x:%02x:%02x:%02x' $((RANDOM % 256)) $((RANDOM % 256)) $((RANDOM % 256)) $((RANDOM % 256)) $((RANDOM % 256)))
   incus config device set "$c" eth0 "hwaddr=$mac" || fail "canary: could not set hwaddr $mac"
   if [[ $1 == provision ]]; then
-    incus config device set "$c" eth0 "network=$VH_BACKNET_BRIDGE" "ipv4.address=" "security.mac_filtering=false" "security.ipv4_filtering=false" "security.ipv6_filtering=false" ||
+    incus config device set "$c" eth0 "network=$VH_BACKNET_BRIDGE" "ipv4.address=" "security.mac_filtering=false" "security.ipv4_filtering=false" ||
       { incus start "$c" >/dev/null 2>&1 || true; fail "canary: could not drop its static address"; }
     changed "canary: eth0 on a dynamic address to install packages; OpenCanary not running"
   else

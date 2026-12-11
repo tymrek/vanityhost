@@ -36,5 +36,5 @@ mark
 while IFS= read -r l; do
   case $l in "R ok "*) ok "${l#R ok }" ;; "R bad "*) bad "${l#R bad }" ;; *) echo "    $l" ;; esac
 done < <(run python3 -I /root/antispoof-vm.py 2>&1)
-expect 15 "red-team checks"
+expect 14 "red-team checks"
 finish "antispoof"

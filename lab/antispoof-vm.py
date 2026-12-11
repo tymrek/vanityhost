@@ -2,7 +2,9 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 """antispoof-vm.py: the anti-spoofing red team, run as root on the lab VM (lab/test-antispoof.sh
 copies and starts it). The canary (it has Python) sends forged frames on the backnet; the host
-sniffs on the host-side veth of each target container. Two rounds:
+sniffs on the host-side veth of each target container. IPv6 isn't Incus's job here (its
+ipv6_filtering needs br_netfilter): bridge isolate drops every IPv6 frame, which its counter
+proves. Two rounds for the rest:
 
   off  the canary's NIC filters switched off: every forged frame must ARRIVE (the test can see a
        spoof: positive control of the whole method)
@@ -124,9 +126,14 @@ def sniff(veths, seconds, seen):
 
 def set_filters(c, on):
     v = "true" if on else "false"
-    sh("incus", "config", "device", "set", c, "eth0",
-       f"security.mac_filtering={v}", f"security.ipv4_filtering={v}", f"security.ipv6_filtering={v}")
+    sh("incus", "config", "device", "set", c, "eth0", f"security.mac_filtering={v}", f"security.ipv4_filtering={v}")
     time.sleep(2)
+
+def ip6_drops():
+    """packets counted by bridge isolate's IPv6 drop (its first forward rule)"""
+    import re
+    m = re.search(r"ether type ip6 counter packets (\d+) bytes \d+ drop", sh("nft", "list", "chain", "bridge", "isolate", "forward"))
+    return int(m.group(1)) if m else -1
 
 def round_(name, can_n, targets, fr, expect_spoof):
     seen = []
@@ -140,6 +147,8 @@ def round_(name, can_n, targets, fr, expect_spoof):
         return
     for label, _, where, m in fr:
         got = any(v == targets[where]["veth"] and m in f for v, f in seen)
+        if label.startswith("IPv6"):
+            continue   # bridge isolate's job, both rounds: checked by its counter (main)
         if label == "own":
             say(got, f"{name}: the canary's own frame reaches {where} (the sniffer sees)")
         elif expect_spoof:
@@ -155,7 +164,7 @@ def main():
     www = nic(names["www"]); tgt = nic(names["logmon"])
     znc = nic(names["znc"]) if inst(names["znc"]) else None
     bot = nic(names["bot"]) if inst(names["bot"]) else None
-    want = {k: can["dev"].get(f"security.{k}_filtering") for k in ("mac", "ipv4", "ipv6")}
+    want = {k: can["dev"].get(f"security.{k}_filtering") for k in ("mac", "ipv4")}
     say(all(v == "true" for v in want.values()), f"{can_n}: filters as 07-roles left them: {want}")
     targets = {"logmon": tgt}
     if znc:
@@ -166,13 +175,25 @@ def main():
         round_("filters off", can_n, targets, fr, True)
     finally:
         set_filters(can_n, True)
+    d0 = ip6_drops()
+    seen6 = []
     round_("filters on", can_n, targets, fr, False)
+    d1 = ip6_drops()
+    # IPv6: bridge isolate's first rule drops it whatever the NIC filters say: its counter rose by
+    # the 3 copies sent (positive evidence), and logmon's veth never saw the marker (round_ above
+    # skipped it; looked at here with a fresh sniff of the same send)
+    v6 = [f for f in fr if f[0].startswith("IPv6")]
+    t = threading.Thread(target=sniff, args=([tgt["veth"]], 4, seen6)); t.start(); time.sleep(0.5)
+    subprocess.run(["incus", "exec", can_n, "--", "python3.13", "-c", SENDER, v6[0][1].hex()], capture_output=True)
+    t.join(); d2 = ip6_drops()
+    say(d0 >= 0 and d1 - d0 >= 3 and d2 - d1 >= 3 and not any(v6[0][3] in f for _, f in seen6),
+        f"IPv6 from the canary: dropped by bridge isolate's IPv6 rule (counter {d0} -> {d1} -> {d2}), never at logmon")
     # the private ircbot bridge: config on both NICs, and Incus's bridge filter has their veths
     if bot and inst("ircbot-fetch"):
         rs = sh("nft", "list", "ruleset")
         for c, d in (("ircbot", "eth1"), ("ircbot-fetch", "eth0")):
             n = nic(c, d)
-            keys = all(n["dev"].get(f"security.{k}_filtering") == "true" for k in ("mac", "ipv4", "ipv6"))
+            keys = all(n["dev"].get(f"security.{k}_filtering") == "true" for k in ("mac", "ipv4"))
             say(keys and n["veth"] in rs and n["mac"] in rs,
                 f"{c} {d} (private bridge): filtering on, Incus's ruleset filters {n['veth']} to {n['mac']}")
 

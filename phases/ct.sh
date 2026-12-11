@@ -58,14 +58,15 @@ ct_ensure() {
 }
 
 # C DEV: anti-spoofing on a container NIC (operator decision 2026-12-11): Incus drops what the
-# container sends from any MAC but the NIC's own (mac_filtering), any IPv4 source but its
-# ipv4.address (ipv4_filtering; also its ARP), and any IPv6 but its own (ipv6_filtering: with
-# ipv6.address none on our bridges, no IPv6 at all). Every NIC has a fixed ipv4.address, which
-# ipv4_filtering needs. Set live (Incus re-applies its bridge filter at once).
+# container sends from any MAC but the NIC's own (mac_filtering) and any IPv4 source but its
+# ipv4.address (ipv4_filtering; also its ARP). Every NIC has a fixed ipv4.address, which
+# ipv4_filtering needs. IPv6: Incus's ipv6_filtering needs br_netfilter (it would send bridged
+# traffic through the inet chains), so bridge isolate drops every IPv6 frame between containers
+# instead (templates/host/etc/nftables-isolate.nft). Set live (Incus re-applies its filter).
 # docs/security.md#anti-spoofing; checked by 30-containers and 65-roles, lab/test-antispoof.sh.
 ct_nic_filter() {
   local c=$1 dev=$2 k cur
-  for k in security.mac_filtering security.ipv4_filtering security.ipv6_filtering; do
+  for k in security.mac_filtering security.ipv4_filtering; do
     cur=$(incus config device get "$c" "$dev" "$k" 2>/dev/null || true)
     if [[ $cur == true ]]; then unchanged "$c: $dev $k"
     else incus config device set "$c" "$dev" "$k=true" >/dev/null || fail "$c: $dev $k=true"; changed "$c: $dev $k=true"; fi

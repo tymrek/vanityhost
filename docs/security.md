@@ -44,7 +44,7 @@ external dead-man checks, and off-box age-sealed backups for a clean rebuild.
 | **Default-deny manifest role egress & DB socket invariant** | `lib/roles.py`, `lib/mroles.py`, `03-firewall`, `07-roles` (`egress.mode = "none"` default; no NAT on private bridges; no DB TCP port beyond loopback) | `tools/test-roles.py`, `tests/passive/65-roles.sh`, `lab/test-roles-pair.sh`, `lab/test-role-updates.sh` |
 | **`NoNewPrivileges` in containers** ([details](#nonewprivileges-in-containers)) | `lib/render.py` (`zzzz-sandbox.conf` drop-in sorting after `zzz-lxc-service.conf`): manifest roles' strict units, defcon, znc, and since 2026-12-11 caddy, named and rsyslog in every container; `06-logmon`, `07-roles` restart the unit so it takes effect | `tests/passive/65-roles.sh`, `tests/passive/30-containers.sh` (live `/proc/<pid>/status` `NoNewPrivs: 1`) |
 | **No resolver in manifest role containers** (2026-12-11; [details](#role-container-resolver)) | `07-roles` (`mrole_resolver`: `systemd-resolved` and its sockets masked, a static `/etc/resolv.conf`: eth0's bridge `dnsmasq` only with `egress.allow_dns_host`, otherwise no nameserver) | `tests/passive/65-roles.sh` (`resolver`: masked, inactive, a plain file, the expected nameserver, no `:53` listener) |
-| **Anti-spoofing on every container NIC** (2026-12-11; [details](#anti-spoofing)) | `phases/ct.sh` `ct_nic_filter` from `ct_ensure`, `07-roles` (`mrole_nic`, honey, canary): Incus `security.mac_filtering`, `ipv4_filtering`, `ipv6_filtering` | `tests/passive/30-containers.sh` (every NIC), `lab/test-antispoof.sh` (forged IPv4, MAC, ARP and IPv6 from the canary: arrive with the filters off, dropped with them on) |
+| **Anti-spoofing on every container NIC** (2026-12-11; [details](#anti-spoofing)) | `phases/ct.sh` `ct_nic_filter` from `ct_ensure`, `07-roles` (`mrole_nic`, honey, canary): Incus `security.mac_filtering`, `ipv4_filtering`; `03-firewall` `bridge isolate` drops all IPv6 between containers | `tests/passive/30-containers.sh` (every NIC), `lab/test-antispoof.sh` (forged IPv4, MAC, ARP and IPv6 from the canary: arrive with the filters off, dropped with them on) |
 | **Secrets handling & `0600` defaults** | `lib/roles.py` (default `0600` service-owned, world bits always refused), `tools/check-private.py`, `.githooks/*`, `tools/golden-diff.py` secret masking | `tools/security-gate.sh`, `tools/test-golden-diff-mask.py`, `tools/test-roles.py` |
 | **Source-bound log alerting & forgery resistance** | `06-logmon` (`srchost.json`), `08-defcon` (`defcon 0.8.2` `HOST_PROGRAMS` + `SERVICE_PROGRAMS` bindings, `log-forgery`, and the `unknown-log-program` rename guard) | `tests/passive/40-logging.sh`, `tests/passive/50-defcon.sh` (a trusted name from the wrong sender FAILs), `tools/role-rule-samples.py`, `tests/coverage/coverage.sh`, `tests/active/redteam.sh` (F1, F3) |
 | **Internal canary & public honeypot** | `07-roles` (`canary` mandatory on `backnet`, `honey` optional on `honeynet`; hash-locked OpenCanary venv; no egress; neutralised pip cache) | `tests/passive/60-services.sh`, `tests/passive/70-fingerprint.sh`, `tests/active/redteam.sh` |
@@ -77,22 +77,24 @@ unit when they install the drop-in. The self-test reads each process's own `NoNe
 ### Anti-spoofing on container NICs
 
 The firewall trusts source addresses: `bridge isolate` pairs, logmon's naming of senders
-(`srchost.json`), the canary's rules. Since 2026-12-11 every container NIC has Incus's three
-filters, so a compromised container can't send as another:
+(`srchost.json`), the canary's rules. Since 2026-12-11 every container NIC has Incus's MAC and
+IPv4 filters, and the bridge table drops all IPv6 between containers, so a compromised container
+can't send as another:
 
 | Filter | Drops |
 |---|---|
 | `security.mac_filtering` | frames from any MAC but the NIC's own (`hwaddr`) |
 | `security.ipv4_filtering` | IPv4 from any source but the NIC's fixed `ipv4.address`, and ARP claiming another address |
-| `security.ipv6_filtering` | IPv6 from any address but the NIC's own; with `ipv6.address=none` on our bridges, all IPv6 |
+| `bridge isolate`'s first rule, `ether type ip6 counter drop` | **every** IPv6 frame between containers, on every bridge (none has IPv6). Incus's `security.ipv6_filtering` would need the `br_netfilter` module, which sends bridged traffic through the `inet` chains and would undo the firewall's design (same-bridge traffic is filtered in the `bridge` table only); the rule is stricter anyway: it allows no IPv6 at all |
 
 Layers on a pair: the topology (`bridge isolate`), the filters (the source of a pair rule is
 real), and, across a trust boundary, mTLS (developer guide, Operator Policy 2). honey and the
 canary drop the filters only while they install packages on a dynamic address, with
 OpenCanary stopped. Tested: `tests/passive/30-containers.sh` (every NIC, from Incus's expanded
-config) and `lab/test-antispoof.sh` (the canary forges IPv4 from www's and the ircbot bot's
-addresses, a frame from www's MAC, an ARP reply claiming www's address and IPv6; with its
-filters off they arrive, which proves the test can see a spoof; with them on, none does).
+config; the IPv6 rule first in the loaded chain) and `lab/test-antispoof.sh` (the canary forges
+IPv4 from www's and the ircbot bot's addresses, a frame from www's MAC and an ARP reply claiming
+www's address: with its filters off they arrive, which proves the test can see a spoof; with them
+on, none does. Its IPv6 frame raises the IPv6 rule's counter and never reaches logmon).
 
 <a id="role-container-resolver"></a>
 ### Role containers: no local resolver

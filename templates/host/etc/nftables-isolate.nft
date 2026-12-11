@@ -9,6 +9,11 @@ delete table bridge isolate
 table bridge isolate {
   chain forward {
     type filter hook forward priority filter; policy accept;
+    # no IPv6 between containers on any bridge (none has IPv6): the IPv6 half of the NIC
+    # anti-spoofing (2026-12-11). Incus's security.ipv6_filtering needs br_netfilter, which would
+    # send bridged traffic through the inet chains; this rule needs nothing. Counted: the red
+    # team (lab/test-antispoof.sh) reads the counter. docs/security.md#anti-spoofing
+    ether type ip6 counter drop
     @@{isolate_private}
     meta ibrname != "@@{backnet_bridge}" accept
     ether type arp accept

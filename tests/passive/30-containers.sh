@@ -55,7 +55,8 @@ for r in "${nnp_rows[@]}"; do
 done
 expect "${#nnp_rows[@]}" "NoNewPrivileges in the core containers"
 # 2026-12-11: anti-spoofing on every NIC of every container (core and manifest roles):
-# mac_filtering, ipv4_filtering, ipv6_filtering (docs/security.md#anti-spoofing)
+# mac_filtering and ipv4_filtering (Incus), and bridge isolate's IPv6 drop in the loaded
+# ruleset (docs/security.md#anti-spoofing)
 mark
 nics=$(incus query /1.0/instances?recursion=1 2>/dev/null | python3 -I -c '
 import json, sys
@@ -64,16 +65,20 @@ for i in json.load(sys.stdin):
         continue
     for d, v in sorted(i["expanded_devices"].items()):
         if v.get("type") == "nic":
-            k = [x for x in ("mac", "ipv4", "ipv6") if v.get(f"security.{x}_filtering") != "true"]
+            k = [x for x in ("mac", "ipv4") if v.get(f"security.{x}_filtering") != "true"]
             print(i["name"], d, v.get("network", "?"), ",".join(k) or "-")' 2>/dev/null)
 n=0
 while read -r c d net miss; do
   [[ -n $c ]] || continue
   n=$((n + 1))
-  [[ $miss == - ]] && ok "$c: $d ($net) mac, ipv4 and ipv6 filtering on" || bad "$c: $d ($net) filtering off for: $miss (07-roles: ct_nic_filter)"
+  [[ $miss == - ]] && ok "$c: $d ($net) mac and ipv4 filtering on" || bad "$c: $d ($net) filtering off for: $miss (07-roles: ct_nic_filter)"
 done <<<"$nics"
 [[ $n -gt 0 ]] || bad "no container NIC listed: the anti-spoofing check proved nothing"
-expect "$(grep -c . <<<"$nics")" "anti-spoofing on container NICs"
+# the first rule of bridge isolate's forward chain drops every IPv6 frame between containers
+first=$(nft list chain bridge isolate forward 2>/dev/null | grep -vE '^\s*(#|$|table|chain|type|\})' | head -n 1 | sed 's/^\s*//; s/packets [0-9]* bytes [0-9]*/packets N bytes N/')
+[[ $first == "ether type ip6 counter packets N bytes N drop" ]] && ok "bridge isolate: every IPv6 frame between containers dropped (first rule, counted)" ||
+  bad "bridge isolate's first forward rule is '$first', not the IPv6 drop"
+expect "$(( $(grep -c . <<<"$nics") + 1 ))" "anti-spoofing on container NICs"
 mark
 for u in incus-user.socket incus-user.service; do
   [[ $(systemctl is-enabled "$u" 2>/dev/null) == masked ]] && ok "$u masked" || bad "$u not masked"
