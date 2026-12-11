@@ -133,7 +133,17 @@ unit_enable_now() {
     unchanged "$u enabled and active"
     return 1
   fi
-  systemctl enable --now "$u" >/dev/null 2>&1 || fail "systemctl enable --now $u"
+  local out
+  if ! out=$(systemctl enable --now "$u" 2>&1); then
+    # what it said, and the unit's state: a FAIL that says why (M1 2026-12-10: auditd, no reason given)
+    en=$(systemctl is-enabled "$u" 2>/dev/null || true); ac=$(systemctl is-active "$u" 2>/dev/null || true)
+    if [[ $en == enabled && $ac == active ]]; then
+      say "systemctl enable --now $u returned an error, but $u is enabled and active: $(tail -n 2 <<<"$out" | tr '\n' ' ')"
+    else
+      journalctl -u "$u" -n 10 --no-pager >&2 || true
+      fail "systemctl enable --now $u ($en/$ac): $(tail -n 3 <<<"$out" | tr '\n' ' ')"
+    fi
+  fi
   changed "$u enabled and started (was: $en/$ac)"
   return 0
 }

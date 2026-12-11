@@ -54,6 +54,7 @@ if [[ ${1:-} != --no-restore ]]; then
   "${LAB[@]}" restore r15-defcon082 2>&1 | grep -v '%' || true
 fi
 "${LAB[@]}" push > /dev/null
+"$HERE/lab-defcon.sh" > /dev/null   # the pinned defcon: 08-defcon below installs it (50-defcon's checks)
 for a in apply confirm; do
   run phases/03-firewall.sh -c lab/lab.toml "$a" > "$SCR/fw-$a.log" 2>&1 ||
     { bad "03-firewall $a: $(grep FAIL "$SCR/fw-$a.log" | tail -n 2 | tr '\n' ' ')"; finish "test-backnet-snat"; }
@@ -82,18 +83,27 @@ declare -A IPOF=([$VH_CT_WWW]=$VH_ROLES_WWW_BACKNET_IP [$VH_CT_NS]=$VH_ROLES_NS_
 if ! phases/05-incus.sh -c "$CFG" apply > /root/snat-05.log 2>&1; then
   say bad "05-incus: $(grep FAIL /root/snat-05.log | tail -n 2 | tr '\n' ' ')"; exit 0
 fi
+phases/08-defcon.sh -c "$CFG" apply > /root/snat-08.log 2>&1 ||
+  say bad "08-defcon: $(grep FAIL /root/snat-08.log | tail -n 2 | tr '\n' ' ')"
 v="$(incus network get "$BB" ipv4.nat)|$(incus network get "$BB" ipv4.dhcp.ranges)"
 [[ $v == "false|$VH_BACKNET_DHCP_RANGE" ]] && say ok "bridge $BB: ipv4.nat=false, DHCP pool $VH_BACKNET_DHCP_RANGE" || say bad "bridge $BB: $v"
-m=$(nft list table inet incus 2>/dev/null | grep -c masquerade || true)
-[[ $m -eq 0 ]] && say ok "Incus's masquerade for the backnet is gone" || say bad "Incus still masquerades ($m rule(s))"
+# Incus's bridge-wide NAT is a masquerade from the bridge's subnet; its network forwards keep
+# hairpin rules (ip saddr X ip daddr X: a container reaching its own forwarded address), which
+# aren't the bridge's NAT and stay (round 11 counted those 11 as a failure)
+all=$(nft list table inet incus 2>/dev/null | grep masquerade || true)
+hp=$(grep -cE 'ip saddr ([0-9.]+) ip daddr \1 ' <<<"$all" || true)
+m=$(grep -vE 'ip saddr ([0-9.]+) ip daddr \1 ' <<<"$all" | grep -c masquerade || true)
+[[ -n $(nft list table inet incus 2>/dev/null) && $m -eq 0 ]] &&
+  say ok "Incus's masquerade for the backnet is gone ($hp hairpin rule(s) for its forwards remain)" ||
+  say bad "Incus still masquerades ($m non-hairpin rule(s)): $(grep -vE 'ip saddr ([0-9.]+) ip daddr \1 ' <<<"$all" | head -n 2 | tr -s ' ' | tr '\n' ';')"
 s=$(nft list chain ip edge_nat postrouting | grep -c "snat to $HOSTIP" || true)
 [[ $s -ge 1 ]] && say ok "edge_nat: snat to the host's uplink address loaded" || say bad "edge_nat: no snat to $HOSTIP"
 
-# observers after srcnat (priority 500): per egress container translated / untranslated on the
+# observers after srcnat (a filter chain, priority 500: every packet, with its translated source): per egress container translated / untranslated on the
 # uplink; anything from the backnet translated on any other interface
 obs="table ip vhobs {
   chain post {
-    type nat hook postrouting priority 500; policy accept;"
+    type filter hook postrouting priority 500; policy accept;"   # filter, not nat: a nat chain sees no packet after edge_nat's snat
 for c in "${EG[@]}"; do
   obs+="
     ct original ip saddr ${IPOF[$c]} ip saddr $HOSTIP oifname \"$PUBIF\" counter comment \"xlat-$c\"
