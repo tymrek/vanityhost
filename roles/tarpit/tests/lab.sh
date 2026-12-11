@@ -26,9 +26,9 @@ cd "$ROOT"
 run() { "${LAB[@]}" run "$@"; }
 SCR=$(mktemp -d)
 trap 'rm -rf -- "$SCR"' EXIT
-BIN=${TARSSH_BIN:-$HOME/Rust/tarssh/target/release/tarssh}
+BIN=${TARSSH_BIN:-$ROOT/build/tarssh-v0.7.6-vh.1.bin}   # tools/build-tarssh.sh
 WANT=$(python3 -I -c 'import tomllib; m = tomllib.load(open("roles/tarpit/manifest.toml", "rb")); print(m["artefacts"][0]["sha256"]["x86_64"])')
-[[ -x $BIN && $(sha256sum < "$BIN" | cut -d' ' -f1) == "$WANT" ]] || { echo "no tarssh binary with the manifest's sha256 at $BIN (TARSSH_BIN=…)" >&2; exit 2; }
+[[ -x $BIN && $(sha256sum < "$BIN" | cut -d' ' -f1) == "$WANT" ]] || { echo "no tarssh binary with the manifest's sha256 at $BIN (run tools/build-tarssh.sh, or TARSSH_BIN=…)" >&2; exit 2; }
 
 hr "1. crash: the config, render, firewall"
 python3 -I lab/mkconfig.py > /dev/null
@@ -38,7 +38,7 @@ cat >> "$SCR/tarpit.toml" <<'EOF'
 [roles.tarpit]
 enabled     = true
 honeynet_ip = "10.110.20.225"
-binary_file = "/usr/local/lib/vanityhost/tarssh-0.7.5-vh.1"
+binary_file = "/usr/local/lib/vanityhost/tarssh-0.7.6-vh.1"
 EOF
 r=$(python3 -I lib/config.py check "$SCR/tarpit.toml" 2>&1 | grep -E 'roles-manifest' || true)
 [[ $r == PASS* ]] && ok "config check: ${r//$'\t'/ }" || bad "config check: ${r:-no row}"
@@ -53,7 +53,7 @@ fi
 "${LAB[@]}" push > /dev/null
 "$ROOT/lab/lab-defcon.sh" > /dev/null
 "$ROOT/lab/lab-put.sh" "$SCR/tarpit.toml" /root/tarpit.toml > /dev/null
-"$ROOT/lab/lab-put.sh" "$BIN" /usr/local/lib/vanityhost/tarssh-0.7.5-vh.1 0755 > /dev/null
+"$ROOT/lab/lab-put.sh" "$BIN" /usr/local/lib/vanityhost/tarssh-0.7.6-vh.1 0755 > /dev/null
 for a in apply confirm; do
   run phases/03-firewall.sh -c /root/tarpit.toml "$a" > "$SCR/fw-$a.log" 2>&1 ||
     { bad "03-firewall $a: $(grep FAIL "$SCR/fw-$a.log" | tail -n 2 | tr '\n' ' ')"; finish "tarpit-lab"; }
@@ -77,6 +77,10 @@ rot=$(python3 -I -c 'import json,sys; print(" ".join(map(str, json.load(open(sys
 set_ports=$(nft list set ip edge_nat tarpit_ports | tr -cs '0-9' ' ')
 miss=""; for p in 22 2222 22222 $rot; do [[ " $set_ports " == *" $p "* ]] || miss+="$p "; done
 [[ -z $miss ]] && say ok "the firewall's set has the fixed and rotating ports" || say bad "missing from tarpit_ports: $miss"
+# addendum 8 §4: tarssh's own SANDBOX line, Landlock fully enforced (the lab kernel has it)
+sb=$(incus exec tarpit -- journalctl -u tarpit.service -b --no-pager -o cat 2>/dev/null | grep -m1 '^SANDBOX ' || true)
+[[ $sb == *" landlock=FullyEnforced "* && $sb == *" seccomp="* && $sb != *"seccomp=off"* ]] && say ok "tarssh: $sb" ||
+  say bad "tarssh's sandbox line isn't landlock=FullyEnforced with seccomp on: '${sb:-none}'"
 phases/07-roles.sh -c "$CFG" apply > /root/tp-07b.log 2>&1; ch=$(grep -E ' changed ' /root/tp-07b.log | grep -i tarpit || true)
 [[ -z $ch ]] && say ok "a second 07-roles: 0 changed for the tarpit" || say bad "second 07-roles: $(head -n 3 <<<"$ch" | tr '\n' ' ')"
 phases/03-firewall.sh -c "$CFG" apply > /root/tp-03b.log 2>&1
@@ -93,7 +97,7 @@ ROT=""
 while IFS= read -r l; do
   case $l in "R ok "*) ok "${l#R ok }" ;; "R bad "*) bad "${l#R bad }" ;; "ROT "*) ROT=${l#ROT } ;; *) echo "    $l" ;; esac
 done < <(run bash /root/tp1.sh 2>&1)
-expect 6 "VM checks (install)"
+expect 7 "VM checks (install)"
 
 hr "2./3. crash: trapping and the exceptions"
 first_line() { timeout 15 bash -c "exec 3<>/dev/tcp/$1/$2 && head -n 1 <&3" 2>/dev/null | tr -d '\r' | cut -c1-60 || true; }

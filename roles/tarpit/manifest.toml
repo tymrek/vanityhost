@@ -53,12 +53,14 @@ shell = "/usr/sbin/nologin"
 [[artefacts]]
 name            = "tarssh"
 kind            = "binary"
-version         = "0.7.5-vh.1"
+version         = "0.7.6-vh.1"
 install_path    = "/usr/local/bin/tarssh"
 host_source_key = "roles.tarpit.binary_file"
-pinned_date     = "2026-12-10"
-# Built from ~/Rust/tarssh tag v0.7.5-vh.1 (commit 2a32c24, max GLIBC_2.34, Debian 13 compatible).
-sha256          = { x86_64 = "7f63d6f4f2ba86112dee57f687153f2a802b16c795b8a75a6a1c7029fb050d67" }
+pinned_date     = "2026-12-11"
+# tools/build-tarssh.sh: a fresh clone of the fork's tag v0.7.6-vh.1 (commit d7e8fff), --locked,
+# source paths remapped (the same sha256 from any checkout path); max GLIBC_2.34, Debian 13 compatible.
+# (The tag's Cargo.toml still says 0.7.5-vh.1, so `tarssh --version` prints that.)
+sha256          = { x86_64 = "db95b516066f516f1dd26291624cc99d96fcc87fa9b3c994a1efa13a3521cb6b" }
 
 [logging]
 forward   = true

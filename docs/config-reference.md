@@ -567,7 +567,7 @@ Disabled by default (`[roles.ircbot].enabled = false`).
 ## roles-tarpit
 
 Optional SSH tarpit decoy (`roles/tarpit/manifest.toml`, `kind = "decoy"`). Runs the pinned
-`tarssh` binary (`v0.7.5-vh.1`) in a single container on `honeynet` with no NAT, no egress,
+`tarssh` binary (`v0.7.6-vh.1`, built by `tools/build-tarssh.sh`) in a single container on `honeynet` with no NAT, no egress,
 no DNS to the host (`SR-16`), no backup, `rebuild-only` apt strategy, strict systemd
 sandboxing, and `tarssh`'s built-in Landlock + seccomp sandbox (`--linux-sandbox strict`).
 
@@ -578,7 +578,7 @@ Table: `[roles.tarpit]` in `config.toml`.
 | `enabled` | `bool` | `false` | Enable the tarpit container. |
 | `name` | `str` | `"tarpit"` | Container name (also its hostname and `logmon` sender name). |
 | `honeynet_ip` | `ipv4` | (required) | Static IPv4 inside `[honeynet].cidr` (distinct from `[roles.honey].honeynet_ip`). |
-| `binary_file` | `str` | (required) | Host path to the pinned `tarssh` binary (`v0.7.5-vh.1`; verified against the manifest SHA-256). |
+| `binary_file` | `str` | (required) | Host path to the pinned `tarssh` binary (`v0.7.6-vh.1` from `tools/build-tarssh.sh`; verified against the manifest SHA-256). |
 | `max_clients` | `int` | `1024` | Maximum concurrent trapped clients passed to `tarssh --max-clients`. |
 | `delay_ms` | `int` | `10000` | Milliseconds between banner lines (`tarssh --delay-ms`, 10 s default). |
 | `write_timeout` | `int` | `30` | Per-client write timeout in seconds (`tarssh --timeout`). |
