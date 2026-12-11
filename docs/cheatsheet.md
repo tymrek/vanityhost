@@ -107,6 +107,7 @@ only these, through vh-view).
 | `sudo phases/11-backup.sh -c config.toml apply` | (host) the export timer, the pull user, the sealed export (`[backup].enabled`) |
 | `sudo phases/11-backup.sh -c config.toml export` · `status` | (host) export now · timer, current export, recipients |
 | `journalctl -t vh-backup-export -n 5` | (host) the last exports: `ok …` or `FAILED <part>: …` |
+| `python3 -m json.tool /etc/vanityhost/backup-roles.json` | (host) what the export takes from each manifest role: paths, database dump, `[[secrets]]` host files (`vh-backup-roles`) |
 | `tools/install-backup.sh --name NAME [--yubikey] [--enable]` | (puller) install vh-backup + the pinned restic for this architecture (your user, no sudo) |
 | `vh-backup --config ~/.config/vh-backup/NAME.toml init` · `run` · `status` | (puller) create the repository (and the copy) · pull and store now · the last good run, error, check |
 | `vh-backup --config … restore --to /tmp/r [--snapshot ID] --secrets IDENTITY` | (puller) restore and check a snapshot; with an identity (YubiKey stub or paper key file) decrypt the secrets into `/tmp/r/secrets` |
@@ -114,7 +115,7 @@ only these, through vh-view).
 | `age-plugin-yubikey --list` | (workstation, YubiKey in) the YubiKey's recipient for `[backup].recipients_file` |
 | `sudo phases/restore.sh -c CONFIG files --from DIR` | (new server, before install.sh) the config files and host secrets back |
 | `sudo phases/restore.sh -c CONFIG apply --from DIR` | (after install.sh) site, Caddy data, zone (serial raised), ZNC, alerts file, summaries |
-| `python3 -I components/backup/test_backup.py` · `lab/test-backup.sh` | the offline tests · the lab cases |
+| `python3 -I components/backup/test_backup.py` · `lab/test-backup.sh` · `roles/ircbot/tests/backup.sh` | the offline tests · the lab cases · a manifest role's files and SQLite database |
 | `python3 -I lib/roles.py check [NAME]` · `list` | validate the role manifests (roles/*/manifest.toml; `_template` for the skeleton) · their install order |
 | `tools/new-role NAME [--public] [--db E] [--nesting R] [--apparmor] [--dry-run]` | a new role from roles/_template; prints its TODO list ([role-developer-guide.md](role-developer-guide.md)) |
 | `VH_TEST_DEFCON_TOML=build/r/logmon/etc/defcon/defcon.toml python3 -I tools/test-roles.py` | the manifest validator, new-role and the rule-sample replay (offline; needs a built defcon and a render) |
