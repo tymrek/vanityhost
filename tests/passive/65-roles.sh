@@ -65,7 +65,7 @@ for m in d["roles"]:
         def row(*a):
             print("\x1f".join([a[0], n, ct] + [str(x) for x in a[1:]]))
         row("nesting", "1" if ns["enabled"] else "0", ns.get("runtime", ""))
-        row("resolver")
+        row("resolver", "1" if net["egress"]["allow_dns_host"] else "0")
         row("rsyslognnp")
         decoy_ports = [str(p["port"]) for p in net["ports"]["listen"] if m["kind"] == "decoy"]
         row("dbport", ",".join(decoy_ports))
@@ -115,9 +115,12 @@ while IFS=$'\x1f' read -r kind role c a b c_ <&3; do   # fd 3: incus exec reads 
       # 2026-12-11: no systemd-resolved, a static resolv.conf naming eth0's bridge address
       net=$(incus query "/1.0/instances/$c" 2>/dev/null | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["expanded_devices"]["eth0"]["network"])' 2>/dev/null || true)
       ns=$(incus network get "${net:-none}" ipv4.address 2>/dev/null | cut -d/ -f1)
+      # allow_dns_host (a): the bridge's dnsmasq; otherwise no nameserver line at all
+      if [[ $a == 1 ]]; then want="masked inactive file nameserver $ns 0 "; [[ -n $ns ]] || want=unknown-bridge
+      else want="masked inactive file 0 "; fi
       r=$(incus exec "$c" -- sh -c 'systemctl is-enabled systemd-resolved.service; systemctl is-active systemd-resolved.service; [ -L /etc/resolv.conf ] && echo symlink || echo file; grep -E "^nameserver" /etc/resolv.conf; ss -Hlnu | grep -c ":53 " || true' 2>/dev/null | tr '\n' ' ')
-      [[ -n $ns && $r == "masked inactive file nameserver $ns 0 " ]] && ok "$c: systemd-resolved masked, /etc/resolv.conf static (nameserver $ns, $net), no :53 listener" ||
-        bad "$c: resolver not as required (resolved masked, static resolv.conf to ${ns:-?}): '$r'" ;;
+      [[ $r == "$want" ]] && ok "$c: systemd-resolved masked, /etc/resolv.conf static ($( [[ $a == 1 ]] && echo "nameserver $ns, $net" || echo "no nameserver: allow_dns_host false")), no :53 listener" ||
+        bad "$c: resolver not as required: '$r', want '$want'" ;;
     dbport)
       out=$(incus exec "$c" -- sh -c 'ss -Hltn && echo END' 2>/dev/null || true)
       if [[ $out != *END ]]; then bad "$c: ss didn't run"; continue; fi
