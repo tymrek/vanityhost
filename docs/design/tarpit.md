@@ -1,30 +1,8 @@
 # Tarpit role (`roles/tarpit`)
 
-## What the tarpit is for — and what it is not
+## What the tarpit is for, and what it is not
 
-*(Ready to include in `docs/security.md` once `neon/docs` is merged.)*
-
-The tarpit (`roles/tarpit`, running `tarssh`) exists for two narrow purposes:
-
-1. **Waste scanners' time.** Automated SSH scanners connecting to unused public addresses on
-   ports `22`, `2222`, `22222`, and a weekly rotating set of unprivileged ports receive an
-   endless trickle of randomized non-SSH banner lines (`--banner random`, one line every 10 s),
-   tying up scanner workers at near-zero CPU and memory cost.
-2. **Cheap ambient signal.** `tarssh` emits compact key-value `CLOSE` records (`host`, `port`,
-   `laddr`, `lport`, `time`, `bytes`, `reason`) forwarded to `logmon` and summarized once a
-   day in `vh-digest` (clients trapped, longest trapped time, and top source prefix or ASN
-   when present in the data).
-
-What the tarpit is **not**:
-
-- **Not an intrusion detection system.** Hitting the tarpit proves only that an internet
-  scanner probed a public address. High-confidence detection lives in the internal `canary`,
-  AIDE/auditd (`14-integrity`), `HONEY-OUT`/`HONEY-IN` firewall drops, and `defcon`.
-- **Never pages.** All `tarssh` traffic is **DEFCON 5**. A `tarpit.service` crash loop is
-  **DEFCON 3** (notable, batched). Only a containment breach (`HONEY-OUT:` or `HONEY-IN:`
-  from the host kernel) pages at **DEFCON 2**.
-- **Not fingerprinted.** `tarssh --banner random` sends randomized printable ASCII lines
-  never starting with `SSH-`, avoiding any static vanityhost banner fingerprint.
+In `docs/security.md#the-tarpit-what-it-is-for-and-what-it-is-not` (folded in 2026-12-10).
 
 ## Container isolation and sizing
 
