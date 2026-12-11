@@ -21,10 +21,10 @@ run test -f /root/ircbot.toml || { bad "no /root/ircbot.toml in the VM: run role
 
 hr "1. 07-roles with ct_nic_filter; the self-test's check"
 mark
-run sh -c 'cd /root/vanityhost && phases/07-roles.sh -c /root/ircbot.toml apply > /root/as-07.log 2>&1' &&
+run sh -c 'phases/07-roles.sh -c /root/ircbot.toml apply > /root/as-07.log 2>&1' &&
   ok "07-roles apply" || bad "07-roles apply: $(run grep FAIL /root/as-07.log | tail -n 3 | tr '\n' ' ')"
 echo "    07-roles set $(run grep -c 'filtering=true' /root/as-07.log || true) filter key(s)"
-run sh -c 'cd /root/vanityhost && phases/10-selftest.sh -c /root/ircbot.toml apply --report-only > /root/as-st.log 2>&1' || true
+run sh -c 'phases/10-selftest.sh -c /root/ircbot.toml apply --report-only > /root/as-st.log 2>&1' || true
 p=$(run grep -c 'filtering on' /root/as-st.log || true); f=$(run grep -cE 'FAIL.*(filtering off|anti-spoofing)' /root/as-st.log || true)
 [[ $p -ge 7 && $f -eq 0 ]] && ok "10-selftest (30-containers): $p NIC(s) with mac/ipv4/ipv6 filtering, none without" ||
   bad "10-selftest: $p NIC(s) filtered; $(run grep -E 'FAIL.*(filtering off|anti-spoofing)' /root/as-st.log | head -n 3 | tr '\n' ' ')"
