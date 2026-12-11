@@ -1,6 +1,6 @@
 # vanityhost — status
 
-Last updated: 2026-12-11 (rounds 12-14). Plan and rules: `CLAUDE.md`. Reference system: `~/cluster_docs/`
+Last updated: 2026-12-11 (rounds 12-21). Plan and rules: `CLAUDE.md`. Reference system: `~/cluster_docs/`
 (snapshot `configs/2026-11-29`, STATE.txt taken 2026-11-30T03:33Z).
 
 ## Done
@@ -1059,7 +1059,15 @@ VM on crash, which stays on 23.10 for now.
       (state 'RUNNING\nRUNNING'), passive.sh flags systemd-resolved's 127.0.0.53 stub in the ircbot
       container (allow or disable: a policy call), backup.sh's plaintext positive control greps bot.db while
       the row is likely still in the WAL, and one restore check doesn't print (8 of 9). v0.1 NOT pushed.
-    - **Local v0.1 = 0a446af** (origin/v0.1 = cb25867): backup-roles, test fixes, pkg_install, ircbot.
+    - **Rounds 16-21 (2026-12-11, operator decisions):** manifest role containers run no
+      systemd-resolved (static resolv.conf; none without allow_dns_host); NoNewPrivileges drop-ins for
+      caddy, named and rsyslog in every container; anti-spoofing on every container NIC (Incus MAC and
+      IPv4 filtering; IPv6: bridge isolate's first rule drops all of it, since Incus's ipv6_filtering
+      needs br_netfilter, which would send bridged traffic through the inet chains); the pair policy
+      amended (mTLS across a trust boundary); tarssh pinned at v0.7.6-vh.1 (tools/build-tarssh.sh,
+      reproducible). Lab: M1 ACCEPTED (af0a15d), ircbot lab 18/18, ircbot backup 22/22,
+      lab/test-antispoof.sh 16/16 (forged IPv4, MAC, ARP arrive with the filters off, none with them on).
+    - **v0.1 pushed** at this commit (was cb25867).
     - Branches: code/rsyslog-resume (forward action resumeInterval 2 s, max 30 s; uncommitted, lab
       numbers pending); code/tarpit (neon/tarpit merged; firewall half, random-seed rotation, logmon spool
       export, security.md section, log cap, roles/tarpit/tests/lab.sh; up to date with v0.1; NOT
