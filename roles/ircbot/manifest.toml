@@ -57,6 +57,8 @@ mode         = "sqlite"
 engine       = "sqlite3"
 path         = "/var/lib/ircbot/bot.db"
 dump_command = ["sqlite3", "-readonly", "/var/lib/ircbot/bot.db", ".dump"]
+# the dump on stdin, into a new file swapped in (the service is stopped by restore.sh)
+restore_command = ["sh", "-c", "set -e; f=/var/lib/ircbot/bot.db; rm -f \"$f.restore\"; sqlite3 \"$f.restore\"; chown --reference=\"$(dirname \"$f\")\" \"$f.restore\"; chmod 0600 \"$f.restore\"; rm -f \"$f-wal\" \"$f-shm\" \"$f-journal\"; mv -f \"$f.restore\" \"$f\""]
 
 [[containers.artefacts]]
 name            = "ircbot"

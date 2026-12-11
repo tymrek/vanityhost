@@ -365,3 +365,16 @@ restore will run, on arm64 too (as built: §11.3).
    its sha256 against apt's Packages entry and unpacks `age` and `age-keygen` into
    `lab/vbox/build/tools/age-deb/` for `lab-secrets.sh`, `test-backup.sh` and
    `test_backup.py` (decided 2026-12-03; the unpinned upstream binary is gone).
+
+## 12. Manifest roles (2026-12-10)
+
+`render` writes `/etc/vanityhost/backup-roles.json` (`lib/mroles.py backup_roles`): per enabled
+role with `[backup].enabled`, its containers and services, its `[backup].paths` (`config:` keys
+resolved), its database (`[database].dump_command`/`restore_command`, `[backup.db_dump]`) and
+the host files of its `[[secrets]]`. `vh-backup-export` calls `vh-backup-roles export`:
+plain paths and dumps under `roles/<role>/` (owner, group, mode in `meta.tsv`), sealed ones in
+`secrets-<role>.age` (built in memory, never on disk in plaintext; refused over 1 GiB). The
+`[[secrets]]` host files are sealed with the host's own (`HOST_SECRETS`). A database that
+doesn't exist yet is recorded as `db/<file>.absent`. `restore.sh apply` calls
+`vh-backup-roles restore`: what differs is put back, the services stopped around it; a
+second run changes nothing. Lab test: `roles/ircbot/tests/backup.sh`.

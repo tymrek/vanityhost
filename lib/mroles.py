@@ -388,6 +388,36 @@ def srchost(p):
     return {nic["ip"]: x["name"] for r in p["roles"] for x in r["units"] for nic in x["nics"]}
 
 
+def backup_roles(p, cfg):
+    """/etc/vanityhost/backup-roles.json (2026-12-10): what vh-backup-export and restore.sh do for
+    each enabled manifest role with [backup].enabled. paths: looked up in each of the role's
+    containers (a role-level list); db: the container with the database, its dump and restore
+    commands; host_secrets: the host files of its [[secrets]] (unless backup_exclude), sealed
+    with the host's own secrets."""
+    out = {"schema_version": 1, "roles": []}
+    for r in p["roles"]:
+        m = r["manifest"]
+        bk = m["backup"]
+        if not bk["enabled"]:
+            continue
+        units = [{"name": x["name"], "verify_units": [v for v in x["u"]["verify_units"] if v.endswith(".service")]}
+                 for x in r["units"]]
+        paths = []
+        for pt in bk["paths"]:
+            path = opt(cfg, pt["path"][7:]) if pt["path"].startswith("config:") else pt["path"]
+            paths.append({"path": str(path), "mode": pt["mode"], "optional": pt["optional"]})
+        db = None
+        for x in r["units"]:
+            d = x["u"]["database"]
+            if d["mode"] != "none" and bk["db_dump"]:
+                db = {"container": x["name"], "path": d["path"], "filename": bk["db_dump"]["filename"],
+                      "mode": bk["db_dump"]["mode"], "dump": d["dump_command"], "restore": d["restore_command"]}
+        hs = sorted({str(opt(cfg, sc["config_key"])) for x in r["units"] for sc in x["u"]["secrets"]
+                     if not sc["backup_exclude"] and opt(cfg, sc["config_key"])})
+        out["roles"].append({"role": r["name"], "units": units, "paths": paths, "db": db, "host_secrets": hs})
+    return out
+
+
 def install_json(p, cfg):
     """OUTDIR/roles-install.json: what 05-incus and 07-roles do for the manifest roles"""
     out = {"schema_version": 1, "bridges": p["bridges"], "roles": []}

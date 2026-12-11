@@ -890,7 +890,10 @@ def manifest(cfg, ctx, roles):
         add(h, "/etc/systemd/system/vh-wgcheck.timer", "host/etc/systemd/system/vh-wgcheck.timer")
     if g("backup.enabled", False):
         # 11-backup: the nightly export (docs/design/backup.md); its settings in backup.env
-        ctx.update(backup_schedule=g("backup.schedule", "02:30"))
+        ctx.update(backup_schedule=g("backup.schedule", "02:30"),
+                   backup_roles_json=json.dumps(mroles.backup_roles(ctx["_mplan"], cfg), indent=1, sort_keys=True))
+        add(h, "/etc/vanityhost/backup-roles.json", "host/etc/vanityhost/backup-roles.json")
+        add(h, "/usr/local/sbin/vh-backup-roles", "host/usr/local/sbin/vh-backup-roles", "0755")
         add(h, "/usr/local/sbin/vh-backup-export", "host/usr/local/sbin/vh-backup-export", "0755")
         add(h, "/usr/local/sbin/vh-backup-serve", "host/usr/local/sbin/vh-backup-serve", "0755")
         add(h, "/etc/systemd/system/vh-backup-export.service", "host/etc/systemd/system/vh-backup-export.service")

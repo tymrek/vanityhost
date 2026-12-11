@@ -129,7 +129,9 @@ env_file() {
     q VERSION "$ver"; q DEFCON_VERSION "${defv#defcon-}"; q DEFCON_SHA256 "${VH_DEFCON_BINARY_SHA256:-}"
     q CONFIG_COPY "$CONFIG_COPY"
     q CONFIG_FILES "$CONFIG_COPY /etc/wireguard/$VH_WIREGUARD_INTERFACE.conf ${VH_VIEWERS_AUTHORIZED_KEYS_FILE:-} ${VH_DEFCON_PULL_AUTHORIZED_KEYS_FILE:-} $PKEYS $RCP"
-    q HOST_SECRETS "$VH_WIREGUARD_PRIVATE_KEY_FILE ${VH_SECRETS_ZNC_CONFIG_FILE:-} ${VH_SECRETS_HONEY_CREDS_FILE:-}"
+    # plus the manifest roles' [[secrets]] host files (backup-roles.json: host_secrets)
+    q HOST_SECRETS "$VH_WIREGUARD_PRIVATE_KEY_FILE ${VH_SECRETS_ZNC_CONFIG_FILE:-} ${VH_SECRETS_HONEY_CREDS_FILE:-} $(python3 -I -c 'import json, sys
+print(" ".join(f for r in json.load(open(sys.argv[1]))["roles"] for f in r["host_secrets"]))' "$RENDER/host/etc/vanityhost/backup-roles.json")"
     q CT_WWW "$([[ " $VH_ROLES " == *" www "* ]] && echo "$VH_CT_WWW")"
     q CT_NS "$([[ " $VH_ROLES " == *" ns "* ]] && echo "$VH_CT_NS")"
     q CT_ZNC "$([[ " $VH_ROLES " == *" znc "* ]] && echo "$VH_CT_ZNC")"
@@ -171,6 +173,8 @@ do_apply() {
   local u=0 f
   install_file host /usr/local/sbin/vh-backup-export 0755 || true
   install_file host /usr/local/sbin/vh-backup-serve 0755 || true
+  install_file host /usr/local/sbin/vh-backup-roles 0755 || true
+  install_file host /etc/vanityhost/backup-roles.json 0644 || true
   for f in "${UNITS[@]}"; do install_file host "/etc/systemd/system/$f" 0644 && u=1; done
   [[ $u -eq 0 ]] || { systemctl daemon-reload; changed "systemd daemon-reload (vh-backup-export)"; }
   unit_enable_now vh-backup-export.timer || true

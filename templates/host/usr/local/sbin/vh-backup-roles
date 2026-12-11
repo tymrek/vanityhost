@@ -1,0 +1,268 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT OR Apache-2.0
+"""vh-backup-roles: the manifest roles' part of the backup (11-backup; docs/design/backup.md §9).
+
+usage: vh-backup-roles export NEWDIR RECIPIENTS      (vh-backup-export, as root)
+       vh-backup-roles restore FROM [SECRETS]       (phases/restore.sh apply, as root)
+
+Reads /etc/vanityhost/backup-roles.json (render: lib/mroles.py backup_roles), one entry per
+enabled manifest role with [backup].enabled:
+  paths  each [backup].paths entry, looked up in every container of the role
+         plain:  NEWDIR/roles/<role>/<container>/<path>, owner/group/mode in
+                 NEWDIR/roles/<role>/meta.tsv
+         sealed: in NEWDIR/secrets-<role>.age (a tar: <container>/<path>, meta.tsv)
+  db     [database].dump_command run in its container: db/<filename> in the same place
+         as its mode says (sealed by default). A database file that doesn't exist yet
+         (a fresh install) is recorded as db/<filename>.absent.
+Nothing sealed is ever written to disk in plaintext: the sealed tar is built in memory and
+piped to `age -R RECIPIENTS`. The roles' [[secrets]] host files are sealed with the host's
+own (11-backup's HOST_SECRETS).
+
+restore: for each role, what differs from the backup is put back (files with their owner,
+group and mode; the database through [database].restore_command, the dump on stdin), with
+the role's services stopped first and started after. Without SECRETS the sealed parts are
+skipped and said so. A second run changes nothing. Prints "changed: …" / "unchanged: …" /
+"note: …" lines; exit 0 ok · 1 failed.
+"""
+import hashlib
+import io
+import json
+import os
+import subprocess
+import sys
+import tarfile
+
+SPEC = os.environ.get("VH_BACKUP_ROLES", "/etc/vanityhost/backup-roles.json")
+MAX_SEALED = 1 << 30   # the sealed tar is built in memory: refuse a role bigger than this
+
+
+class Failed(Exception):
+    pass
+
+
+def incus(ct, argv, stdin=None, check=True):
+    p = subprocess.run(["incus", "exec", ct, "--"] + argv, input=stdin, capture_output=True)
+    if check and p.returncode != 0:
+        raise Failed(f"{ct}: {' '.join(argv)[:80]}: exit {p.returncode}: {p.stderr.decode(errors='replace').strip()[:200]}")
+    return p
+
+
+def exists(ct, path):
+    return incus(ct, ["test", "-e", path], check=False).returncode == 0
+
+
+def pull_tar(ct, path):
+    """the path (a file or a tree) from the container as a tar, members relative to /"""
+    data = incus(ct, ["tar", "-C", "/", "--numeric-owner", "-cf", "-", path.lstrip("/")]).stdout
+    return tarfile.open(fileobj=io.BytesIO(data), mode="r:")
+
+
+def meta_line(ct, m):
+    kind = "d" if m.isdir() else "l" if m.issym() else "f"
+    return f"{ct}\t{m.name}\t{m.uid}\t{m.gid}\t{m.mode:o}\t{kind}\n"
+
+
+def add_bytes(tar, name, data, mode=0o600):
+    ti = tarfile.TarInfo(name)
+    ti.size, ti.mode, ti.mtime = len(data), mode, 0
+    tar.addfile(ti, io.BytesIO(data))
+
+
+def do_export(new, recipients):
+    spec = json.load(open(SPEC))
+    done = []
+    for r in spec["roles"]:
+        role = r["role"]
+        plain_dir = os.path.join(new, "roles", role)
+        sealed_buf = io.BytesIO()
+        sealed = tarfile.open(fileobj=sealed_buf, mode="w:")
+        plain_meta, sealed_meta, n_sealed = [], [], 0
+        for pt in r["paths"]:
+            found = False
+            for u in r["units"]:
+                ct = u["name"]
+                if not exists(ct, pt["path"]):
+                    continue
+                found = True
+                src = pull_tar(ct, pt["path"])
+                for m in src.getmembers():
+                    if not (m.isfile() or m.isdir() or m.issym()):
+                        continue
+                    if pt["mode"] == "plain":
+                        dest = os.path.join(plain_dir, ct, m.name)
+                        if m.isdir():
+                            os.makedirs(dest, mode=0o750, exist_ok=True)
+                        elif m.issym():
+                            os.makedirs(os.path.dirname(dest), mode=0o750, exist_ok=True)
+                            os.symlink(m.linkname, dest)
+                        else:
+                            os.makedirs(os.path.dirname(dest), mode=0o750, exist_ok=True)
+                            with open(dest, "wb") as f:
+                                f.write(src.extractfile(m).read())
+                            os.chmod(dest, 0o640)
+                        plain_meta.append(meta_line(ct, m))
+                    else:
+                        m2 = tarfile.TarInfo(f"{ct}/{m.name}")
+                        m2.type, m2.mode, m2.mtime, m2.linkname = m.type, 0o700 if m.isdir() else 0o600, m.mtime, m.linkname
+                        if m.isfile():
+                            data = src.extractfile(m).read()
+                            m2.size = len(data)
+                            sealed.addfile(m2, io.BytesIO(data))
+                        else:
+                            sealed.addfile(m2)
+                        sealed_meta.append(meta_line(ct, m))
+                        n_sealed += 1
+            if not found and not pt["optional"]:
+                raise Failed(f"{role}: {pt['path']} exists in none of its containers ({', '.join(u['name'] for u in r['units'])})")
+        db = r.get("db")
+        if db:
+            ct = db["container"]
+            if db.get("path") and not exists(ct, db["path"]):
+                name, data = f"db/{db['filename']}.absent", b""
+                print(f"note: {role}: {ct}:{db['path']} doesn't exist yet: recorded as absent")
+            else:
+                name, data = f"db/{db['filename']}", incus(ct, db["dump"]).stdout
+            if db["mode"] == "sealed":
+                add_bytes(sealed, name, data)
+                n_sealed += 1
+            else:
+                dest = os.path.join(plain_dir, name)
+                os.makedirs(os.path.dirname(dest), mode=0o750, exist_ok=True)
+                with open(dest, "wb") as f:
+                    f.write(data)
+                os.chmod(dest, 0o640)
+        if plain_meta:
+            with open(os.path.join(plain_dir, "meta.tsv"), "w") as f:
+                f.writelines(plain_meta)
+        if n_sealed:
+            add_bytes(sealed, "meta.tsv", "".join(sealed_meta).encode())
+            sealed.close()
+            if sealed_buf.tell() > MAX_SEALED:
+                raise Failed(f"{role}: the sealed part is {sealed_buf.tell()} bytes (> {MAX_SEALED}): not built in memory")
+            out = os.path.join(new, f"secrets-{role}.age")
+            p = subprocess.run(["age", "-R", recipients, "-o", out], input=sealed_buf.getvalue(), capture_output=True)
+            if p.returncode != 0:
+                raise Failed(f"{role}: age failed: {p.stderr.decode(errors='replace').strip()[:200]}")
+            with open(out, "rb") as f:
+                if f.read(21) != b"age-encryption.org/v1":
+                    raise Failed(f"{role}: secrets-{role}.age is not age output")
+        done.append(f"{role} ({len(plain_meta)} plain, {n_sealed} sealed{', db' if db else ''})")
+    print("roles: " + (", ".join(done) if done else "none"))
+
+
+# ---- restore
+def read_meta(path):
+    meta = {}
+    if os.path.exists(path):
+        for line in open(path):
+            ct, name, uid, gid, mode, kind = line.rstrip("\n").split("\t")
+            meta[(ct, name)] = (int(uid), int(gid), int(mode, 8), kind)
+    return meta
+
+
+def sha_in(ct, path):
+    p = incus(ct, ["sh", "-c", f"[ -f '/{path}' ] && sha256sum < '/{path}' | cut -d' ' -f1 && stat -c '%u %g %a' '/{path}'"], check=False)
+    return p.stdout.decode().split() if p.returncode == 0 else []
+
+
+def restore_files(role, base, meta, changes):
+    """files under base/<ct>/... with meta (ct, name) -> owner/mode; returns {ct: tar bytes} of
+    what differs from the container now"""
+    per_ct = {}
+    for (ct, name), (uid, gid, mode, kind) in sorted(meta.items()):
+        src = os.path.join(base, ct, name)
+        if kind == "f":
+            if not os.path.isfile(src):
+                raise Failed(f"{role}: {ct}/{name} is in meta.tsv but not in the backup")
+            data = open(src, "rb").read()
+            if sha_in(ct, name) == [hashlib.sha256(data).hexdigest(), str(uid), str(gid), f"{mode & 0o7777:o}"]:
+                continue
+            ti = tarfile.TarInfo(name)
+            ti.size, ti.uid, ti.gid, ti.mode = len(data), uid, gid, mode & 0o7777
+            per_ct.setdefault(ct, []).append((ti, data))
+            changes.append(f"{ct}:/{name}")
+        elif kind == "d":
+            ti = tarfile.TarInfo(name)
+            ti.type, ti.uid, ti.gid, ti.mode = tarfile.DIRTYPE, uid, gid, mode & 0o7777
+            per_ct.setdefault(ct, []).insert(0, (ti, None))
+    out = {}
+    for ct, items in per_ct.items():
+        if all(d is None for _, d in items):
+            continue   # only directories: nothing differs
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:") as t:
+            for ti, data in items:
+                t.addfile(ti, io.BytesIO(data) if data is not None else None)
+        out[ct] = buf.getvalue()
+    return out
+
+
+def do_restore(frm, sec):
+    spec = json.load(open(SPEC))
+    for r in spec["roles"]:
+        role = r["role"]
+        plain = os.path.join(frm, "roles", role)
+        sealed = os.path.join(sec, role) if sec else None
+        if not os.path.isdir(plain) and not (sealed and os.path.isdir(sealed)):
+            print(f"note: {role}: not in this backup (nothing to restore)")
+            continue
+        changes, pushes = [], []
+        for base in [plain] + ([sealed] if sealed and os.path.isdir(sealed) else []):
+            for ct, data in restore_files(role, base, read_meta(os.path.join(base, "meta.tsv")), changes).items():
+                pushes.append((ct, data))
+        if sec is None or not (sealed and os.path.isdir(sealed)):
+            print(f"note: {role}: no sealed part (restored without --secrets): its sealed paths and database are skipped")
+        db, dump = r.get("db"), None
+        if db:
+            for base in ([sealed] if db["mode"] == "sealed" else [plain]):
+                if not base:
+                    continue
+                f = os.path.join(base, "db", db["filename"])
+                if os.path.exists(f + ".absent"):
+                    print(f"note: {role}: the backup has no database (it didn't exist at export)")
+                elif os.path.isfile(f):
+                    dump = open(f, "rb").read()
+            if dump is not None:
+                now = incus(db["container"], db["dump"], check=False)
+                if now.returncode == 0 and now.stdout == dump:
+                    dump = None
+                else:
+                    changes.append(f"{db['container']}: database from db/{db['filename']}")
+        if not changes:
+            print(f"unchanged: {role} (files and database as in the backup)")
+            continue
+        units = [(u["name"], s) for u in r["units"] for s in u["verify_units"]]
+        for ct, s in units:
+            incus(ct, ["systemctl", "stop", s], check=False)
+        try:
+            for ct, data in pushes:
+                incus(ct, ["tar", "-C", "/", "--numeric-owner", "-xpf", "-"], stdin=data)
+            if dump is not None:
+                incus(db["container"], db["restore"], stdin=dump)
+        finally:
+            for ct, s in units:
+                incus(ct, ["systemctl", "start", s], check=False)
+        bad = [f"{ct}:{s}" for ct, s in units if incus(ct, ["systemctl", "is-active", "--quiet", s], check=False).returncode != 0]
+        if bad:
+            raise Failed(f"{role}: not active after the restore: {', '.join(bad)}")
+        for c in changes:
+            print(f"changed: {role}: {c} from the backup")
+
+
+def main(argv):
+    try:
+        if len(argv) == 4 and argv[1] == "export":
+            do_export(argv[2], argv[3])
+        elif len(argv) in (3, 4) and argv[1] == "restore":
+            do_restore(argv[2], argv[3] if len(argv) == 4 else None)
+        else:
+            print(__doc__.split("\n\n")[1], file=sys.stderr)
+            return 2
+    except (Failed, OSError, ValueError, KeyError) as e:
+        print(f"vh-backup-roles: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
