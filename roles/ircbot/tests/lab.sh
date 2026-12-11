@@ -216,7 +216,7 @@ done
 sec=$(incus exec ircbot -- stat -c '%a %U %G' /etc/ircbot/auth.toml 2>/dev/null)
 lst=$(incus exec ircbot -- sh -c 'ss -Hltn && echo END' 2>/dev/null)
 [[ $sec == "600 ircbot ircbot" && $lst == END ]] && say ok "ircbot: /etc/ircbot/auth.toml 0600 ircbot:ircbot, no TCP listener at all" ||
-  say bad "ircbot: auth.toml '${sec:-missing}', listeners '$(tr '\n' ' ' <<<"${lst:-ss didn't run}")'"
+  say bad "ircbot: auth.toml '${sec:-missing}', listeners '$(tr '\n' ' ' <<<"${lst:-ss did not run}")'"
 
 # ircbot-fetch reaches the internet (an address resolved on the host: fetch's own DNS is
 # the role's business), which from 10.110.30.3 only works through the uplink SNAT
