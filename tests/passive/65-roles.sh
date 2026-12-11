@@ -116,11 +116,11 @@ while IFS=$'\x1f' read -r kind role c a b c_ <&3; do   # fd 3: incus exec reads 
       net=$(incus query "/1.0/instances/$c" 2>/dev/null | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["expanded_devices"]["eth0"]["network"])' 2>/dev/null || true)
       ns=$(incus network get "${net:-none}" ipv4.address 2>/dev/null | cut -d/ -f1)
       # allow_dns_host (a): the bridge's dnsmasq; otherwise no nameserver line at all
-      if [[ $a == 1 ]]; then want="masked inactive file nameserver $ns 0 "; [[ -n $ns ]] || want=unknown-bridge
-      else want="masked inactive file 0 "; fi
+      if [[ $a == 1 ]]; then rwant="masked inactive file nameserver $ns 0 "; [[ -n $ns ]] || rwant=unknown-bridge
+      else rwant="masked inactive file 0 "; fi
       r=$(incus exec "$c" -- sh -c 'systemctl is-enabled systemd-resolved.service; systemctl is-active systemd-resolved.service; [ -L /etc/resolv.conf ] && echo symlink || echo file; grep -E "^nameserver" /etc/resolv.conf; ss -Hlnu | grep -c ":53 " || true' 2>/dev/null | tr '\n' ' ')
-      [[ $r == "$want" ]] && ok "$c: systemd-resolved masked, /etc/resolv.conf static ($( [[ $a == 1 ]] && echo "nameserver $ns, $net" || echo "no nameserver: allow_dns_host false")), no :53 listener" ||
-        bad "$c: resolver not as required: '$r', want '$want'" ;;
+      [[ $r == "$rwant" ]] && ok "$c: systemd-resolved masked, /etc/resolv.conf static ($( [[ $a == 1 ]] && echo "nameserver $ns, $net" || echo "no nameserver: allow_dns_host false")), no :53 listener" ||
+        bad "$c: resolver not as required: '$r', want '$rwant'" ;;
     dbport)
       out=$(incus exec "$c" -- sh -c 'ss -Hltn && echo END' 2>/dev/null || true)
       if [[ $out != *END ]]; then bad "$c: ss didn't run"; continue; fi
