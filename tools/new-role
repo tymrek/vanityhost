@@ -35,12 +35,17 @@ import roles  # noqa: E402
 
 DB = {
     "sqlite": ('mode         = "sqlite"\nengine       = "sqlite3"\npath         = "/var/lib/{n}/{n}.db"\n'
-               'dump_command = ["sqlite3", "-readonly", "/var/lib/{n}/{n}.db", ".dump"]\n', ["sqlite3"]),
+               'dump_command = ["sqlite3", "-readonly", "/var/lib/{n}/{n}.db", ".dump"]\n'
+               'restore_command = ["sh", "-c", "set -e; f=/var/lib/{n}/{n}.db; rm -f \\"$f.restore\\"; sqlite3 \\"$f.restore\\"; '
+               'chown --reference=\\"$(dirname \\"$f\\")\\" \\"$f.restore\\"; chmod 0600 \\"$f.restore\\"; rm -f \\"$f-wal\\" \\"$f-shm\\" \\"$f-journal\\"; mv -f \\"$f.restore\\" \\"$f\\""]\n',
+               ["sqlite3"]),
     "postgresql": ('mode         = "socket-server"\nengine       = "postgresql"\npath         = "/var/lib/postgresql"\n'
-                   'socket       = "/run/postgresql/.s.PGSQL.5432"\ndump_command = ["runuser", "-u", "postgres", "--", "pg_dumpall"]\n',
+                   'socket       = "/run/postgresql/.s.PGSQL.5432"\ndump_command = ["runuser", "-u", "postgres", "--", "pg_dumpall"]\n'
+                   'restore_command = ["runuser", "-u", "postgres", "--", "psql", "-q", "-v", "ON_ERROR_STOP=1", "-f", "-", "postgres"]\n',
                    ["postgresql"]),
     "mariadb": ('mode         = "socket-server"\nengine       = "mariadb"\npath         = "/var/lib/mysql"\n'
-                'socket       = "/run/mysqld/mysqld.sock"\ndump_command = ["mariadb-dump", "--all-databases", "--single-transaction"]\n',
+                'socket       = "/run/mysqld/mysqld.sock"\ndump_command = ["mariadb-dump", "--all-databases", "--single-transaction"]\n'
+                'restore_command = ["mariadb"]\n',
                 ["mariadb-server"]),
 }
 

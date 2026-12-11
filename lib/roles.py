@@ -183,7 +183,9 @@ RULE = {"id": ("str", REQ, rx(r"^[a-z][a-z0-9-]{2,40}$")), "levels": ("list[int]
         # several lines (one per "\n"): a burst rule's N lines in T, replayed together
         "samples": ("list[str]", REQ, each(lines(rx(r"^\S+ \S+ [^\s:]+: .+$", "a log line as logmon stores it: '<time> <host> <program>: <message>'"))))}
 DATABASE = {"mode": ("str", "none", one_of("none", "sqlite", "socket-server")), "engine": ("str", "", None),
-            "path": ("str", "", absolute), "socket": ("str", "", absolute), "dump_command": ("list[str]", [], None)}
+            "path": ("str", "", absolute), "socket": ("str", "", absolute), "dump_command": ("list[str]", [], None),
+            # the dump on stdin puts the database back (restore.sh apply; 2026-12-10)
+            "restore_command": ("list[str]", [], None)}
 IMAGE = {"name": ("str", REQ, rx(r"^[a-z0-9][a-z0-9._-]{1,40}$")),
          "ref": ("str", REQ, rx(r"^[^:@\s]+(:[^@\s]+)?@sha256:[0-9a-f]{64}$", "pinned by digest: name[:tag]@sha256:<64 hex>")),
          "pinned_date": ("str", REQ, date)}
@@ -445,6 +447,8 @@ def cross_unit(m, u, p, errs, labels, multi, sfxs):
         errs.append(f"{p}database.socket: only for mode = \"socket-server\"")
     if db["mode"] != "none" and m["backup"]["enabled"] and not db["dump_command"]:
         errs.append(f"{p}database.dump_command: required with a database that is backed up")
+    if db["mode"] != "none" and m["backup"]["enabled"] and not db["restore_command"]:
+        errs.append(f"{p}database.restore_command: required with a database that is backed up (the dump on stdin)")
 
     if ns["enabled"]:
         if m["required"] or m["kind"] == "decoy":

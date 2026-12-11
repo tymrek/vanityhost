@@ -35,11 +35,11 @@ r=$(python3 -I lib/roles.py check ircbot 2>&1) && ok "manifest: $r" || bad "mani
 
 BOT_BIN="$ROOT/components/ircbot/target/release/ircbot"
 FETCH_BIN="$ROOT/components/ircbot/target/release/ircbot-fetch"
-if [[ ! -x $BOT_BIN || ! -x $FETCH_BIN ]]; then
-  (cd "$ROOT/components/ircbot" && cargo build --release --locked --offline >/dev/null 2>&1) &&
-    ok "built ircbot + ircbot-fetch release binaries" ||
-    { bad "failed to build components/ircbot release binaries"; finish "ircbot-lab"; }
-fi
+# always: cargo rebuilds only what changed. (Round 14 ran a stale binary: this built only when
+# the binaries were missing, so a source fix never reached the lab.)
+(cd "$ROOT/components/ircbot" && cargo build --release --locked --offline >/dev/null 2>&1) &&
+  ok "ircbot + ircbot-fetch release binaries built from the current source" ||
+  { bad "failed to build components/ircbot release binaries"; finish "ircbot-lab"; }
 BOT_SHA=$(sha256sum "$BOT_BIN" | awk '{print $1}')
 FETCH_SHA=$(sha256sum "$FETCH_BIN" | awk '{print $1}')
 

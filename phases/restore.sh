@@ -26,6 +26,9 @@
 #               secrets/logmon -> [secrets].alerts_file in logmon (0640 root:defcon), defcon
 #                 restarted;
 #               defcon/out -> [defcon].out_dir: files that aren't there yet (never overwrites).
+#               roles/ and secrets/<role> -> each manifest role's backup paths (owner, group,
+#                 mode as exported) and database (its restore_command), services stopped
+#                 around it (vh-backup-roles restore; backup-roles.json from this config).
 #             Without secrets/ (a DEFCON 1 rebuild with new keys) the secret parts are skipped
 #             and said so.
 #   --force   overwrite what the checks above refuse
@@ -234,6 +237,22 @@ restore_defcon_out() {
   else unchanged "$c:$out (every summary of the backup present)"; fi
 }
 
+# the manifest roles (backup-roles.json, rendered from this config): their files and database
+restore_roles() {
+  local spec=$RENDER/host/etc/vanityhost/backup-roles.json l sec=()
+  [[ -d $SEC ]] && sec=("$SEC")
+  [[ -f $spec ]] || { say "no backup-roles.json in the render ([backup].enabled = false?): manifest roles skipped"; return 0; }
+  while IFS= read -r l; do
+    case $l in
+      "changed: "*) changed "${l#changed: }" ;;
+      "unchanged: "*) unchanged "${l#unchanged: }" ;;
+      FAILROLES) fail "the manifest roles' restore failed (see above)" ;;
+      *) say "${l#note: }" ;;
+    esac
+  done < <(VH_BACKUP_ROLES=$spec python3 -I "$ROOT/templates/host/usr/local/sbin/vh-backup-roles" restore "$FROM" \
+             "${sec[@]}" 2>&1 || echo "FAILROLES")
+}
+
 do_apply() {
   local st
   st=$(grep -E '^10-selftest ok' "$STATE_FILE" 2>/dev/null || true)
@@ -246,6 +265,7 @@ do_apply() {
   if has_role znc; then restore_znc; fi
   restore_alerts
   restore_defcon_out
+  restore_roles
   say "next: phases/10-selftest.sh -c $CONFIG apply; then shred $SEC"
 }
 

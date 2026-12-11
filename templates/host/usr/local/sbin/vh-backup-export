@@ -10,6 +10,7 @@
 #   site/ site-meta.tsv   www's web_root, and each path's owner, group and mode
 #   dns/              ns's installed zone
 #   defcon/           logmon's hourly summaries, heartbeat, current level
+#   roles/            the manifest roles' plain backup paths and dumps (vh-backup-roles)
 #   secrets-*.age     host and container secrets, `tar | age -R recipients`: no plaintext
 #                     secret is ever written here, and no key that decrypts it is on the host
 #
@@ -96,6 +97,14 @@ if [[ -n ${CT_ZNC:-} ]]; then
   need_ct "$CT_ZNC"
   incus exec "$CT_ZNC" -- sh -c "cd / && tar --numeric-owner -cf - \$(for f in '${ZNC_DATADIR#/}/configs/znc.conf' '${ZNC_DATADIR#/}/znc.pem'; do [ -e \"\$f\" ] && echo \"\$f\"; done)" |
     seal znc
+fi
+
+# ---- the manifest roles (/etc/vanityhost/backup-roles.json): their [backup].paths and
+# database dump, plain under roles/<role>/ or sealed in secrets-<role>.age (vh-backup-roles)
+PART=roles
+if [[ -f /etc/vanityhost/backup-roles.json ]]; then
+  r=$(/usr/local/sbin/vh-backup-roles export "$NEW" "$RECIPIENTS" 2>&1) || die "$(tail -n 1 <<<"$r")"
+  log "$(tail -n 1 <<<"$r")"
 fi
 
 # ---- the host's secrets (sealed): only those that exist
