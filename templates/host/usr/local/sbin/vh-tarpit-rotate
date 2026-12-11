@@ -31,6 +31,8 @@ fi
 W=$(mktemp -d); trap 'rm -rf -- "$W"' EXIT
 args=(--seed-file "$SEED" --period "$PERIOD" -n "$COUNT" --fixed "$FIXED")
 [[ -z ${EXCLUDE:-} ]] || args+=(--exclude "$EXCLUDE")
+# TARPIT_DATE=YYYY-MM-DD: draw another day's ports (the lab test's second period)
+[[ -z ${TARPIT_DATE:-} ]] || args+=(--date "$TARPIT_DATE")
 python3 -I "$TOOL" "${args[@]}" -o "$W/ports.json" --nft-out "$W/ports.nft" || die "tarpit-ports failed"
 want=$(python3 -I -c 'import json,sys; print(" ".join(map(str, json.load(open(sys.argv[1]))["all_ports"])))' "$W/ports.json")
 key=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["period_key"])' "$W/ports.json")

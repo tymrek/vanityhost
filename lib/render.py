@@ -449,6 +449,8 @@ def build(cfg, serial):
     ctx.update(
         tarpit_include=[f'include "{TARPIT_NFT}"   # vh-tarpit-rotate: TARPIT_ALL_PORTS, this period\'s'] if tp else [],
         tarpit_on=bool(tp), tarpit_fixed=", ".join(map(str, TARPIT_FIXED)),
+        tarpit_ct=g("roles.tarpit.name", "tarpit"),
+        tarpit_spool_group=g("defcon.pull_user", "spool"), tarpit_spool_dir=g("defcon.out_dir", "/var/spool/logmon/defcon").rstrip("/"),
         tarpit_env=tarpit_env(cfg, g) if tp else [],
         nat_tarpit=tp["nat"] if tp else [],
         public_defines=[f"define {n:<6} = {a:<18} # {c}" for n, a, c in pub_defs],
@@ -1021,6 +1023,11 @@ def manifest(cfg, ctx, roles):
     # the unit's own setting back (2026-12-10, fix set 2026-12-10-nnp)
     add(lm, "/etc/systemd/system/defcon.service.d/zzzz-sandbox.conf", "common/etc/systemd/system/sandbox.d/zzzz-sandbox.conf")
     add(lm, "/usr/local/bin/defcon-heartbeat", "logmon/usr/local/bin/defcon-heartbeat", "0755")
+    if ctx.get("tarpit_on"):
+        # the tarpit's lines for vh-digest (addendum 8 §1, neon's §3.4)
+        add(lm, "/usr/local/bin/vh-tarpit-spool", "logmon/usr/local/bin/vh-tarpit-spool", "0755")
+        add(lm, "/etc/systemd/system/vh-tarpit-spool.service", "logmon/etc/systemd/system/vh-tarpit-spool.service")
+        add(lm, "/etc/systemd/system/vh-tarpit-spool.timer", "logmon/etc/systemd/system/vh-tarpit-spool.timer")
     add(lm, "/etc/systemd/system/defcon-heartbeat.service", "logmon/etc/systemd/system/defcon-heartbeat.service")
     add(lm, "/etc/systemd/system/defcon-heartbeat.timer", "logmon/etc/systemd/system/defcon-heartbeat.timer")
     common(lm, forward=False, heartbeat=False)  # logmon receives; crash's dead-man watches it
