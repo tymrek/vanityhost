@@ -6,6 +6,8 @@
 # Tests:
 #   - manifest validation, config.roles-manifest check, and render
 #   - 03-firewall (apply + confirm), 05-incus, 06-logmon, 07-roles, 08-defcon
+#   - ircbot's packages through [updates].apt_proxy (an allowlisting stand-in on the host's
+#     backnet address, as lab/test-role-updates.sh): ircbot has no other way to Debian
 #   - private bridge vhpircbot: ipv4.nat=false, ipv6=none, stop-dns-rebind
 #   - ircbot (eth0 backnet + eth1 vhpircbot) and ircbot-fetch (eth0 vhpircbot only)
 #   - 0600 ircbot:ircbot secret, live NoNewPrivs=1, zero TCP listeners on ircbot
@@ -115,6 +117,43 @@ znc_cert_sha256 = "0000000000000000000000000000000000000000000000000000000000000
 EOF
 chmod 600 /root/ircbot-auth.toml
 
+# [updates].apt_proxy = http://$BHOST:3142 (section 1): the cluster's update path, here an
+# allowlisting stand-in (lab/test-role-updates.sh's); ircbot's egress is restricted, so 07-roles
+# installs its packages only through this
+cat > /root/vhaptproxy.py <<'PY'
+import http.server, socketserver, sys, urllib.request, urllib.parse
+ALLOW = {"deb.debian.org", "security.debian.org"}
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        u = urllib.parse.urlsplit(self.path)
+        if u.scheme != "http" or u.hostname not in ALLOW:
+            self.send_error(403); return
+        print("PROXY", self.client_address[0], u.hostname, flush=True)
+        try:
+            with urllib.request.urlopen(self.path, timeout=60) as r:
+                body = r.read()
+                self.send_response(r.status)
+                for k in ("Content-Type", "Last-Modified", "ETag"):
+                    if r.headers.get(k):
+                        self.send_header(k, r.headers[k])
+        except urllib.error.HTTPError as e:
+            self.send_error(e.code); return
+        except OSError:
+            self.send_error(502); return
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    do_HEAD = do_GET
+    def log_message(self, *a):
+        pass
+class S(socketserver.ThreadingMixIn, http.server.HTTPServer):
+    daemon_threads = True
+S((sys.argv[1], 3142), H).serve_forever()
+PY
+python3 -I /root/vhaptproxy.py "$BHOST" > /root/vhaptproxy.log 2>&1 &
+PP=$!
+trap 'kill $PP 2>/dev/null' EXIT
+
 for ph in 05-incus 06-logmon 07-roles 08-defcon; do
   if ! "phases/$ph.sh" -c "$CFG" apply < /dev/null > "/root/ircbot-$ph.log" 2>&1; then
     say bad "phases/$ph.sh apply failed: $(grep -E 'FAIL' "/root/ircbot-$ph.log" | tail -n 3 | tr '\n' ' ')"
@@ -122,6 +161,10 @@ for ph in 05-incus 06-logmon 07-roles 08-defcon; do
   fi
 done
 say ok "05-incus, 06-logmon, 07-roles, 08-defcon applied cleanly"
+bip=$(incus list ircbot -c 4 -f csv | grep -oE '[0-9.]+ \(eth0\)' | cut -d' ' -f1)
+n=$(grep -c "^PROXY ${bip:-none} " /root/vhaptproxy.log || true)
+[[ -n $bip && $n -gt 0 ]] && say ok "ircbot's apt went through [updates].apt_proxy ($n request(s) from $bip)" ||
+  say bad "no request from ircbot (${bip:-no address}) at the apt proxy: its packages came another way, or none"
 
 v="$(incus network get vhpircbot ipv4.nat)|$(incus network get vhpircbot ipv6.address)|$(incus network get vhpircbot raw.dnsmasq)"
 [[ $v == "false|none|stop-dns-rebind" ]] &&
@@ -205,5 +248,5 @@ mark
 while IFS= read -r l; do
   case $l in "R ok "*) ok "${l#R ok }" ;; "R bad "*) bad "${l#R bad }" ;; *) echo "    $l" ;; esac
 done < <(run bash /root/ircbot-test.sh 2>&1)
-expect 14 "VM checks"
+expect 15 "VM checks"
 finish "ircbot-lab"
