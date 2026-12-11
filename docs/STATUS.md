@@ -1,6 +1,6 @@
 # vanityhost — status
 
-Last updated: 2026-12-10. Plan and rules: `CLAUDE.md`. Reference system: `~/cluster_docs/`
+Last updated: 2026-12-11 (rounds 12-14). Plan and rules: `CLAUDE.md`. Reference system: `~/cluster_docs/`
 (snapshot `configs/2026-11-29`, STATE.txt taken 2026-11-30T03:33Z).
 
 ## Done
@@ -1039,6 +1039,43 @@ VM on crash, which stays on 23.10 for now.
       the M1 failure: invalid. Fix sets 2026-12-10-nnp, -dhcp-range, -backnet-snat drafted in
       ~/cluster_docs/fixes, not lab-tested. Branches: code/panel (CSR flow, defcon 0.8.4, peers_key),
       code/r11 (addendum 8 bugs 2-4). Report: .prompts/reports/code-2026-12-10-round10-merges.md.
+    - **Round 12 (2026-12-10):** M1 **ACCEPTED** (6 checks, all 14 phases; auditd's failure didn't recur
+      and couldn't be reproduced: unit_enable_now now FAILs with systemctl's output, the unit state and
+      its journal, and goes on if the unit ends enabled and active). test-backnet-snat: the
+      "masquerade" was Incus's forward hairpin rules and the observer a nat chain (test fixes); then 3
+      FAILs, all fixed in 4f9c7a6: ns is SNAT'd to its own address (the NOTIFY rule; test), replies
+      counted as "elsewhere" (test), and a product bug: refresh-canary/honey reinstall restarted the
+      decoy on a DHCP-pool address with OpenCanary enabled (opencanary lines from an unbound sender:
+      log-forgery on defcon >= 0.8.2): now disabled while provisioning. ircbot lab: no apt proxy behind
+      the [updates].apt_proxy it sets (a stand-in now, 1e45521).
+    - **Round 13:** test-backnet-snat green (23). ircbot lab: ircbot.service SIGSYS (tokio runtime built
+      after the strict seccomp filter: epoll_create1; fixed 650c6be, measured in the VM). ircbot backup.sh:
+      6 FAIL (sealed-count/meta.tsv, restore mode 0600 vs 0640, test path/count), fixed 78096a3. M1 FAIL:
+      unattended-upgrade held the dpkg lock and pkg_install (called under `|| true`) reported the failed
+      apt as "installed" (fixed 5d507e1: lock wait, exit checks, verification; containers too).
+    - **Round 14:** M1 **ACCEPTED** with those fixes. The ircbot lab still ran a stale binary (it built only
+      when missing; fixed 0a446af). Rerun with the fresh binary: the bot runs (seccomp fixed), the restore
+      leaves both units active; NOT green yet: the test's `incus list ircbot` matches ircbot-fetch too
+      (state 'RUNNING\nRUNNING'), passive.sh flags systemd-resolved's 127.0.0.53 stub in the ircbot
+      container (allow or disable: a policy call), backup.sh's plaintext positive control greps bot.db while
+      the row is likely still in the WAL, and one restore check doesn't print (8 of 9). v0.1 NOT pushed.
+    - **Local v0.1 = 0a446af** (origin/v0.1 = cb25867): backup-roles, test fixes, pkg_install, ircbot.
+    - Branches: code/rsyslog-resume (forward action resumeInterval 2 s, max 30 s; uncommitted, lab
+      numbers pending); code/tarpit (neon/tarpit merged; firewall half, random-seed rotation, logmon spool
+      export, security.md section, log cap, roles/tarpit/tests/lab.sh; up to date with v0.1; NOT
+      lab-run); code/panel (neon/panel 68444f0 merged after review, its hook seeded a wrongly named
+      revocation file: replaced by seeding from the host's lists; up to date with v0.1; panel lab not run).
+    - NNP measured: Debian's caddy and named units don't set NoNewPrivileges; rsyslog's does, but the lxc
+      generator overrides it; all run with NoNewPrivs 0 (decision for the operator).
+    - Fix sets: 2026-12-10-honeynet-dns drafted (honeynet DNS off; canary IPv6 MAC rules + uplink-only
+      ND, MAC pinned); backnet-snat accepts its file as a base (either order). Production-copy harness
+      for the four 2026-12-10 sets: scratchpad labsim12/ (not run yet).
+    - New fix sets (not lab-tested): 2026-12-10-tarpit (4 parts: logmon quarantine for the tarpit,
+      the container, the firewall under a 3-minute rollback, optional rotation) and 2026-12-10-defcon08
+      (0.8.3 with a dry run listing unknown programs, unbound senders and quarantined lines, each an
+      alert after the upgrade). honeynet-dns and backnet-snat keep the tarpit's include line; backnet-snat's
+      undo accepted only one of its two files (fixed). labsim12 now runs the tarpit set too (with
+      crash-side outside checks); not run yet. Integrity set: not built (needs lab measurements).
     - Branch `code/ircbot-merge` (worktree, not merged into v0.1, not lab-tested): neon/role-dev-guide-2,
       neon/ircbot with defcon 0.8.3 (manifest programs bound via logging.programs[].containers), TOML
       role keys, ircbot-fetch DNS hardening + seccomp bind fix (addendum 4); DHCP pools on every bridge
