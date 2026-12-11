@@ -10,22 +10,22 @@ only these, through vh-view).
 |---|---|
 | `weblog` | web requests, last 10 then live (time, IP, status, method, path, user agent; trimmed to 80 columns) |
 | `weblog -n 50` · `weblog -n 0` | last 50 then live · live only |
-| `weblog -w` | wide: full path and user agent, no trimming (what clusterwatch uses) |
+| `weblog -w` | wide: full path and user agent, no trimming (what YaLt uses) |
 | `scopelog [-n N]` | the telescope: probes to the public addresses, plus FWD-DROP, HONEY-OUT, HONEY-IN (the honeypot to the host) and CANARY-OUT, live |
 | `honeylog [-n N]` | honeypot events (OpenCanary), live |
 | `defconlog [-N] [-n N]` | defcon's own log on logmon: level changes, pages, acks, host silence, `counted` repeats (runbook#counted), live; `-N` (`--no-follow`) prints and exits, for a pipe (`defconlog -N -n 200 \| grep …`). A DEFCON 5 event never shows here: test a rule with `defcon --replay` on logmon |
 | `attackcheck` · `attackcheck 60` | "am I under attack?" summary for the last 10 · 60 minutes |
 | `dnscheck` | is the world serving the current zone: primary vs every published NS, NOTIFY/transfer failures, named warnings, port-53 drops |
 
-## clusterwatch
+## YaLt (formerly clusterwatch)
 
 | Command | What it does |
 |---|---|
-| `clusterwatch` | the window (settings: `~/.config/clusterwatch/config.toml`; stream reconnects dedupe the `-n 20` backlog and insert a dim `--- reconnected ---` marker; set `digest_file` to show the Digest tab) |
-| `clusterwatch --config FILE` | with another settings file |
-| `clusterwatch --tab N` | open on tab N (0-5, or 6 for Digest when `digest_file` is set) |
-| `clusterwatch --check 10` | no window: run every tab once (streams for 10 s), print what each got, one `SUMMARY` line per tab (OK / QUIET = connected, nothing new / FAIL); exit 0 when no tab failed |
-| `tools/install-clusterwatch.sh` | (in the repo, on the workstation) build, `--check 10` (refuses on FAIL), install to `/usr/local/bin` (sudo) |
+| `yalt` | the window (settings: `~/.config/yalt/yalt.toml`, one-time fallback to `~/.config/clusterwatch/config.toml`; stream reconnects dedupe the `-n 20` backlog and insert a dim `--- reconnected ---` marker; set `digest_file` to show the Digest tab) |
+| `yalt --config FILE` | with another settings file |
+| `yalt --tab N` | open on tab N (0-based; last tab is Digest when `digest_file` is set) |
+| `yalt --check 10` | no window: run every tab once (streams for 10 s), print what each got, one `SUMMARY` line per tab (OK / QUIET = connected, nothing new / FAIL); exit 0 when no tab failed |
+| `tools/install-yalt.sh` | (in the repo, on the workstation) download pinned YaLt release, verify SHA-256, `--check 10` (refuses on FAIL), install `/usr/local/bin/yalt` + deprecated `clusterwatch` symlink alias (sudo) |
 
 ## Manifest roles
 

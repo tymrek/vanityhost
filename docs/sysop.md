@@ -5,11 +5,14 @@ Day-to-day operation after [install.md](install.md). Commands are summarised in
 [runbook.md](runbook.md); moving a site or an entire host is in
 [migration.md](migration.md).
 
-## clusterwatch
+## YaLt (formerly clusterwatch)
 
-clusterwatch is the desktop log viewer for the operator's workstation
-(`components/clusterwatch`, Rust/egui). One tab per source, each fed by a read-only
-viewer on the host over SSH:
+**YaLt** ("Yet another Log tool", <https://github.com/tymrek/YaLt>, Rust/egui) is the
+standalone desktop log viewer for the operator's workstation (split out from
+`components/clusterwatch`). With the vanityhost profile
+([docs/profiles/vanityhost.toml](https://github.com/tymrek/YaLt/blob/main/docs/profiles/vanityhost.toml)
+in the YaLt repository), it opens one tab per source, each fed by a read-only viewer on the host
+over SSH:
 
 | Tab | Command on the host | Runs |
 |---|---|---|
@@ -24,7 +27,7 @@ viewer on the host over SSH:
 Tabs light up on new activity (red for problems, cleared once viewed; the optional
 **Digest** tab turns red when a new digest has DEFCON 3 or worse and shows both the
 styled prose and plain facts block, never displaying a half-written file). When a streaming
-SSH connection drops and reconnects, clusterwatch skips the overlapping `-n 20` backlog
+SSH connection drops and reconnects, YaLt skips the overlapping `-n 20` backlog
 lines already shown, inserts a single dim `--- reconnected ---` marker line (without
 bumping unread counts), and appends only lines that arrived during the gap or after.
 The status bar shows WireGuard, the DEFCON level and disk use from logmon's heartbeat.
@@ -33,21 +36,30 @@ clipboard and X PRIMARY; URLs are underlined (right-click opens or copies); each
 follows new lines until you scroll away (Home/End/PgUp/PgDn/arrows).
 
 **Settings** come from a config file read at startup: `--config FILE`, else
-`~/.config/clusterwatch/config.toml`. Every key is in
-[config-reference.md](config-reference.md#clusterwatch). Without a config file clusterwatch
-exits (it never guesses where to connect). The repository has
-`components/clusterwatch/clusterwatch.example.toml`; keep your real values in the
-git-ignored `components/clusterwatch/clusterwatch.toml`.
+`~/.config/yalt/yalt.toml` (falling back once to the legacy
+`~/.config/clusterwatch/config.toml` with a stderr notice). Every key is documented in the
+YaLt repository (and [config-reference.md](config-reference.md#clusterwatch) for legacy
+keys). Without a config file YaLt exits (it never guesses where to connect). Use the
+vanityhost profile
+([docs/profiles/vanityhost.toml](https://github.com/tymrek/YaLt/blob/main/docs/profiles/vanityhost.toml))
+for the six viewers above.
 
-**Install** on the workstation: `tools/install-clusterwatch.sh` builds from
-`components/clusterwatch`, puts `clusterwatch.toml` in `~/.config/clusterwatch/config.toml`
-if that file doesn't exist yet (never overwriting it), checks the build with
-`clusterwatch --check 10` and installs `/usr/local/bin/clusterwatch` (sudo; `.new` then
-`mv`).
+> **Migrating an old `clusterwatch` config:** copying an old `clusterwatch` config verbatim gives
+> generic tabs (no `[[tabs]]` entries), and running `sed` on `^title` renames every tab's `title`
+> too. **Append the `[[tabs]]` from the profile; change only the top-level `title`.**
+
+**Install** on the workstation: `tools/install-yalt.sh` downloads pinned YaLt **v0.2.0**
+(`yalt-linux-x86_64`, SHA-256
+`0218a7140ab763520c69f0f3ee344e9f1424a71790df65ba05fafcbd1e0d1a34`), verifies its SHA-256
+(`sha256sum -c`), checks it with `yalt --check 10` (refusing to install on `FAIL`), installs
+`/usr/local/bin/yalt` (sudo; `.new` then `mv`), and keeps `/usr/local/bin/clusterwatch` as a
+deprecated symlink alias. For Windows (`yalt-windows-x86_64.exe` v0.2.0, SHA-256
+`83786db6e7d8d19dad889e91909a7aa5b40d39059e16e387756f448f4013c380`), see
+[customer.md §7 Windows](customer.md#7-windows).
 
 **Check a config** without opening a window:
 
-    clusterwatch --check 10        # runs every tab once (streams for 10 s)
+    yalt --check 10                # runs every tab once (streams for 10 s)
 
 It prints each line as `<tab>⇥<line>`, then one `SUMMARY` line per tab:
 `SUMMARY⇥<tab>⇥<lines>⇥<state>⇥<detail>`, where state is
@@ -60,14 +72,15 @@ It prints each line as `<tab>⇥<line>`, then one `SUMMARY` line per tab:
   script error). The detail shows the error.
 
 Exit 0 when no tab FAILed, 1 otherwise. A tab with no lines is given at least 12 s.
-`tools/install-clusterwatch.sh` refuses to install only on FAIL.
+`tools/install-yalt.sh` refuses to install only on FAIL.
 
-**Source of truth:** `components/clusterwatch` in this repository (imported with its
-history, scrubbed of production values). `~/Rust/clusterwatch` on crash is an older copy.
+**Source of truth:** the standalone [YaLt](https://github.com/tymrek/YaLt) repository
+(v0.2.0 pinned in `tools/install-yalt.sh`; profile at
+[docs/profiles/vanityhost.toml](https://github.com/tymrek/YaLt/blob/main/docs/profiles/vanityhost.toml)).
 
 ## The viewer user and vh-view
 
-clusterwatch logs in as the restricted **viewer user** (`[viewers].user`, default
+YaLt logs in as the restricted **viewer user** (`[viewers].user`, default
 `viewer`), not as the admin. That account:
 
 - logs in with SSH keys only (no password: `*` in shadow), over WireGuard or break-glass
@@ -289,7 +302,7 @@ drops the `PostUp`-loaded private key and kills the tunnel (`04-wireguard` masks
    public key (from `04-wireguard` output or `wg show <interface> public-key`), `Endpoint`
    (`<endpoint_ip>:<listen_port>` from `[wireguard]`), and `AllowedIPs` (the
    `[wireguard].address` subnet and `[backnet].cidr`).
-6. **Optional viewer or digest access:** if the new peer will run `clusterwatch`, add its
+6. **Optional viewer or digest access:** if the new peer will run `yalt` (formerly `clusterwatch`), add its
    SSH public key to `[viewers].authorized_keys_file` and re-run `09-viewers`; if it will
    run `vh-digest`, add its key to `[defcon].pull_authorized_keys_file` and re-run
    `08-defcon`.
@@ -344,9 +357,10 @@ canary). Per-peer `role = "viewer"` firewall and sshd restrictions are planned f
   re-run `sudo ./install.sh -c config.toml`. Phases are idempotent; `install.sh` stops for
   a confirm only when 02, 03 or 04 actually change, and finishes with `10-selftest`.
 - **Workstation tools:**
-  - clusterwatch: `tools/install-clusterwatch.sh [--config FILE] [--no-install]` (builds
-    from `components/clusterwatch`, runs `clusterwatch --check 10`, installs via `.new` +
-    `mv`, keeps `~/.config/clusterwatch/config.toml`).
+  - YaLt (formerly clusterwatch): `tools/install-yalt.sh [--config FILE] [--no-install]`
+    (downloads the pinned YaLt release, verifies SHA-256, runs `yalt --check 10`, installs
+    `/usr/local/bin/yalt` via `.new` + `mv`, keeps a deprecated `clusterwatch` symlink alias
+    and leaves `~/.config/yalt/yalt.toml` untouched).
   - vh-digest: `tools/install-digest.sh [--name NAME] [--at HH:MM] [--enable]` (replaces
     `~/.local/bin/vh-digest` and the user units; leaves `~/.config/vh-digest/<NAME>.toml`
     untouched).

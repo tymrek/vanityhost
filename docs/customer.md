@@ -184,15 +184,16 @@ you:
 
 ## 7. Windows
 
-If your operator gives you the Windows `clusterwatch.exe` viewer to inspect your server's
+If your operator gives you the Windows **YaLt** (`yalt-windows-x86_64.exe`, formerly
+`clusterwatch.exe`, <https://github.com/tymrek/YaLt>) viewer to inspect your server's
 read-only logs from a Windows 10 or Windows 11 PC, follow these steps.
 
 ### Prerequisites
 
-1. **Windows 10 (1809 or newer) or Windows 11 (64-bit).** `clusterwatch.exe` is a single
+1. **Windows 10 (1809 or newer) or Windows 11 (64-bit).** `yalt-windows-x86_64.exe` is a single
    self-contained executable — you do not need to install any Visual C++ runtime.
 2. **Windows OpenSSH Client** (`C:\Windows\System32\OpenSSH\ssh.exe`): included by default
-   on modern Windows 10/11. If `clusterwatch.exe` reports that `ssh.exe` is missing, open
+   on modern Windows 10/11. If YaLt reports that `ssh.exe` is missing, open
    **Settings → System → Optional features**, click **Add a feature**, and install
    **OpenSSH Client**.
 3. **WireGuard for Windows:** install the official WireGuard app from
@@ -202,22 +203,33 @@ read-only logs from a Windows 10 or Windows 11 PC, follow these steps.
 
 ### Installation and configuration
 
-1. **Save the program:** put `clusterwatch.exe` in a convenient folder such as
-   `C:\Users\<you>\AppData\Local\Programs\clusterwatch\clusterwatch.exe` (or your
-   Desktop).
+1. **Download and verify the program:** download `yalt-windows-x86_64.exe` (pinned **v0.2.0**)
+   from <https://github.com/tymrek/YaLt/releases/tag/v0.2.0>, save it in a convenient folder
+   such as `C:\Users\<you>\AppData\Local\Programs\yalt\yalt.exe`, and verify its SHA-256 in
+   PowerShell before running:
+
+   ```powershell
+   (Get-FileHash .\yalt.exe -Algorithm SHA256).Hash.ToLower()
+   # Expected v0.2.0 SHA-256:
+   # 83786db6e7d8d19dad889e91909a7aa5b40d39059e16e387756f448f4013c380
+   ```
+
 2. **Save your SSH key and server fingerprint:**
    - Place the private key file your operator authorised for the restricted `viewer`
      account in `%USERPROFILE%\.ssh\viewer_ed25519`.
    - Add the server's SSH public host key line (provided by your operator) to
-     `%USERPROFILE%\.ssh\known_hosts`. `clusterwatch` always verifies the server's host
+     `%USERPROFILE%\.ssh\known_hosts`. YaLt always verifies the server's host
      key and will refuse to connect if the key is missing or has changed.
-3. **Create the configuration file** at `%APPDATA%\clusterwatch\config.toml` (press
-   `Win+R`, type `%APPDATA%`, create a `clusterwatch` folder, and save `config.toml`
-   inside it). Use the values your operator gives you — below is an example with
-   placeholders:
+3. **Create the configuration file** at `%APPDATA%\yalt\yalt.toml` (press
+   `Win+R`, type `%APPDATA%`, create a `yalt` folder, and save `yalt.toml`
+   inside it). Start from the vanityhost profile
+   ([docs/profiles/vanityhost.toml](https://github.com/tymrek/YaLt/blob/main/docs/profiles/vanityhost.toml))
+   — if migrating an older `clusterwatch` `config.toml`, **append the `[[tabs]]` from the
+   profile and change only the top-level `title`** (otherwise you get generic tabs, and a
+   blanket replace on `^title` renames every tab):
 
    ```toml
-   title = "clusterwatch · example.com"
+   title = "YaLt · example.com"
 
    # Restricted read-only viewer account over WireGuard
    ssh_host = "viewer@10.20.0.1"
@@ -228,21 +240,23 @@ read-only logs from a Windows 10 or Windows 11 PC, follow these steps.
 
    # Leave empty on customer Windows installs
    heartbeat_remote = ""
+
+   # Append [[tabs]] from docs/profiles/vanityhost.toml below this line.
    ```
 
 4. **Turn on WireGuard first:** open **WireGuard for Windows** and click **Activate** on
-   your tunnel. `clusterwatch` checks whether the tunnel is active, but never tries to
+   your tunnel. YaLt checks whether the tunnel is active, but never tries to
    start or change WireGuard on its own.
 5. **Verify the connection (optional):** open PowerShell in the folder containing
-   `clusterwatch.exe` and run:
+   `yalt.exe` and run:
 
    ```powershell
-   .\clusterwatch.exe --check 10
+   .\yalt.exe --check 10
    ```
 
    Each enabled log tab should print `OK` or `QUIET`. If any tab reports `FAIL`, copy the
    output and send it to your operator.
-6. **Launch `clusterwatch.exe`:** double-click `clusterwatch.exe` (or run it from
+6. **Launch `yalt.exe`:** double-click `yalt.exe` (or run it from
    PowerShell). The status bar will show `WireGuard: up` and `heartbeat: off` (heartbeat
    pulls require `rsync` and operator-only access to the monitoring container, so they are
    disabled on customer Windows installs). Use **Ctrl+C** or the **Copy** buttons to copy

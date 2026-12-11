@@ -17,7 +17,7 @@ flowchart TB
     AlertOut["Off-box Alerts (Discord / ntfy)"]
 
     subgraph Operator["Operator Side"]
-        WS["Workstation (clusterwatch · vh-digest · panel-ca)"]
+        WS["Workstation (YaLt · vh-digest · panel-ca)"]
         Puller["Home Puller Box (vh-backup · restic · S3 copy)"]
         Phone["Phone (WireGuard · alerts · optional panel PWA)"]
     end
@@ -99,7 +99,7 @@ flowchart TB
 2. **Forwarding:** Every host and container forwards configured facilities and program names over TCP `514` to `logmon` (`50-forward.conf`). Containers on `honeynet` and `canary` are permitted to reach `logmon:514` and nothing else.
 3. **Source-IP naming & quarantine:** `logmon`'s `10-receive.conf` resolves the sender's IP via `srchost.json` (ignoring the self-reported syslog hostname) and writes `/var/log/remote/<sender>/<program>.log`. Unexpected programs from `honey` are quarantined to `honey/untrusted.log` (defcon `log-forgery`, DEFCON 2).
 4. **Scoring (`defcon`):** `defcon` tails `/var/log/remote/*/*.log` with persistent offsets (`offsets.json`), enforces `[program_sources]` sender bindings (`0.8.1`; a forged line is `log-forgery`, DEFCON 2, since `0.8.2`), scores events into DEFCON 1–5, and tracks heartbeats (`[defcon.expect_hosts]`).
-5. **Alerting & digests:** DEFCON 1–2 events page immediately to Discord/ntfy with `docs/runbook.md#<rule>` anchors; DEFCON 3 events are batched. Daily summaries and state files land in `/var/spool/logmon/defcon/`, where the operator's workstation pulls them read-only via `vh-digest` (over WireGuard) and live streams are watched through `clusterwatch` via `vh-view`.
+5. **Alerting & digests:** DEFCON 1–2 events page immediately to Discord/ntfy with `docs/runbook.md#<rule>` anchors; DEFCON 3 events are batched. Daily summaries and state files land in `/var/spool/logmon/defcon/`, where the operator's workstation pulls them read-only via `vh-digest` (over WireGuard) and live streams are watched through YaLt (`yalt`, formerly `clusterwatch`) via `vh-view`.
 
 ---
 
@@ -119,9 +119,9 @@ flowchart TB
 |---|---|
 | [install.md](install.md) | Step-by-step installation and per-phase reference (`01`–`14`, `vh-backup` puller) |
 | [security.md](security.md) | Threat model, trust boundaries, controls table, DEFCON doctrine, open items |
-| [sysop.md](sysop.md) | Day-to-day operations: `clusterwatch`, `vh-view`, backups/restore, `auditd`/AIDE |
+| [sysop.md](sysop.md) | Day-to-day operations: `yalt` (formerly `clusterwatch`), `vh-view`, backups/restore, `auditd`/AIDE |
 | [runbook.md](runbook.md) | Response procedure for every `defcon`, rollback, and dead-man alert |
-| [config-reference.md](config-reference.md) | Every key in `config.toml`, `clusterwatch`, `vh-digest`, and `vh-backup` |
+| [config-reference.md](config-reference.md) | Every key in `config.toml`, `yalt`/`clusterwatch`, `vh-digest`, and `vh-backup` |
 | [role-developer-guide.md](role-developer-guide.md) | Packaging a new single- or multi-container manifest role |
 | [migration.md](migration.md) | Moving a customer site (P1) or migrating a whole host to new hardware |
 | [troubleshooting.md](troubleshooting.md) | Symptom → check → fix reference |

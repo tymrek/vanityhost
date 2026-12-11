@@ -255,7 +255,7 @@ copies the spool; `ssh -i KEY spool@<logmon backnet_ip> id` is refused.
 4. Adds the viewer user to sshd's `AllowUsers` (`sshd -t` first; the previous file comes
    back on failure).
 
-**Before you run it:** put the clusterwatch key(s), one public key per line, without
+**Before you run it:** put the YaLt viewer key(s), one public key per line, without
 options, in `[viewers].authorized_keys_file` (default
 `/etc/vanityhost/viewer_authorized_keys`). Without the file the user exists but nobody can
 log in as it (the phase says so).
@@ -271,7 +271,7 @@ From your workstation, over WireGuard:
 
     ssh viewer@<host tunnel address> dnscheck     # runs
     ssh viewer@<host tunnel address> id           # "vh-view: not allowed: id"
-    clusterwatch --check 10                       # every tab reports lines; exit 0
+    yalt --check 10                               # every tab reports lines; exit 0
 
 A second run of the phase reports `0 changed`.
 
