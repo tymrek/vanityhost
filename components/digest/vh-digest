@@ -415,6 +415,159 @@ def aide_numbers(a):
             "failed": 1 if a.get("failed") else 0}
 
 
+_ASN_RE = re.compile(r"^AS[1-9]\d{0,9}$", re.I)
+_KV_TOK_RE = re.compile(r"([a-z_]+)=(\S+)")
+
+
+def _valid_asn(val):
+    if not isinstance(val, str):
+        return None
+    s = val.strip().upper()
+    return s if _ASN_RE.fullmatch(s) else None
+
+
+def _valid_prefix(val):
+    if not isinstance(val, str):
+        return None
+    try:
+        return str(ipaddress.ip_network(val.strip(), strict=False))
+    except ValueError:
+        return None
+
+
+def parse_tarpit_kv(lines, day=None):
+    """Summarize tarssh --log-format kv CLOSE lines (raw or rsyslog-prefixed).
+    Returns clients trapped, longest trapped time (s), and top source ASN or prefix
+    strictly from the data (never invented)."""
+    clients = 0
+    longest = 0.0
+    prefixes = collections.Counter()
+    asns = collections.Counter()
+    for raw in lines:
+        line = raw.strip()
+        if not line:
+            continue
+        if day and re.match(r"^\d{4}-\d{2}-\d{2}T", line) and not line.startswith(day):
+            continue
+        idx = line.find("CLOSE ")
+        if idx < 0:
+            continue
+        kv = dict(_KV_TOK_RE.findall(line[idx + 6:]))
+        clients += 1
+        t_raw = kv.get("time")
+        if t_raw is not None:
+            try:
+                t_val = float(t_raw)
+                if t_val >= 0 and t_val != float("inf") and t_val == t_val:
+                    longest = max(longest, t_val)
+            except ValueError:
+                pass
+        host = kv.get("host")
+        if host:
+            try:
+                ip = ipaddress.ip_address(host)
+                plen = 24 if ip.version == 4 else 48
+                prefixes[str(ipaddress.ip_network(f"{ip}/{plen}", strict=False))] += 1
+            except ValueError:
+                pass
+        asn = _valid_asn(kv.get("asn"))
+        if asn:
+            asns[asn] += 1
+    out = {"clients_trapped": clients, "longest_s": round(longest, 1)}
+    if asns:
+        top_asn, cnt = sorted(asns.items(), key=lambda x: (-x[1], x[0]))[0]
+        out["top_asn"] = top_asn
+        out["top_asn_count"] = cnt
+    if prefixes:
+        top_pfx, cnt = sorted(prefixes.items(), key=lambda x: (-x[1], x[0]))[0]
+        out["top_prefix"] = top_pfx
+        out["top_prefix_count"] = cnt
+    return out
+
+
+def _normalize_tarpit_json(data):
+    """Validate and sanitize a pre-aggregated tarpit summary JSON object."""
+    if not isinstance(data, dict) or "clients_trapped" not in data:
+        return None
+    try:
+        clients = int(data["clients_trapped"])
+        longest = float(data.get("longest_s", 0.0))
+    except (TypeError, ValueError):
+        return None
+    if clients < 0 or longest < 0 or longest != longest or longest == float("inf"):
+        return None
+    out = {"clients_trapped": clients, "longest_s": round(longest, 1)}
+    asn = _valid_asn(data.get("top_asn"))
+    if asn:
+        out["top_asn"] = asn
+        if isinstance(data.get("top_asn_count"), int) and not isinstance(data.get("top_asn_count"), bool) and data["top_asn_count"] >= 0:
+            out["top_asn_count"] = data["top_asn_count"]
+    pfx = _valid_prefix(data.get("top_prefix"))
+    if pfx:
+        out["top_prefix"] = pfx
+        if isinstance(data.get("top_prefix_count"), int) and not isinstance(data.get("top_prefix_count"), bool) and data["top_prefix_count"] >= 0:
+            out["top_prefix_count"] = data["top_prefix_count"]
+    return out
+
+
+def read_tarpit(cfg, day):
+    """Read tarpit summary for `day` from local_dir (tarpit-<day>.json, matching tarpit.json,
+    or raw tarssh kv log tarpit-<day>.log). Returns None if the cluster has no tarpit data."""
+    local_dir = cfg["local_dir"]
+    for name in (f"tarpit-{day}.json", "tarpit.json"):
+        path = os.path.join(local_dir, name)
+        if not os.path.isfile(path):
+            continue
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, json.JSONDecodeError):
+            continue
+        if name == "tarpit.json" and isinstance(data, dict) and data.get("date") and data.get("date") != day:
+            continue
+        norm = _normalize_tarpit_json(data)
+        if norm is not None:
+            return norm
+    log_path = os.path.join(local_dir, f"tarpit-{day}.log")
+    if os.path.isfile(log_path):
+        try:
+            with open(log_path, encoding="utf-8", errors="replace") as f:
+                return parse_tarpit_kv(f, day=day)
+        except OSError:
+            return None
+    return None
+
+
+def tarpit_lines(t):
+    """The tarpit fact line for the numbers block; empty when no tarpit data is present."""
+    if not t:
+        return []
+    line = f"tarpit: {t['clients_trapped']} clients trapped, longest {t['longest_s']:.1f}s"
+    if t.get("top_asn"):
+        cnt = f" ({t['top_asn_count']})" if "top_asn_count" in t else ""
+        line += f", top source {t['top_asn']}{cnt}"
+    elif t.get("top_prefix"):
+        cnt = f" ({t['top_prefix_count']})" if "top_prefix_count" in t else ""
+        line += f", top source {t['top_prefix']}{cnt}"
+    return [line]
+
+
+def tarpit_numbers(t):
+    """For the model: validated counts, duration, and validated ASN/prefix only."""
+    if not t:
+        return None
+    out = {"clients_trapped": int(t["clients_trapped"]), "longest_s": float(t["longest_s"])}
+    if t.get("top_asn"):
+        out["top_asn"] = t["top_asn"]
+        if "top_asn_count" in t:
+            out["top_source_count"] = int(t["top_asn_count"])
+    elif t.get("top_prefix"):
+        out["top_prefix"] = t["top_prefix"]
+        if "top_prefix_count" in t:
+            out["top_source_count"] = int(t["top_prefix_count"])
+    return out
+
+
 def numbers_block(cfg, day, s, prev, hb):
     def delta(lvl):
         if not prev:
@@ -432,6 +585,7 @@ def numbers_block(cfg, day, s, prev, hb):
     out += disk_lines(read_disk(cfg))
     out += updates_lines(read_updates(cfg))
     out += aide_lines(read_aide(cfg))
+    out += tarpit_lines(read_tarpit(cfg, day))
     if s["silent_hosts"]:
         out.append("silent hosts (host-silence): " + ", ".join(s["silent_hosts"]))
     if s["rules"]:
@@ -633,6 +787,7 @@ def llm_payload(s, prev):
             "disk": s.get("disk_numbers"),
             "updates": s.get("updates_numbers"),
             "integrity": s.get("aide_numbers"),
+            "tarpit": s.get("tarpit_numbers"),
         },
         "previous_day_events_by_level": (
             {f"{k} ({LEVEL_NAME.get(k, '?')})": v for k, v in prev["events_by_level"].items()} if prev else None),
@@ -819,6 +974,7 @@ def main():
     s["disk_numbers"] = disk_numbers(read_disk(cfg))
     s["updates_numbers"] = updates_numbers(read_updates(cfg))
     s["aide_numbers"] = aide_numbers(read_aide(cfg))
+    s["tarpit_numbers"] = tarpit_numbers(read_tarpit(cfg, day))
     prev_rows = read_day(cfg, prev_day)
     prev = summarize(prev_rows) if prev_rows else None
     hb = read_heartbeat(cfg)
