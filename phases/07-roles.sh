@@ -135,10 +135,32 @@ ct_rsyslog_apply() { # NAME PATH...
 # ---------------------------------------------------------------------------
 HONEY_PKGS=(python3.13 python3.13-venv rsyslog logrotate)
 
+# OpenCanary held while a decoy is on a provisioning address (2026-12-10): a container restart
+# there would start it (enabled) from a DHCP-pool address, and its lines would come from a
+# sender opencanary isn't bound to (defcon >= 0.8.2: log-forgery, DEFCON 2, every monthly
+# refresh-canary). Disabled before the provision restart, enabled and started again at live.
+declare -A OC_HELD=()
+oc_hold() { # CONTAINER (running or not)
+  local c=$1
+  [[ $(ct_state "$c") == RUNNING ]] || return 0
+  if ct_x "$c" systemctl is-enabled --quiet opencanary.service 2>/dev/null; then
+    ct_x "$c" systemctl disable --now --quiet opencanary.service || fail "$c: could not disable opencanary before provisioning"
+    OC_HELD[$c]=1
+  fi
+}
+oc_release() { # CONTAINER (running, at its live address)
+  local c=$1
+  [[ ${OC_HELD[$c]:-0} -eq 1 ]] || return 0
+  ct_x "$c" systemctl enable --now --quiet opencanary.service ||
+    say "WARNING: $c: opencanary didn't start again after provisioning (the role's steps below retry)"
+  unset "OC_HELD[$c]"
+}
+
 # eth0 of honey: "provision" = the backnet by DHCP (apt/pip can reach the internet),
 # "live" = the honeynet at [roles.honey].honeynet_ip (no egress). Restarts the container.
 honey_net() {
   local mode=$1 c=$VH_CT_HONEY
+  [[ $mode != provision ]] || oc_hold "$c"
   [[ $(ct_state "$c") != RUNNING ]] || incus stop "$c" >/dev/null
   if [[ -z $(incus config device get "$c" eth0 type 2>/dev/null || true) ]]; then
     incus config device override "$c" eth0 >/dev/null   # an instance-local copy of the profile's eth0
@@ -161,6 +183,7 @@ honey_net() {
     sleep 1
   done
   ct_x "$c" systemctl is-system-running --wait >/dev/null 2>&1 || true
+  [[ $mode != live ]] || oc_release "$c"
 }
 
 # The venv's `pip freeze` compared with [honey].constraints: same packages, same versions
@@ -371,6 +394,7 @@ CANARY_PKGS=(python3.13 python3.13-venv rsyslog logrotate samba)
 
 canary_net() { # provision | live
   local c=$VH_CT_CANARY
+  [[ $1 != provision ]] || oc_hold "$c"
   [[ $(ct_state "$c") != RUNNING ]] || incus stop "$c" >/dev/null
   [[ -n $(incus config device get "$c" eth0 type 2>/dev/null || true) ]] || incus config device override "$c" eth0 >/dev/null
   # SR-18: live, its fixed MAC, which the firewall's IPv6 canary rules match. To provision, a
@@ -392,6 +416,7 @@ canary_net() { # provision | live
   local i
   for ((i = 0; i < 60; i++)); do ct_x "$c" sh -c "ip -4 route | grep -q '^default'" 2>/dev/null && break; sleep 1; done
   ct_x "$c" systemctl is-system-running --wait >/dev/null 2>&1 || true
+  [[ $1 != live ]] || oc_release "$c"
 }
 
 role_canary() {

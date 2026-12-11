@@ -112,7 +112,8 @@ DEFCON 1.
 **Fires:** the internal canary tried to connect out (`CANARY-OUT`): anything but logmon:514
 and DHCP. It has no legitimate egress at all.
 **Do:** `incus exec canary -- ss -tnp` and its processes; check its package changes
-(`refresh-canary` runs apt only monthly, on a dynamic address, so that isn't CANARY-OUT).
+(`refresh-canary` runs apt only monthly, on a dynamic address, so that isn't CANARY-OUT;
+OpenCanary is disabled while it does, so no `opencanary` line comes from that address).
 Unexplained egress = the canary is compromised: stop it (`incus stop canary`), snapshot it
 first, then DEFCON 1 thinking for whatever reached it.
 

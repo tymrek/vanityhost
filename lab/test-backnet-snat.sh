@@ -75,10 +75,13 @@ for k in sys.argv[2:]:
     print(v if v != "" else "-")' "$CFG" "$@"; }
 read -r BB BCIDR HOSTIP PUBIF HCIDR WGIF RD < <(q backnet.bridge backnet.cidr uplink.host_ip uplink.interface \
   honeynet.cidr wireguard.interface logging.remote_dir | tr '\n' ' ')
-eval "$(python3 -I -B lib/config.py env "$CFG" | grep -E '^VH_(CT_[A-Z]+|ROLES_[A-Z]+_BACKNET_IP|ROLES_HONEY_HONEYNET_IP|BACKNET_DHCP_RANGE|PEER_NAMES|WIREGUARD_PEERS[A-Z_]*)=')"
+eval "$(python3 -I -B lib/config.py env "$CFG" | grep -E '^VH_(CT_[A-Z]+|ROLES_[A-Z]+_BACKNET_IP|ROLES_NS_PUBLIC_IP|ROLES_HONEY_HONEYNET_IP|BACKNET_DHCP_RANGE|PEER_NAMES|WIREGUARD_PEERS[A-Z_]*)=')"
 EG=("$VH_CT_WWW" "$VH_CT_NS" "$VH_CT_ZNC" "$VH_CT_LOGMON")
 declare -A IPOF=([$VH_CT_WWW]=$VH_ROLES_WWW_BACKNET_IP [$VH_CT_NS]=$VH_ROLES_NS_BACKNET_IP
                  [$VH_CT_ZNC]=$VH_ROLES_ZNC_BACKNET_IP [$VH_CT_LOGMON]=$VH_ROLES_LOGMON_BACKNET_IP)
+# the translated source: the host's address; ns's own public address when it has one (edge_nat's
+# NOTIFY rule takes all of ns's traffic to the uplink, before the backnet's snat; as production)
+declare -A XTO=([$VH_CT_WWW]=$HOSTIP [$VH_CT_NS]=${VH_ROLES_NS_PUBLIC_IP:-$HOSTIP} [$VH_CT_ZNC]=$HOSTIP [$VH_CT_LOGMON]=$HOSTIP)
 
 if ! phases/05-incus.sh -c "$CFG" apply > /root/snat-05.log 2>&1; then
   say bad "05-incus: $(grep FAIL /root/snat-05.log | tail -n 2 | tr '\n' ' ')"; exit 0
@@ -100,17 +103,18 @@ s=$(nft list chain ip edge_nat postrouting | grep -c "snat to $HOSTIP" || true)
 [[ $s -ge 1 ]] && say ok "edge_nat: snat to the host's uplink address loaded" || say bad "edge_nat: no snat to $HOSTIP"
 
 # observers after srcnat (a filter chain, priority 500: every packet, with its translated source): per egress container translated / untranslated on the
-# uplink; anything from the backnet translated on any other interface
+# uplink; anything from the backnet translated on any other interface (original direction only:
+# the replies to the containers' own connections leave by the bridge with a foreign source)
 obs="table ip vhobs {
   chain post {
     type filter hook postrouting priority 500; policy accept;"   # filter, not nat: a nat chain sees no packet after edge_nat's snat
 for c in "${EG[@]}"; do
   obs+="
-    ct original ip saddr ${IPOF[$c]} ip saddr $HOSTIP oifname \"$PUBIF\" counter comment \"xlat-$c\"
+    ct original ip saddr ${IPOF[$c]} ip saddr ${XTO[$c]} oifname \"$PUBIF\" counter comment \"xlat-$c\"
     ip saddr ${IPOF[$c]} oifname \"$PUBIF\" counter comment \"raw-$c\""
 done
 obs+="
-    ct original ip saddr $BCIDR ip saddr != $BCIDR oifname != \"$PUBIF\" counter comment \"elsewhere\"
+    ct direction original ct original ip saddr $BCIDR ip saddr != $BCIDR oifname != \"$PUBIF\" counter comment \"elsewhere\"
   }
 }"
 nft delete table ip vhobs 2>/dev/null || true
@@ -145,7 +149,7 @@ for c in "${EG[@]}"; do
     > /root/snat-$c.txt 2>&1
   x=$(cnt "xlat-$c") r=$(cnt "raw-$c")
   grep -q '^HTTP/' /root/snat-$c.txt && [[ ${x:-0} -gt 0 && ${r:-1} -eq 0 ]] &&
-    say ok "$c -> deb.debian.org: answered; on the uplink $x packet(s) translated to $HOSTIP, 0 untranslated" ||
+    say ok "$c -> deb.debian.org: answered; on the uplink $x packet(s) translated to ${XTO[$c]}, 0 untranslated" ||
     say bad "$c -> internet: '$(head -n 1 /root/snat-$c.txt | tr -d '\r')', translated ${x:-?}, untranslated ${r:-?}"
 done
 
