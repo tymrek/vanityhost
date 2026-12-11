@@ -244,7 +244,12 @@ def do_restore(frm, sec):
                 incus(ct, ["systemctl", "start", s], check=False)
         bad = [f"{ct}:{s}" for ct, s in units if incus(ct, ["systemctl", "is-active", "--quiet", s], check=False).returncode != 0]
         if bad:
-            raise Failed(f"{role}: not active after the restore: {', '.join(bad)}")
+            why = []
+            for b in bad:   # what the unit said last: the reason is usually there
+                ct, unit = b.split(":", 1)
+                j = incus(ct, ["journalctl", "-u", unit, "-n", "4", "--no-pager", "-o", "cat"], check=False)
+                why.append(f"{b}: " + " | ".join(j.stdout.decode(errors="replace").strip().splitlines()[-4:]))
+            raise Failed(f"{role}: not active after the restore: {'; '.join(why)}")
         for c in changes:
             print(f"changed: {role}: {c} from the backup")
 
