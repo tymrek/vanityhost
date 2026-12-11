@@ -211,6 +211,13 @@ for x in ircbot:ircbot.service ircbot-fetch:ircbot-fetch.service; do
     say bad "$c: state '${st:-?}', $u pid '${pid:-?}', NoNewPrivs '${nnp:-?}'"
 done
 
+# the header's "0600 ircbot:ircbot secret, zero TCP listeners on ircbot" (expected since 1e45521,
+# never written: round 19 counted 14 of 15). ss's END proves it ran inside the container.
+sec=$(incus exec ircbot -- stat -c '%a %U %G' /etc/ircbot/auth.toml 2>/dev/null)
+lst=$(incus exec ircbot -- sh -c 'ss -Hltn && echo END' 2>/dev/null)
+[[ $sec == "600 ircbot ircbot" && $lst == END ]] && say ok "ircbot: /etc/ircbot/auth.toml 0600 ircbot:ircbot, no TCP listener at all" ||
+  say bad "ircbot: auth.toml '${sec:-missing}', listeners '$(tr '\n' ' ' <<<"${lst:-ss didn't run}")'"
+
 # ircbot-fetch reaches the internet (an address resolved on the host: fetch's own DNS is
 # the role's business), which from 10.110.30.3 only works through the uplink SNAT
 ip=$(getent ahostsv4 deb.debian.org | awk 'NR == 1 {print $1}')
