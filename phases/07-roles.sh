@@ -111,6 +111,9 @@ common_ct() { # NAME TARGET (the container; its render target = the role)
       esac
     fi
   done
+  # Debian's rsyslog.service sets NoNewPrivileges, the image's lxc generator turns it off: the
+  # drop-in puts it back (2026-12-11); the caller's rsyslog restart makes it take effect
+  ct_install_file "$c" "$t" /etc/systemd/system/rsyslog.service.d/zzzz-sandbox.conf && { units=1; fwd=1; }
   [[ $units -eq 0 ]] || { ct_x "$c" systemctl daemon-reload; changed "$c: systemd daemon-reload"; }
   [[ $journal -eq 0 ]] || { ct_x "$c" systemctl restart systemd-journald; changed "$c: systemd-journald restarted"; }
   [[ $units -eq 0 ]] || ct_x "$c" systemctl restart logrotate.timer
@@ -592,6 +595,10 @@ role_ns() {
   local conf=0 zch=0
   ct_install_file "$c" ns /etc/bind/named.conf.local && conf=1
   ct_install_file "$c" ns /etc/bind/named.conf.options && conf=1
+  local sb=0
+  if ct_install_file "$c" ns /etc/systemd/system/named.service.d/zzzz-sandbox.conf; then
+    sb=1; ct_x "$c" systemctl daemon-reload; changed "ns: systemd daemon-reload (named NoNewPrivileges drop-in)"
+  fi
   # the zone's serial is rendered from today's date: a zone that differs from the installed
   # one only in its serial stays as it is (no rewrite, no reload, the same serial for the
   # secondaries); a zone whose content changed gets a serial above the installed one
@@ -609,6 +616,9 @@ role_ns() {
   if ! ct_unit_enable_now "$c" named.service; then
     if [[ $conf -eq 1 ]]; then ct_x "$c" rndc reconfig; changed "ns: rndc reconfig"; fi
     if [[ $zch -eq 1 ]]; then ct_x "$c" rndc reload "$domain" >/dev/null; changed "ns: rndc reload $domain"; fi
+  fi
+  if [[ $sb -eq 1 ]]; then   # NoNewPrivileges only takes effect at a start (the new config is loaded by then)
+    ct_x "$c" systemctl restart named.service; changed "ns: named restarted (NoNewPrivileges)"
   fi
   local want have i
   want=$(awk '/SOA/ {f=1} f && /[0-9]{10}/ {match($0, /[0-9]{10}/); print substr($0, RSTART, 10); exit}' "$WORK/zone")
@@ -649,6 +659,10 @@ role_www() {
     ct_x "$c" install -d -o root -g root -m 0755 "$VH_SITE_WEB_ROOT"
     changed "$c:$VH_SITE_WEB_ROOT root:root 0755 (content is yours)"
   fi
+  local sb=0
+  if ct_install_file "$c" www /etc/systemd/system/caddy.service.d/zzzz-sandbox.conf; then
+    sb=1; ct_x "$c" systemctl daemon-reload; changed "www: systemd daemon-reload (caddy NoNewPrivileges drop-in)"
+  fi
   ct_install_file "$c" www /etc/caddy/Caddyfile && cf=1
   if [[ $cf -eq 1 ]]; then
     if ! ct_x "$c" caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >"$WORK/cv" 2>&1; then
@@ -661,6 +675,9 @@ role_www() {
   if ! ct_unit_enable_now "$c" caddy.service && [[ $cf -eq 1 ]]; then
     ct_x "$c" systemctl reload caddy.service
     changed "www: caddy reloaded (Caddyfile changed)"
+  fi
+  if [[ $sb -eq 1 ]]; then   # NoNewPrivileges only takes effect at a start
+    ct_x "$c" systemctl restart caddy.service; changed "www: caddy restarted (NoNewPrivileges)"
   fi
   ct_x "$c" systemctl is-active --quiet caddy.service || fail "www: caddy.service is not running"
 }
@@ -920,6 +937,7 @@ mrole_unit() { # ROLE UNIT
     [[ $k == "$c" ]] || continue
     case $path in
       /etc/apt/apt.conf.d/52security-only|/etc/systemd/resolved.conf.d/50-local.conf) continue ;;
+      /etc/systemd/system/rsyslog.service.d/zzzz-sandbox.conf) continue ;;   # common_ct
     esac
     [[ " ${COMMON[*]} " == *" $path "* ]] && continue
     if ct_install_file "$c" "$c" "$path" "$mode"; then

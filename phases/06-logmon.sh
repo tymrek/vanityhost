@@ -68,6 +68,11 @@ do_apply() {
     ct_x "$C" systemctl daemon-reload
     changed "$C: systemd daemon-reload (rsyslog drop-in)"
   fi
+  # Debian's rsyslog.service sets NoNewPrivileges; the image's lxc generator turns it off: put back
+  if ct_install_file "$C" logmon /etc/systemd/system/rsyslog.service.d/zzzz-sandbox.conf; then
+    ct_x "$C" systemctl daemon-reload; recv=1
+    changed "$C: systemd daemon-reload (rsyslog NoNewPrivileges drop-in; rsyslog restarts below)"
+  fi
   ct_install_file "$C" logmon /etc/logrotate.d/remote || true
   ct_install_file "$C" logmon /etc/systemd/journald.conf.d/size.conf && journal=1
   ct_install_file "$C" logmon /etc/logrotate.d/rsyslog || true

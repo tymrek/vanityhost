@@ -5,7 +5,7 @@
 # enabled roles in $RENDER/roles-check.json (lib/render.py writes it from roles/*/manifest.toml):
 #   always       the default Incus profile never nests (security.nesting unset or false); no
 #                running container but the decoys listens on a database port beyond loopback
-#   per container systemd-resolved masked and a static /etc/resolv.conf (eth0's bridge address);
+#   per container rsyslog with NoNewPrivs 1 (zzzz-sandbox.conf); systemd-resolved masked and a static /etc/resolv.conf (eth0's bridge address);
 #                nesting as declared (unset/false unless nesting.enabled; reported if on);
 #                no database port on a non-loopback address (a decoy's declared port excepted),
 #                and for a socket server its Unix socket listening and no TCP listener at all;
@@ -66,6 +66,7 @@ for m in d["roles"]:
             print("\x1f".join([a[0], n, ct] + [str(x) for x in a[1:]]))
         row("nesting", "1" if ns["enabled"] else "0", ns.get("runtime", ""))
         row("resolver")
+        row("rsyslognnp")
         decoy_ports = [str(p["port"]) for p in net["ports"]["listen"] if m["kind"] == "decoy"]
         row("dbport", ",".join(decoy_ports))
         if u["database"]["mode"] == "socket-server":
@@ -105,6 +106,11 @@ while IFS=$'\x1f' read -r kind role c a b c_ <&3; do   # fd 3: incus exec reads 
       v=$(incus config get "$c" security.nesting 2>/dev/null)
       if [[ $a == 1 ]]; then [[ $v == true ]] && ok "$c: nested runtime $b (declared: nesting.enabled)" || bad "$c: nesting declared but security.nesting=${v:-unset}"
       else [[ -z $v || $v == false ]] && ok "$c: not nested" || bad "$c: security.nesting=$v but the manifest doesn't declare nesting"; fi ;;
+    rsyslognnp)
+      pid=$(incus exec "$c" -- systemctl show -p MainPID --value rsyslog.service 2>/dev/null)
+      # shellcheck disable=SC2016  # awk's $2
+      nnp=$(incus exec "$c" -- awk '/^NoNewPrivs:/ {print $2}' "/proc/${pid:-0}/status" 2>/dev/null)
+      [[ ${pid:-0} != 0 && $nnp == 1 ]] && ok "$c: rsyslog runs with NoNewPrivs 1" || bad "$c: rsyslog pid '${pid:-?}' NoNewPrivs '${nnp:-?}' (2026-12-11 drop-in)" ;;
     resolver)
       # 2026-12-11: no systemd-resolved, a static resolv.conf naming eth0's bridge address
       net=$(incus query "/1.0/instances/$c" 2>/dev/null | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["expanded_devices"]["eth0"]["network"])' 2>/dev/null || true)

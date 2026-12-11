@@ -42,7 +42,7 @@ external dead-man checks, and off-box age-sealed backups for a clean rebuild.
 | **WireGuard-only admin & viewer access** | Host `01-base`, `04-wireguard`, `09-viewers` (`sshd` `AllowUsers`, `vh-view` forced command, `lib/sshkeys.py` rejecting weak RSA keys) | `tests/passive/20-access.sh`, `lab/test-04-wireguard.sh`, `lab/test-09-viewers.sh`, `tools/test-sshkeys.py` |
 | **Unprivileged Incus containers & limits** | Host `05-incus` (`root:1000000:1000000000`, `incus-user.*` masked, default profile never nests), `07-roles` (`limits.memory`/CPU/processes) | `tests/passive/30-containers.sh`, `tests/passive/65-roles.sh`, `lab/test-05-incus.sh` |
 | **Default-deny manifest role egress & DB socket invariant** | `lib/roles.py`, `lib/mroles.py`, `03-firewall`, `07-roles` (`egress.mode = "none"` default; no NAT on private bridges; no DB TCP port beyond loopback) | `tools/test-roles.py`, `tests/passive/65-roles.sh`, `lab/test-roles-pair.sh`, `lab/test-role-updates.sh` |
-| **Manifest role sandboxing (`NoNewPrivileges`)** | `lib/render.py` (`zzzz-sandbox.conf` drop-in sorting after `zzz-lxc-service.conf`), `07-roles` | `tests/passive/65-roles.sh` (live `/proc/<pid>/status` `NoNewPrivs: 1` check) |
+| **`NoNewPrivileges` in containers** ([details](#nonewprivileges-in-containers)) | `lib/render.py` (`zzzz-sandbox.conf` drop-in sorting after `zzz-lxc-service.conf`): manifest roles' strict units, defcon, znc, and since 2026-12-11 caddy, named and rsyslog in every container; `06-logmon`, `07-roles` restart the unit so it takes effect | `tests/passive/65-roles.sh`, `tests/passive/30-containers.sh` (live `/proc/<pid>/status` `NoNewPrivs: 1`) |
 | **No resolver in manifest role containers** (2026-12-11; [details](#role-container-resolver)) | `07-roles` (`mrole_resolver`: `systemd-resolved` and its sockets masked, a static `/etc/resolv.conf`: eth0's bridge `dnsmasq` only with `egress.allow_dns_host`, otherwise no nameserver) | `tests/passive/65-roles.sh` (`resolver`: masked, inactive, a plain file, the expected nameserver, no `:53` listener) |
 | **Secrets handling & `0600` defaults** | `lib/roles.py` (default `0600` service-owned, world bits always refused), `tools/check-private.py`, `.githooks/*`, `tools/golden-diff.py` secret masking | `tools/security-gate.sh`, `tools/test-golden-diff-mask.py`, `tools/test-roles.py` |
 | **Source-bound log alerting & forgery resistance** | `06-logmon` (`srchost.json`), `08-defcon` (`defcon 0.8.2` `HOST_PROGRAMS` + `SERVICE_PROGRAMS` bindings, `log-forgery`, and the `unknown-log-program` rename guard) | `tests/passive/40-logging.sh`, `tests/passive/50-defcon.sh` (a trusted name from the wrong sender FAILs), `tools/role-rule-samples.py`, `tests/coverage/coverage.sh`, `tests/active/redteam.sh` (F1, F3) |
@@ -52,6 +52,25 @@ external dead-man checks, and off-box age-sealed backups for a clean rebuild.
 | **Automated security updates & pin-age checks** | Host `12-updates` (`vh-ct-update` Debian-Security only, `APT::Update::Error-Mode=any`, `logmon` last, `PIN-STALE`/`PIN-OK` on `pinned_date`) | `tests/passive/82-updates.sh`, `lab/test-container-updates.sh`, `lab/test-role-updates.sh` |
 | **Per-install neutrality** | `tools/new-config` (randomised names, ranges, ports, decoys, web fingerprint; comments stripped from container files) | `tests/passive/70-fingerprint.sh`, `tools/test-new-config.py`, `lab/test-new-config.sh` |
 | **Pre-go-live static & supply-chain gate** | `tools/security-gate.sh` (`cargo audit`, `gitleaks`, `pip-audit`, `check-private`, `golden-diff` masking, `lib/roles.py check`, `shellcheck`, pinned-download scan, `role-rule-samples.py`) | Run on workstation (`--pip-audit-in-lab` with lab VM) |
+
+<a id="nonewprivileges-in-containers"></a>
+### NoNewPrivileges in containers
+
+The Debian container image's lxc generator writes `/run/systemd/system/service.d/zzz-lxc-service.conf`
+at every boot, setting `NoNewPrivileges=no` for **every** service, whatever its unit asks for.
+vanityhost puts it back with a drop-in named to sort after it, `zzzz-sandbox.conf`
+(`NoNewPrivileges=yes`), for:
+
+- manifest roles' `strict` units, logmon's `defcon.service` and `znc.service` (2026-12-10);
+- since 2026-12-11 (operator decision), `rsyslog.service` in every container (Debian's own
+  unit asks for it), `caddy.service` in www and `named.service` in ns (Debian's units don't ask,
+  and none of the three needs to gain privileges through exec: caddy's bind capability is
+  given by systemd before the exec, and named drops to `bind` itself).
+
+A compromised daemon can then no longer gain privileges through a setuid or file-capability
+binary inside the container. The setting only takes effect at a start, so the phases restart the
+unit when they install the drop-in. The self-test reads each process's own `NoNewPrivs:` line in
+`/proc/<pid>/status`, not just systemd's view.
 
 <a id="role-container-resolver"></a>
 ### Role containers: no local resolver

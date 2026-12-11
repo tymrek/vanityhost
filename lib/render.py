@@ -817,6 +817,8 @@ def manifest(cfg, ctx, roles):
             add(t, "/etc/systemd/resolved.conf.d/50-local.conf",
                 "common/etc/systemd/resolved.conf.d/50-local.conf")
         add(t, "/etc/logrotate.d/rsyslog", "common/etc/logrotate.d/rsyslog")
+        if t != "host":   # Debian's rsyslog.service sets NoNewPrivileges; the lxc generator undoes it (2026-12-11)
+            add(t, "/etc/systemd/system/rsyslog.service.d/zzzz-sandbox.conf", "common/etc/systemd/system/sandbox.d/zzzz-sandbox.conf")
         add(t, "/etc/systemd/system/logrotate.timer.d/hourly.conf",
             "common/etc/systemd/system/logrotate.timer.d/hourly.conf")
 
@@ -903,11 +905,13 @@ def manifest(cfg, ctx, roles):
     if on("www"):
         add("www", "/etc/caddy/Caddyfile", "www/etc/caddy/Caddyfile")
         add("www", "/etc/rsyslog.d/40-caddy.conf", "www/etc/rsyslog.d/40-caddy.conf")
+        add("www", "/etc/systemd/system/caddy.service.d/zzzz-sandbox.conf", "common/etc/systemd/system/sandbox.d/zzzz-sandbox.conf")   # 2026-12-11
         common("www")
     if on("ns"):
         add("ns", ctx["zone_file"], "ns/var/lib/bind/db.zone")
         add("ns", "/etc/bind/named.conf.local", "ns/etc/bind/named.conf.local")
         add("ns", "/etc/bind/named.conf.options", "ns/etc/bind/named.conf.options")
+        add("ns", "/etc/systemd/system/named.service.d/zzzz-sandbox.conf", "common/etc/systemd/system/sandbox.d/zzzz-sandbox.conf")   # 2026-12-11
         common("ns")
     if on("znc"):
         add("znc", "/etc/systemd/system/znc.service", "znc/etc/systemd/system/znc.service")

@@ -38,6 +38,22 @@ for br in "${pools[@]}"; do
   [[ -z $dyn ]] && ok "$b: every container has a fixed address outside the pool" || bad "$b: containers in or from the DHCP pool:$dyn"
 done
 expect "$(( 2 * ${#pools[@]} ))" "DHCP pool checks"
+# 2026-12-11: NoNewPrivileges in effect (the process's own view) for rsyslog in every container,
+# caddy in www, named in ns: the lxc generator's zzz-lxc-service.conf turns it off, the render's
+# zzzz-sandbox.conf puts it back (docs/security.md#nonewprivileges-in-containers)
+mark
+nnp_rows=()
+for c in $(containers); do nnp_rows+=("$(ctname "$c") rsyslog.service"); done
+on www && nnp_rows+=("$VH_CT_WWW caddy.service")
+on ns && nnp_rows+=("$VH_CT_NS named.service")
+for r in "${nnp_rows[@]}"; do
+  read -r c u <<<"$r"
+  pid=$(incus exec "$c" -- systemctl show -p MainPID --value "$u" 2>/dev/null)
+  # shellcheck disable=SC2016  # awk's $2
+  nnp=$(incus exec "$c" -- awk '/^NoNewPrivs:/ {print $2}' "/proc/${pid:-0}/status" 2>/dev/null)
+  [[ ${pid:-0} != 0 && $nnp == 1 ]] && ok "$c: $u runs with NoNewPrivs 1 (pid $pid)" || bad "$c: $u pid '${pid:-?}' NoNewPrivs '${nnp:-?}' (zzzz-sandbox.conf missing, or not restarted since)"
+done
+expect "${#nnp_rows[@]}" "NoNewPrivileges in the core containers"
 mark
 for u in incus-user.socket incus-user.service; do
   [[ $(systemctl is-enabled "$u" 2>/dev/null) == masked ]] && ok "$u masked" || bad "$u not masked"
