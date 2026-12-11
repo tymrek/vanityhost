@@ -835,8 +835,40 @@ mrole_artefact() {
   ct_install_src "$c" "$src" "$dest" 0755 || true
 }
 
+# C NET DNS: no systemd-resolved in a manifest role container (operator decision 2026-12-11): it
+# and its sockets masked, /etc/resolv.conf a plain file. DNS=1 (egress.allow_dns_host): it names the
+# host's address on eth0's bridge NET (dnsmasq, stop-dns-rebind). DNS=0: no nameserver at all, the
+# container resolves nothing (the firewall drops and logs its port 53 anyway). Nothing rewrites
+# the file: networkd doesn't write resolv.conf, and resolved (which did, through the stub symlink)
+# is masked. No 127.0.0.53 stub listens. Core containers keep resolved (ct_baseline).
+# Checked by 65-roles ("resolver").
+mrole_resolver() {
+  local c=$1 net=$2 dns=$3 ns="" want have u line
+  if [[ $dns == 1 ]]; then
+    ns=$(incus network get "$net" ipv4.address 2>/dev/null | cut -d/ -f1)
+    [[ $ns =~ ^[0-9.]+$ ]] || fail "$c: $net has no IPv4 address for its resolver"
+  fi
+  for u in systemd-resolved.service systemd-resolved-monitor.socket systemd-resolved-varlink.socket; do
+    case $(ct_x "$c" systemctl is-enabled "$u" 2>/dev/null || true) in
+      masked) unchanged "$c: $u masked" ;;
+      "") ct_x "$c" systemctl cat "$u" >/dev/null 2>&1 || continue
+          ct_x "$c" systemctl mask --now "$u" >/dev/null 2>&1 || fail "$c: mask $u"; changed "$c: $u masked" ;;
+      *) ct_x "$c" systemctl mask --now "$u" >/dev/null 2>&1 || fail "$c: mask $u"; changed "$c: $u masked (stopped)" ;;
+    esac
+  done
+  if [[ -n $ns ]]; then line="nameserver $ns"; else line="# no nameserver: egress.allow_dns_host = false, this container resolves nothing"; fi
+  want=$(printf '# vanityhost 07-roles: static, systemd-resolved is masked (docs/security.md#role-container-resolver)\n%s\n' "$line")
+  have=$(ct_x "$c" sh -c '[ -f /etc/resolv.conf ] && [ ! -L /etc/resolv.conf ] && cat /etc/resolv.conf' 2>/dev/null || true)
+  if [[ $have == "$want" ]]; then unchanged "$c: /etc/resolv.conf static (${ns:-no nameserver})"
+  else
+    ct_x "$c" sh -c "rm -f /etc/resolv.conf && printf '%s\n' \"\$1\" > /etc/resolv.conf && chmod 0644 /etc/resolv.conf" sh "$want" ||
+      fail "$c: writing /etc/resolv.conf"
+    changed "$c: /etc/resolv.conf static, ${ns:+nameserver $ns ($net)}${ns:-no nameserver}"
+  fi
+}
+
 mrole_unit() { # ROLE UNIT
-  local r=$1 c=$2 k a b d e f g first=1 units=0 rsy=0 path mode
+  local r=$1 c=$2 k a b d e f g first=1 units=0 rsy=0 path mode net0="" dns=0
   local -a st
   mapfile -t st < <(MSTEPS unit "$c") || fail "lib/mroles.py: no plan for $c"
   [[ ${#st[@]} -gt 0 ]] || fail "lib/mroles.py: empty plan for $c"
@@ -848,7 +880,7 @@ mrole_unit() { # ROLE UNIT
       nic)
         if [[ $first -eq 1 ]]; then
           [[ $a == eth0 ]] || fail "$c: the first NIC must be eth0"
-          VH_INCUS_IMAGE=$img ct_ensure "$c" "$b" "$d"; first=0
+          VH_INCUS_IMAGE=$img ct_ensure "$c" "$b" "$d"; first=0; net0=$b
         else mrole_nic "$c" "$a" "$b" "$d"; fi ;;
       limit)
         if [[ $(incus config get "$c" "$a" 2>/dev/null || true) == "$b" ]]; then unchanged "$c: $a=$b"
@@ -876,11 +908,13 @@ mrole_unit() { # ROLE UNIT
       mask)
         if [[ $(ct_x "$c" systemctl is-enabled "$a" 2>/dev/null || true) == masked ]]; then unchanged "$c: $a masked"
         else ct_x "$c" systemctl mask --now "$a" >/dev/null 2>&1 || fail "$c: mask $a"; changed "$c: $a masked"; fi ;;
+      resolver) dns=$a ;;
       verify|hook) ;;
       *) fail "lib/mroles.py: unknown step '$k' for $c" ;;
     esac
   done
   [[ $first -eq 0 ]] || fail "$c: no NIC in its plan"
+  mrole_resolver "$c" "$net0" "$dns"   # after the packages: apt has used the image's resolver until here
   # the role's own files (roles/<r>/templates[/<suffix>]), every one rendered for this container
   while IFS=$'\t' read -r k path mode f <&3; do   # fd 3: incus reads stdin
     [[ $k == "$c" ]] || continue

@@ -43,6 +43,7 @@ external dead-man checks, and off-box age-sealed backups for a clean rebuild.
 | **Unprivileged Incus containers & limits** | Host `05-incus` (`root:1000000:1000000000`, `incus-user.*` masked, default profile never nests), `07-roles` (`limits.memory`/CPU/processes) | `tests/passive/30-containers.sh`, `tests/passive/65-roles.sh`, `lab/test-05-incus.sh` |
 | **Default-deny manifest role egress & DB socket invariant** | `lib/roles.py`, `lib/mroles.py`, `03-firewall`, `07-roles` (`egress.mode = "none"` default; no NAT on private bridges; no DB TCP port beyond loopback) | `tools/test-roles.py`, `tests/passive/65-roles.sh`, `lab/test-roles-pair.sh`, `lab/test-role-updates.sh` |
 | **Manifest role sandboxing (`NoNewPrivileges`)** | `lib/render.py` (`zzzz-sandbox.conf` drop-in sorting after `zzz-lxc-service.conf`), `07-roles` | `tests/passive/65-roles.sh` (live `/proc/<pid>/status` `NoNewPrivs: 1` check) |
+| **No resolver in manifest role containers** (2026-12-11; [details](#role-container-resolver)) | `07-roles` (`mrole_resolver`: `systemd-resolved` and its sockets masked, a static `/etc/resolv.conf`: eth0's bridge `dnsmasq` only with `egress.allow_dns_host`, otherwise no nameserver) | `tests/passive/65-roles.sh` (`resolver`: masked, inactive, a plain file, the expected nameserver, no `:53` listener) |
 | **Secrets handling & `0600` defaults** | `lib/roles.py` (default `0600` service-owned, world bits always refused), `tools/check-private.py`, `.githooks/*`, `tools/golden-diff.py` secret masking | `tools/security-gate.sh`, `tools/test-golden-diff-mask.py`, `tools/test-roles.py` |
 | **Source-bound log alerting & forgery resistance** | `06-logmon` (`srchost.json`), `08-defcon` (`defcon 0.8.2` `HOST_PROGRAMS` + `SERVICE_PROGRAMS` bindings, `log-forgery`, and the `unknown-log-program` rename guard) | `tests/passive/40-logging.sh`, `tests/passive/50-defcon.sh` (a trusted name from the wrong sender FAILs), `tools/role-rule-samples.py`, `tests/coverage/coverage.sh`, `tests/active/redteam.sh` (F1, F3) |
 | **Internal canary & public honeypot** | `07-roles` (`canary` mandatory on `backnet`, `honey` optional on `honeynet`; hash-locked OpenCanary venv; no egress; neutralised pip cache) | `tests/passive/60-services.sh`, `tests/passive/70-fingerprint.sh`, `tests/active/redteam.sh` |
@@ -51,6 +52,23 @@ external dead-man checks, and off-box age-sealed backups for a clean rebuild.
 | **Automated security updates & pin-age checks** | Host `12-updates` (`vh-ct-update` Debian-Security only, `APT::Update::Error-Mode=any`, `logmon` last, `PIN-STALE`/`PIN-OK` on `pinned_date`) | `tests/passive/82-updates.sh`, `lab/test-container-updates.sh`, `lab/test-role-updates.sh` |
 | **Per-install neutrality** | `tools/new-config` (randomised names, ranges, ports, decoys, web fingerprint; comments stripped from container files) | `tests/passive/70-fingerprint.sh`, `tools/test-new-config.py`, `lab/test-new-config.sh` |
 | **Pre-go-live static & supply-chain gate** | `tools/security-gate.sh` (`cargo audit`, `gitleaks`, `pip-audit`, `check-private`, `golden-diff` masking, `lib/roles.py check`, `shellcheck`, pinned-download scan, `role-rule-samples.py`) | Run on workstation (`--pip-audit-in-lab` with lab VM) |
+
+<a id="role-container-resolver"></a>
+### Role containers: no local resolver
+
+A manifest role container runs no `systemd-resolved` (masked with its sockets, so nothing starts
+it), so there is no `127.0.0.53` stub listening inside it, and `/etc/resolv.conf` is a plain
+file `07-roles` writes. Nothing rewrites it: `systemd-networkd` never writes resolv.conf, and the
+stub symlink resolved used is gone.
+
+- **`egress.allow_dns_host = true`** (for example ircbot-fetch): the file names the host's address
+  on the container's eth0 bridge, whose `dnsmasq` runs with `stop-dns-rebind`.
+- **`false`** (for example the ircbot bot): the file names no nameserver. The container resolves
+  nothing, and its port-53 packets are dropped and logged by the firewall anyway: two layers.
+
+Packages still install: the apt proxy is addressed by IP. Core containers (www, ns, logmon,
+canary, honey) keep their resolved, with LLMNR and mDNS off (`ct_baseline`).
+`tests/passive/65-roles.sh` checks every manifest role container (the `resolver` row).
 
 ---
 

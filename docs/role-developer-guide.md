@@ -227,7 +227,7 @@ or more entries):
 | `egress.mode` | str | `"none"` | `"none"` (default deny: zero outbound), `"restricted"` (requires non-empty `egress.allow`), or `"internet"` (requires `reason` ≥ 10 chars; forbidden for decoys). |
 | `egress.reason` | str | `""` | Required (≥ 10 characters) when `egress.mode = "internet"` to explain why a destination allow-list cannot suffice. |
 | `egress.deny_private` | bool | `true` for `restricted` and `internet` | Drops RFC 1918, CGNAT, loopback, link-local, multicast, `0/8`, and `[uplink].block` ahead of any internet accept. `deny_private = false` with `mode = "internet"` is **refused**. |
-| `egress.allow_dns_host` | bool | `true` unless `honeynet` or `mode = "none"` | Allows TCP/UDP `53` to the host bridge's `dnsmasq` (`stop-dns-rebind`). Otherwise DNS from that container is logged and dropped. Forbidden on `honeynet`. |
+| `egress.allow_dns_host` | bool | `true` unless `honeynet` or `mode = "none"` | Allows TCP/UDP `53` to the host bridge's `dnsmasq` (`stop-dns-rebind`). Otherwise DNS from that container is logged and dropped. Forbidden on `honeynet`. Also decides the container's static `/etc/resolv.conf`: the bridge's `dnsmasq`, or no nameserver at all (no container runs `systemd-resolved`: [security.md](security.md#role-container-resolver)). |
 | `egress.log_prefix` | str | `"FWD-DROP: "` | Kernel nftables log prefix; one of `FWD-DROP: `, `CANARY-OUT: `, `HONEY-OUT: `, `HONEY-IN: `, `BOT-OUT: `. Decoys must not use `FWD-DROP: `. |
 | `egress.input_log_prefix` | str | `"FWD-DROP: "` | Prefix for dropped container-to-host input packets. |
 | `egress.stale_tcp_silent` | bool | `false` | Silently drop stale FIN/RST packets instead of logging. |

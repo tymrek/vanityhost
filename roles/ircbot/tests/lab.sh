@@ -161,7 +161,7 @@ for ph in 05-incus 06-logmon 07-roles 08-defcon; do
   fi
 done
 say ok "05-incus, 06-logmon, 07-roles, 08-defcon applied cleanly"
-bip=$(incus list ircbot -c 4 -f csv | grep -oE '[0-9.]+ \(eth0\)' | cut -d' ' -f1)
+bip=$(incus list '^ircbot$' -c 4 -f csv | grep -oE '[0-9.]+ \(eth0\)' | cut -d' ' -f1)
 n=$(grep -c "^PROXY ${bip:-none} " /root/vhaptproxy.log || true)
 [[ -n $bip && $n -gt 0 ]] && say ok "ircbot's apt went through [updates].apt_proxy ($n request(s) from $bip)" ||
   say bad "no request from ircbot (${bip:-no address}) at the apt proxy: its packages came another way, or none"
@@ -204,7 +204,7 @@ ch=$(grep -E ' changed ' /root/ircbot-07-second.log | grep -E 'ircbot' || true)
 # Both containers up, each service running with NoNewPrivileges in effect (the process's own view)
 for x in ircbot:ircbot.service ircbot-fetch:ircbot-fetch.service; do
   c=${x%%:*} u=${x#*:}
-  st=$(incus list "$c" -c s -f csv 2>/dev/null)
+  st=$(incus list "^$c\$" -c s -f csv 2>/dev/null)   # anchored: "ircbot" alone also matches ircbot-fetch
   pid=$(incus exec "$c" -- systemctl show -p MainPID --value "$u" 2>/dev/null)
   nnp=$(incus exec "$c" -- awk '/^NoNewPrivs:/ {print $2}' "/proc/${pid:-0}/status" 2>/dev/null)
   [[ $st == RUNNING && ${pid:-0} != 0 && $nnp == 1 ]] && say ok "$c: running, $u pid $pid with NoNewPrivs=1" ||

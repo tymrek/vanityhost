@@ -439,6 +439,7 @@ def install_json(p, cfg):
                                    sha256_resolved={k: (opt(cfg, v[7:]) if str(v).startswith("config:") else v)
                                                     for k, v in a["sha256"].items()}) for a in u["artefacts"]],
                 "proxy": x["proxy"],
+                "dns_host": bool(u["network"]["egress"]["allow_dns_host"]),
             })
         out["roles"].append({"name": r["name"], "units": units, "logging": m["logging"],
                              "configure_hook": f"roles/{r['name']}/hooks/configure.sh"
@@ -452,7 +453,7 @@ def steps(path, what):
     units:   ROLE UNIT  (in install order)
     unit U:  one line per step: image IMG | nic DEV NETWORK IP | limit KEY VALUE | nesting 0/1 |
              pkg P... | account NAME HOME SHELL | secret HOSTFILE DEST OWNER GROUP MODE REQUIRED |
-             artefact NAME HOSTFILE SHA256 DEST | verify UNIT | mask UNIT | proxy 0/1 | hook PATH"""
+             artefact NAME HOSTFILE SHA256 DEST | verify UNIT | mask UNIT | proxy 0/1 | resolver 0/1 | hook PATH"""
     import json
     with open(path, encoding="utf-8") as f:
         d = json.load(f)
@@ -474,6 +475,7 @@ def steps(path, what):
                         out.append(["limit", f"limits.{k}", str(v)])
                 out.append(["nesting", "1" if u["nesting"] else "0"])
                 out.append(["proxy", "1" if u["proxy"] else "0"])
+                out.append(["resolver", "1" if u.get("dns_host") else "0"])
                 if u["packages"]:
                     out.append(["pkg"] + u["packages"])
                 for a in u["accounts"]:

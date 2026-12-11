@@ -9,7 +9,7 @@
 #      is in secrets-host.age
 #   2  on crash, the paper identity decrypts secrets-ircbot.age: db/bot.sql has the row
 #   3  the row deleted and ircbot.toml changed (content and mode); restore.sh apply puts both
-#      back (owner and mode of bot.db and ircbot.toml as before), ircbot and ircbot-fetch
+#      back (owner and mode of bot.db and ircbot.toml as before, bot.db passes integrity_check), ircbot and ircbot-fetch
 #      active; a second restore.sh apply changes nothing; without secrets/ the database is
 #      skipped and said so
 #
@@ -68,9 +68,13 @@ python3 -I -c 'import json,sys; f=json.load(open(sys.argv[1]))["files"]; sys.exi
   say ok "manifest.json lists roles/ircbot/ircbot/etc/ircbot/ircbot.toml, roles/ircbot/meta.tsv, secrets-ircbot.age" ||
   say bad "manifest.json lacks the ircbot entries"
 [[ $(head -c 21 "$CUR/secrets-ircbot.age") == age-encryption.org/v1 ]] && say ok "secrets-ircbot.age is age ciphertext" || say bad "secrets-ircbot.age is not age ciphertext"
-# the positive control first: the row's text is in the live database
+# the positive control first: the row's text is in the live database file. bot.db is in WAL mode,
+# so a fresh row sits in bot.db-wal until a checkpoint: TRUNCATE moves it into bot.db (round 15
+# grepped bot.db before that and failed the control, not the export)
+ck=$(incus exec ircbot -- runuser -u "$U" -- sqlite3 "$DB" 'PRAGMA wal_checkpoint(TRUNCATE);' 2>&1)
 incus exec ircbot -- grep -qaF "$TAG" "$DB" && ! grep -rqaF "$TAG" "$CUR" &&
-  say ok "the row's text is in bot.db and nowhere in the export in plaintext" || say bad "the row's text in plaintext in the export (or not in bot.db)"
+  say ok "the row's text is in bot.db (after a WAL checkpoint: $ck) and nowhere in the export in plaintext" ||
+  say bad "the row's text in plaintext in the export, or not in bot.db after a checkpoint ($ck)"
 tar -C "$CUR" -czf /root/bk-export.tgz . && say ok "export copied for crash" || say bad "tar of the export failed"
 VM
 "$ROOT/lab/lab-put.sh" "$SCR/vm1.sh" /root/bk-test1.sh > /dev/null
@@ -118,6 +122,8 @@ grep -E 'ircbot' /root/bk-r1.log | sed 's/^/    /'
   say bad "bot.db: $(incus exec ircbot -- stat -c '%U %G %a' "$DB"), was $(cat /root/bk-db.stat)"
 [[ $(incus exec ircbot -- sh -c "sha256sum < $CONF; stat -c '%U %G %a' $CONF") == "$(cat /root/bk-conf.orig)" ]] &&
   say ok "ircbot.toml: content, owner and mode as before" || say bad "ircbot.toml differs from before the damage"
+ic=$(incus exec ircbot -- runuser -u "$U" -- sqlite3 "$DB" 'PRAGMA integrity_check;' 2>&1)
+[[ $ic == ok ]] && say ok "bot.db after the restore: PRAGMA integrity_check ok" || say bad "bot.db after the restore: integrity_check '$ic'"
 incus exec ircbot -- systemctl is-active --quiet ircbot.service && incus exec ircbot-fetch -- systemctl is-active --quiet ircbot-fetch.service &&
   say ok "ircbot and ircbot-fetch active after the restore" || say bad "a service isn't active after the restore"
 phases/restore.sh -c "$CFG" apply --from "$R" > /root/bk-r2.log 2>&1; rc=$?
