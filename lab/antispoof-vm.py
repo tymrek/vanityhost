@@ -31,8 +31,12 @@ def sh(*a, check=True):
         raise SystemExit(f"R bad {' '.join(a)[:80]}: {p.stderr.strip()[:200]}")
     return p.stdout
 
+FAILED = []
+
 def say(ok, msg):
     print(("R ok " if ok else "R bad ") + msg, flush=True)
+    if not ok:
+        FAILED.append(msg)
 
 def inst(name):
     try:
@@ -173,3 +177,4 @@ def main():
                 f"{c} {d} (private bridge): filtering on, Incus's ruleset filters {n['veth']} to {n['mac']}")
 
 main()
+sys.exit(1 if FAILED else 0)
