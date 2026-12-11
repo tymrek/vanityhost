@@ -54,13 +54,42 @@ list_tables() { # the three tables as nft prints them (stateless), or "absent"
   done
 }
 
+# the tarpit's ports (addendum 8 §1): this period's, as vh-tarpit-rotate left them, so a re-run
+# of this phase neither differs from the live set nor drops the rotating ports; the fixed ones
+# before the first rotation
+TP_INCLUDE='include "/etc/nftables.d/tarpit-ports.nft"'
+TP_LIVE=/etc/nftables.d/tarpit-ports.nft
+tp_src() { if [[ -s $TP_LIVE ]]; then echo "$TP_LIVE"; else echo "$RENDER/host/etc/vanityhost/tarpit-ports.default.nft"; fi; }
+
 build_pending() { # -> $WORK/pending.nft
-  local conf=$RENDER/host/etc/nftables.conf iso=$RENDER/host/etc/nftables-isolate.nft
+  local conf=$RENDER/host/etc/nftables.conf iso=$RENDER/host/etc/nftables-isolate.nft tp=/dev/null
   [[ $(grep -cxF "$ISO_INCLUDE" "$conf") -eq 1 ]] || fail "rendered nftables.conf lacks: $ISO_INCLUDE"
-  awk -v inc="$ISO_INCLUDE" -v iso="$iso" '
+  if grep -q "^$TP_INCLUDE" "$conf"; then tp=$(tp_src); fi
+  awk -v inc="$ISO_INCLUDE" -v iso="$iso" -v tpinc="$TP_INCLUDE" -v tp="$tp" '
     $0 == inc { while ((getline l < iso) > 0) if (l !~ /^#!/) print l; next }
+    index($0, tpinc) == 1 { while ((getline l < tp) > 0) print l; next }
     { print }' "$conf" > "$WORK/pending.nft"
   nft -c -f "$WORK/pending.nft" || fail "nft -c rejected the rendered rules: nothing changed"
+}
+
+tarpit_files() { # the rotation and its include (only with the tarpit role)
+  [[ -f $RENDER/host/usr/local/sbin/vh-tarpit-rotate ]] || return 0
+  local u=0 f
+  install_file host /etc/vanityhost/tarpit-ports.env 0644 || true
+  install_file host /etc/vanityhost/tarpit-ports.default.nft 0644 || true
+  install_file host /usr/local/lib/vanityhost/tarpit-ports 0755 || true
+  install_file host /usr/local/sbin/vh-tarpit-rotate 0755 || true
+  for f in vh-tarpit-rotate.service vh-tarpit-rotate.timer; do install_file host "/etc/systemd/system/$f" 0644 && u=1; done
+  if [[ -s $TP_LIVE ]]; then unchanged "$TP_LIVE (vh-tarpit-rotate's)"
+  else
+    install -d -m 0755 "$(dirname "$TP_LIVE")"
+    install -m 0644 "$RENDER/host/etc/vanityhost/tarpit-ports.default.nft" "$TP_LIVE"
+    changed "$TP_LIVE: the fixed tarpit ports (vh-tarpit-rotate adds the rotating ones)"
+  fi
+  if [[ $u -eq 1 ]]; then systemctl daemon-reload; changed "systemd daemon-reload (vh-tarpit-rotate units)"; fi
+  if [[ $(systemctl is-enabled vh-tarpit-rotate.timer 2>/dev/null || true) == enabled ]]; then unchanged "vh-tarpit-rotate.timer enabled"
+  else systemctl enable --now vh-tarpit-rotate.timer >/dev/null 2>&1 || fail "systemctl enable --now vh-tarpit-rotate.timer"
+    changed "vh-tarpit-rotate.timer enabled (daily; rotates when the period changes)"; fi
 }
 
 modules() {
@@ -78,6 +107,7 @@ modules() {
 }
 
 persist() { # /etc files, drop-in, unit: as a confirmed install leaves them
+  tarpit_files
   install_file host /etc/nftables-isolate.nft 0644 || true
   install_file host /etc/nftables.conf 0755 || true
   if install_file host /etc/systemd/system/nftables.service.d/vanityhost.conf 0644; then

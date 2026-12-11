@@ -1,0 +1,3 @@
+# the fixed tarpit ports, before the first rotation (03-firewall installs this as
+# /etc/nftables.d/tarpit-ports.nft only when that file doesn't exist; vh-tarpit-rotate owns it)
+define TARPIT_ALL_PORTS = { @@{tarpit_fixed} }

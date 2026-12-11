@@ -3,7 +3,10 @@
 # Landlock + seccomp sandboxing, randomized banners (no vanityhost fingerprint), and kv logs.
 set -euo pipefail
 
+# this period's ports (vh-tarpit-rotate on the host writes it), else the fixed ones 07-roles
+# installs (before the first rotation)
 PORTS_FILE=/etc/tarpit/ports.json
+[[ -e $PORTS_FILE ]] || PORTS_FILE=/etc/tarpit/ports.initial.json
 BIN=/usr/local/bin/tarssh
 MAX_CLIENTS=@@{max_clients}
 DELAY_MS=@@{delay_ms}
