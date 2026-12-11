@@ -77,9 +77,9 @@ ct_pkg() {
   done
   if [[ ${#missing[@]} -eq 0 ]]; then unchanged "$c: packages: $*"; return 1; fi
   local err
-  err=$(ct_x "$c" env DEBIAN_FRONTEND=noninteractive apt-get update -qq 2>&1 >/dev/null) ||
+  err=$(ct_x "$c" env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 update -qq 2>&1 >/dev/null) ||
     fail "$c: apt-get update: $(grep -E '^(E|W|Err):' <<<"$err" | tail -n 3 | tr '\n' ' ')"
-  ct_x "$c" env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+  ct_x "$c" env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends -o DPkg::Lock::Timeout=600 \
     -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "${missing[@]}" >/dev/null ||
     fail "$c: apt-get install ${missing[*]}"
   changed "$c: packages installed: ${missing[*]}"

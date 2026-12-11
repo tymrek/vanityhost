@@ -114,12 +114,22 @@ pkg_install() {
     unchanged "packages: $*"
     return 1
   fi
+  # explicit exit checks: callers use "pkg_install ... || true" (0 = changed), which turns
+  # errexit off in here. M1 2026-12-10: unattended-upgrade held the dpkg lock, apt-get failed,
+  # and this said "packages installed". Now it waits for the lock (10 min) and verifies.
+  local out
   if [[ $APT_UPDATED -eq 0 ]]; then
-    DEBIAN_FRONTEND=noninteractive apt-get update -qq
+    out=$(DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 update -qq 2>&1) ||
+      fail "apt-get update failed: $(tail -n 3 <<<"$out" | tr '\n' ' ')"
     APT_UPDATED=1
   fi
-  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
-    -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "${missing[@]}" >/dev/null
+  out=$(DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends -o DPkg::Lock::Timeout=600 \
+    -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "${missing[@]}" 2>&1) ||
+    fail "apt-get install ${missing[*]} failed: $(tail -n 3 <<<"$out" | tr '\n' ' ')"
+  for p in "${missing[@]}"; do
+    dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'install ok installed' ||
+      fail "$p isn't installed after apt-get install (exit 0)"
+  done
   changed "packages installed: ${missing[*]}"
   return 0
 }
