@@ -47,7 +47,6 @@ cat > "$SCR/vm1.sh" <<'VM'
 set -uo pipefail
 say() { echo "R $*"; }
 CFG=/root/ircbot.toml TAG=$1 DB=/var/lib/ircbot/bot.db CONF=/etc/ircbot/ircbot.toml
-cd /root/vanityhost
 phases/11-backup.sh -c "$CFG" apply > /root/bk-11.log 2>&1 && say ok "11-backup apply" ||
   say bad "11-backup apply: $(grep FAIL /root/bk-11.log | tail -n 2 | tr '\n' ' ')"
 [[ -f /etc/vanityhost/backup-roles.json && -x /usr/local/sbin/vh-backup-roles ]] &&
@@ -62,8 +61,8 @@ incus exec ircbot -- stat -c '%U %G %a' "$DB" > /root/bk-db.stat
 incus exec ircbot -- sh -c "sha256sum < $CONF; stat -c '%U %G %a' $CONF" > /root/bk-conf.orig
 /usr/local/sbin/vh-backup-export > /root/bk-export.log 2>&1 && say ok "vh-backup-export: $(tail -n 1 /root/bk-export.log | cut -c1-120)" ||
   say bad "vh-backup-export: $(tail -n 2 /root/bk-export.log | tr '\n' ' ')"
-grep -q 'roles: ircbot (1 plain, 1 sealed, db)' /root/bk-export.log && say ok "the export says: roles: ircbot (1 plain, 1 sealed, db)" ||
-  say bad "no 'roles: ircbot (1 plain, 1 sealed, db)' in the export's output"
+grep -q 'roles: ircbot (1 plain, 0 sealed, db sealed)' /root/bk-export.log && say ok "the export says: roles: ircbot (1 plain, 0 sealed, db sealed)" ||
+  say bad "no 'roles: ircbot (1 plain, 0 sealed, db sealed)' in the export's output"
 CUR=$(. /etc/vanityhost/backup.env; echo "$OUTBOX")/current
 python3 -I -c 'import json,sys; f=json.load(open(sys.argv[1]))["files"]; sys.exit(0 if all(k in f for k in ("roles/ircbot/ircbot/etc/ircbot/ircbot.toml", "roles/ircbot/meta.tsv", "secrets-ircbot.age")) else 1)' "$CUR/manifest.json" &&
   say ok "manifest.json lists roles/ircbot/ircbot/etc/ircbot/ircbot.toml, roles/ircbot/meta.tsv, secrets-ircbot.age" ||
@@ -79,7 +78,7 @@ mark
 while IFS= read -r l; do
   case $l in "R ok "*) ok "${l#R ok }" ;; "R bad "*) bad "${l#R bad }" ;; *) echo "    $l" ;; esac
 done < <(run bash /root/bk-test1.sh "$TAG" 2>&1)
-expect 8 "VM checks (export)"
+expect 9 "VM checks (export)"
 
 hr "2. crash: decrypt with the paper identity"
 mkdir -m 0700 "$SCR/r"
@@ -90,7 +89,9 @@ for p in ircbot host; do
     bad "decrypting secrets-$p.age failed"
 done
 grep -qF "$TAG" "$SCR/r/secrets/ircbot/db/bot.sql" 2>/dev/null && ok "secrets-ircbot.age: db/bot.sql has the row" || bad "db/bot.sql missing or without the row"
-[[ -s $SCR/r/secrets/ircbot/meta.tsv ]] && ok "secrets-ircbot.age: meta.tsv" || bad "secrets-ircbot.age: no meta.tsv"
+# ircbot seals no paths, only its database: no meta.tsv (that lists sealed paths' owners and modes)
+l=$(cd "$SCR/r/secrets/ircbot" && find . -type f | sort | tr '\n' ' ')
+[[ $l == "./db/bot.sql " ]] && ok "secrets-ircbot.age holds db/bot.sql and nothing else" || bad "secrets-ircbot.age holds: ${l:-nothing}"
 [[ -f $SCR/r/secrets/host/root/ircbot-auth.toml ]] && ok "secrets-host.age has the role's [[secrets]] host file (not printed)" ||
   bad "secrets-host.age lacks /root/ircbot-auth.toml"
 rm -rf "$SCR/r/secrets/host"
@@ -103,7 +104,6 @@ cat > "$SCR/vm2.sh" <<'VM'
 set -uo pipefail
 say() { echo "R $*"; }
 CFG=/root/ircbot.toml TAG=$1 DB=/var/lib/ircbot/bot.db CONF=/etc/ircbot/ircbot.toml R=/root/bk-restore
-cd /root/vanityhost
 rm -rf "$R"; mkdir -m 0700 "$R" && tar -C "$R" -xzf /root/bk-restore.tgz
 U=$(cut -d' ' -f1 /root/bk-db.stat)
 rows() { incus exec ircbot -- runuser -u "$U" -- sqlite3 "$DB" "SELECT count(*) FROM vhlab_bk WHERE v='$TAG';" 2>/dev/null; }

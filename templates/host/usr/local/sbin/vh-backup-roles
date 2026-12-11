@@ -124,7 +124,6 @@ def do_export(new, recipients):
                 name, data = f"db/{db['filename']}", incus(ct, db["dump"]).stdout
             if db["mode"] == "sealed":
                 add_bytes(sealed, name, data)
-                n_sealed += 1
             else:
                 dest = os.path.join(plain_dir, name)
                 os.makedirs(os.path.dirname(dest), mode=0o750, exist_ok=True)
@@ -134,8 +133,9 @@ def do_export(new, recipients):
         if plain_meta:
             with open(os.path.join(plain_dir, "meta.tsv"), "w") as f:
                 f.writelines(plain_meta)
-        if n_sealed:
-            add_bytes(sealed, "meta.tsv", "".join(sealed_meta).encode())
+        if n_sealed or (db and db["mode"] == "sealed"):
+            if sealed_meta:   # the sealed paths' owners and modes (a database alone needs none)
+                add_bytes(sealed, "meta.tsv", "".join(sealed_meta).encode())
             sealed.close()
             if sealed_buf.tell() > MAX_SEALED:
                 raise Failed(f"{role}: the sealed part is {sealed_buf.tell()} bytes (> {MAX_SEALED}): not built in memory")
@@ -146,7 +146,7 @@ def do_export(new, recipients):
             with open(out, "rb") as f:
                 if f.read(21) != b"age-encryption.org/v1":
                     raise Failed(f"{role}: secrets-{role}.age is not age output")
-        done.append(f"{role} ({len(plain_meta)} plain, {n_sealed} sealed{', db' if db else ''})")
+        done.append(f"{role} ({len(plain_meta)} plain, {n_sealed} sealed{', db ' + db['mode'] if db else ''})")
     print("roles: " + (", ".join(done) if done else "none"))
 
 
