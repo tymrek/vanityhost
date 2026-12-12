@@ -87,7 +87,7 @@ Full instructions and per-phase reference: [docs/install.md](docs/install.md).
 | [docs/customer.md](docs/customer.md) | Plain-language guide for hosted site owners |
 | [docs/role-developer-guide.md](docs/role-developer-guide.md) | Packaging a single- or multi-container manifest role (`roles/`) |
 | [docs/developer.md](docs/developer.md) | Renderer, phases, and repository internals |
-| [docs/STATUS.md](docs/STATUS.md) · [docs/ROADMAP.md](docs/ROADMAP.md) | Detailed progress log, decisions, and upcoming milestones |
+| [docs/STATUS.md](docs/STATUS.md) · [docs/DECISIONS.md](docs/DECISIONS.md) · [docs/HISTORY.md](docs/HISTORY.md) · [docs/ROADMAP.md](docs/ROADMAP.md) | Current handoff, append-only decisions, round-by-round history, and upcoming milestones |
 
 ---
 

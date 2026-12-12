@@ -8,6 +8,18 @@ the lab VM from a `clean` snapshot, with one config file and no manual steps.
 
 ---
 
+## Core finish line (2026-12-12)
+
+Decided 2026-12-12T18:06-05:00 (tarpit included 2026-12-12T18:11-05:00; `ircbot` and `panel` parked until core is done, `docs/DECISIONS.md` #48–#50):
+
+1. Settle core branches: `code/rsyslog-resume`, `neon/integration`, `defcon 0.8.3`, `code/tarpit` (lab run, then merge).
+2. Close the open items: lost coverage line `3c-gpasswd-A`; `NoNewPrivileges` vs the lxc generator (operator decision pending); `dhcp-range` and `backnet-snat` fix sets (after `nnp`); canary README lab-test rerun; SR-10.
+3. Integrity (AIDE) installer side, after the lab measurements.
+4. Prove recovery: lab case 8 (DEFCON 1 rebuild), YubiKey and paper-key restores, `age-plugin-yubikey` `0.6.x` re-evaluation (after `2026-12-17`).
+5. Final M1 acceptance from `clean` on `v0.1` with all of the above, plus the idempotency second run.
+
+---
+
 ## M0 — Workstation platform (operator task, not repo work)
 
 The workstation is on Ubuntu 23.10 (EOL). Upgrade to 24.04 LTS. Reasons, in order of weight:
