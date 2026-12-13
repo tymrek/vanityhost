@@ -1,5 +1,14 @@
 # Contributing to vanityhost
 
+## Pull requests and issues
+
+*(Updated 2026-12-13T01:08-05:00, Decision 60.)*
+
+Issues and bug reports are welcome. Pull requests are **not accepted "until we are into creating
+containers"** — pull requests opened before then will be closed without review.
+
+---
+
 ## Hard rule: no real infrastructure values
 
 Tracked files, examples, tests, docs, and commit messages must **never** contain real IP

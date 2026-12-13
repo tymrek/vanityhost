@@ -219,3 +219,30 @@ Extracted from `docs/HISTORY.md` (the round-by-round notes) and `CLAUDE.md`. Dat
 - **What went in:** Core step 1 — rsyslog resume backoff (`2 s` / max `30 s`), `defcon 0.8.7` (SYN-only `FWD-DROP` split + source-bound `tarssh` + `tarpit.service` watch), strict `65-roles` resolver check, YaLt `v0.2.0` handover, `tools/new-config` `--avoid` `node_id` fix + `--seed` (0/1,000 failures), per-container L2/L3 anti-spoofing and syslog source-IP proofs (`test-antispoof.sh` 52/52, redteam `F1b`), and the hardened `roles/tarpit` decoy role (`tarssh v0.7.6-vh.1` Landlock/seccomp, `ForwardToSyslog=no` + `imjournal` rate limiting, isolated decoy provisioning, firewall rotation idempotency, flood-test verified).
 - **Tree-identity proof:** `git diff --stat f1439db v0.1` is empty (byte-identical to the tree that passed M1 acceptance from `clean`, `roles/tarpit/tests/lab.sh`, red-team, and the tarpit flood test); `check-private` clean across all 30 commits in `79a7503..1ba8903`; offline smoke suite re-run green on `v0.1`.
 - **Alternatives rejected:** Cherry-picking onto `v0.1` (would break tree identity with the lab-verified commit and require a redundant full M1 lab re-run).
+
+---
+
+## Decisions (2026-12-13)
+
+### 59 — `NoNewPrivileges` in containers: Option B (2026-12-13T01:04-05:00)
+- **Decision:** Adopt **Option B**: install a global `/etc/systemd/system/service.d/zzzz-nnp.conf` (`NoNewPrivileges=yes`) in every container with a fail-closed empty-allowlist proof check in `tests/passive/30-containers.sh`, plus restore `PrivateNetwork=yes` per unit on `vh-tarpit-spool.service`.
+- **Evidence:** `.prompts/reports/neon-2026-12-13-nnp.md` (`neon/nnp-options` `1a6b531`: M1 **ACCEPTED 6/6**, passive `172/0/3`, red-team `36/0/1`, idempotent, 0 failed services, 100% of running services at `NoNewPrivs=1` with empty allowlist).
+- **Alternatives rejected:**
+  - **Option A** (per-unit drop-ins): leaves base daemons at `NoNewPrivs=0` and carries high 3-place maintenance per new service.
+  - **Option C alone** (masking `/etc/systemd/system-generators/lxc`): leaves 7 unit types (`opencanary`, `smbd`, `ssh`, `dbus`, `systemd-udevd`, `unattended-upgrades`, `console-getty`) at `NoNewPrivs=0`.
+  - **Option D** (no change): leaves internet-facing `honey`'s `opencanary.service` (`nobody`) at `NoNewPrivs=0` alongside 13 root-setuid binaries.
+  - **Hybrid B+C**: adds ~100 boot-time `udevadm trigger` permission-denied journal lines per container and future Debian/Incus upgrade risk.
+
+### 60 — Repository visibility and pull-request policy (2026-12-13T01:04-05:00)
+- **Decision:** Record that the repository has been **public** since the license decision (`R3`, `2026-12-10`). Pull requests are not accepted `"until we are into creating containers"` (operator's exact words): issues are welcome, and pull requests are closed without review for now. Documented identically in `CONTRIBUTING.md`.
+- **Rationale:** Keeps the core stabilization track focused without external PR review overhead before container-creation work opens up.
+
+### 61 — Recovery proofs (step 4) wait for operator's YubiKey (2026-12-13T01:04-05:00)
+- **Decision:** Core step 4 (hardware recovery proofs, including YubiKey/paper-key restores and `age-plugin-yubikey` re-evaluation after `2026-12-17`) waits for the operator's YubiKey, which is currently in the mail.
+- **Rationale:** Hardware restore proofs cannot be honestly verified without the physical YubiKey.
+
+### 62 — Amends Decision 56: independent `logmon` review gates `v0.1` release, not push (2026-12-13T01:05-05:00)
+- **Decision:** Supersedes Decision 56 in part: the in-depth independent `logmon` security review is now the closing task before the **`v0.1` release** (tag and announcement), rather than before pushing `v0.1` to the public remote. Operator pushed `v0.1` (`7434ab9`) to `origin/v0.1`.
+- **Rationale:** The repository has already been public since `2026-12-10` (and pushed `2026-12-11`), the merged tree (`7434ab9`) is lab-verified, and `.githooks/pre-push` enforces `check-private`; holding back the push hides little while delaying publication of verified fixes.
+- **Accepted risk:** `logmon`'s configuration is visible on the public remote prior to its dedicated independent security review.
+- **Alternatives rejected:** Holding the `v0.1` push until after the closing `logmon` review.
