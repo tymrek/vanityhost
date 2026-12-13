@@ -167,3 +167,22 @@ Extracted from `docs/HISTORY.md` (the round-by-round notes) and `CLAUDE.md`. Dat
 | R8 | Off-box backup tool and target for customer installs | **decided 2026-12-03**: the host exports (age-sealed secrets), the operator's puller stores it in restic; the second copy (required for P1) an S3-compatible bucket with object lock, Backblaze B2 by default ([design/backup.md](design/backup.md) §9) |
 | R9 | Pilot server: address block or single IP | open, check before ordering |
 | R10 | Code signing for the Windows clusterwatch build (unsigned + `SHA256SUMS`, an OV certificate, or a signing service) | open; unsigned with checksums for the pilot, decide before wider distribution |
+
+---
+
+## Decisions (2026-12-12, core step 1 part 2)
+
+### 51 — `defcon 0.8.6` version numbering (skipping `0.8.4` and `0.8.5`) (2026-12-12T20:12:00-05:00)
+- **Decision:** Release the core SYN-only `FWD-DROP` + `serde 1.0.230` + clippy build of `defcon` on `neon/core-1` as **`0.8.6`** (explicitly documenting in `CHANGELOG.md` that `0.8.4` and `0.8.5` are parked builds on `neon/integration` not contained in `0.8.6`).
+- **Rationale:** `0.8.4` (`code/panel`) and `0.8.5` (`neon/defcon-syn` / `neon/integration`, including `ircbot` mTLS refusal rules) already exist on parked branches. Using a fresh version number keeps every `defcon-<version>` binary and its SHA-256 pin unambiguous.
+- **Alternatives rejected:** Reusing `0.8.4` or `0.8.5` for a different core-only build, which would create two distinct binaries under the same version string and break the SHA-256 pin trail.
+
+### 52 — Core-only split on `neon/core-1` (parked code kept off core) (2026-12-12T20:12:00-05:00)
+- **Decision:** Port only core changes from `v0.1..neon/integration` onto `neon/core-1` (`defcon` SYN-only `FWD-DROP` split + `serde 1.0.230` + clippy + `internal_stale_per_ip_5m`, `65-roles` strict `resolv.conf` check + TCP+UDP `:53`, YaLt `v0.2.0` handover, and core-only docs truth hunks). Keep all of the following out of `neon/core-1` and frozen on `neon/integration` (`fb6ea69`):
+  - `code/panel` (12 commits, `defcon 0.8.4`, `roles/panel`, `components/panel`, `tools/panel-ca`) — parked per Decision 50;
+  - `neon/ircbot-mtls` (`ircbot` mTLS code, `f389967` `ircbot-fetch-mtls-refused*` rules & `roles/ircbot/manifest.toml` hunks, `52d695b` `docs/design/ircbot.md` and `role-developer-guide.md` mTLS hunks) — parked per Decision 49;
+  - Role CA (`vh-role-ca`, `lib/ca.sh`, `vh-role-ca-renew.{service,timer}`, non-resolver hunks of `fb6ea69`) — parked and gated behind Claude's independent review findings 1–5 (`.prompts/reports/claude-2026-12-12-role-ca-review.md`, `.prompts/parking-lot.md`);
+  - `08724d9` (`ports.wireguard` `peers_key` and `ports.backnet`) — unused by any core role (only parked `roles/panel` uses it);
+  - `167bbf2` `docs/STATUS.md` hunk — dropped on `neon/core-1` because `STATUS.md` is split on `neon/status-split` (YaLt `v0.2.0` handover supersedes `R2`/`R10`'s `components/clusterwatch` location on `neon/core-1`).
+- **Rationale:** Preserves a minimal, auditable, lab-verified core branch without dragging parked attack surface or unverified role-CA code toward `v0.1`.
+- **Alternatives rejected:** Merging `neon/integration` wholesale into `v0.1`; porting `08724d9` speculatively without a core consumer.

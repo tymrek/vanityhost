@@ -1,42 +1,47 @@
 # vanityhost — status
 
-Last updated: 2026-12-12T19:05:00-05:00.
+Last updated: 2026-12-12T20:12:00-05:00.
 Entry point & doc map: `CLAUDE.md`. Append-only decisions: `docs/DECISIONS.md`. Round-by-round log: `docs/HISTORY.md`. Milestones: `docs/ROADMAP.md`. Reference snapshot: `~/cluster_docs/` (`configs/2026-11-29`, `STATE.txt` 2026-11-30T03:33Z).
 
 ## Current state
 
-- **`v0.1` (`8fe31a6`, pushed):** M1 accepted in the lab (rounds 16–21, `af0a15d`): all 14 phases (`01-base`–`14-integrity`, `10-selftest` last), static `resolv.conf` in manifest roles, `NoNewPrivileges` drop-ins for `caddy`/`named`/`rsyslog`, anti-spoofing on every container NIC (`lab/test-antispoof.sh` 16/16), `defcon 0.8.3` built and pinned in `private.toml`, `tarssh` pinned at `v0.7.6-vh.1` (`v0.7.6-vh.2` tagged locally in `~/Rust/tarssh` to fix `--version`, pending push and re-pin).
-- **Goal (2026-12-12T18:06-05:00, Decision 48):** finish the *core* — M1 acceptance on `v0.1` with core work merged. **Core includes `tarpit`** (`2026-12-12T18:11-05:00`). **`ircbot` (rustybot) and `panel` are parked** until core is done (Decisions 49–50; `.prompts/parking-lot.md`).
-- **Production (`irc`):** untouched by lab runs. Still runs `defcon 0.4.0` + canary-defcon parts 1–3; production fix sets remain staged in `~/cluster_docs/fixes/` (not in scope for core step 1).
+- **`v0.1` (`8fe31a6`, pushed):** M1 accepted in the lab (rounds 16–21, `af0a15d`): all 14 phases (`01-base`–`14-integrity`, `10-selftest` last), static `resolv.conf` in manifest roles, `NoNewPrivileges` drop-ins for `caddy`/`named`/`rsyslog`, anti-spoofing on every container NIC (`lab/test-antispoof.sh` 16/16), `defcon 0.8.3` in git (`private.toml` now pins `0.8.6` with `0.8.3` preserved as comments for `neon/core-1`). `ircbot` is **OFF by default** on `v0.1` (`lib/mroles.py:41-42` defaults `roles.<name>.enabled` to `False`; absent from `config.example.toml` and `lab/lab.toml`). `roles/tarpit` is **NOT** in `v0.1`.
+- **`neon/core-1` (`36512f2`, local, unmerged):** Clean core-only branch off `v0.1` carrying bounded rsyslog forward resume settings (`action.resumeInterval=2`, `action.resumeIntervalMax=30`, `queue.maxDiskSpace=100m` unchanged), `defcon 0.8.6` (SYN-only TCP `FWD-DROP` split + `serde 1.0.230` + clippy fixes + `internal_stale_per_ip_5m`, no parked panel/ircbot-mTLS rules), strict `65-roles` resolver check (`lib/resolver_check.sh`, CRLF strip, TCP+UDP `:53`, verified on Debian 13 glibc 2.41 that glibc ignores indented `nameserver` lines), YaLt `v0.2.0` handover, and core-only docs truth pass. **Lab verified (2026-12-12):** M1 acceptance from `clean` **ACCEPTED (6/6)** (passive **154/0/3**, redteam **21/0/1**, idempotent **0 changed**), `lab/test-09-viewers.sh` with YaLt `0.2.0` **26/26**, and rsyslog 66 s outage proof (**10/10** `www` + **10/10** `ns` in exact order, 2 s recovery, 0 lost/dup). `65-roles` manifest-role resolver row remains unexercised in lab because no core manifest role exists yet.
+- **Goal (2026-12-12T18:06-05:00, Decision 48):** finish the *core* — M1 acceptance on `v0.1` with core work merged. **Core includes `tarpit`** (`2026-12-12T18:11-05:00`). **`ircbot` (rustybot), `panel`, and Role CA (`vh-role-ca`/`lib/ca.sh`) are parked** until core is done (Decisions 49–52; `.prompts/parking-lot.md`).
+- **Review history (2026-12-12):** The adversarial review behind `neon/integration` `fb6ea69` was requested by the operator on 2026-12-12 and was neon reviewing its own code; the first independent review is Claude's report (`.prompts/reports/claude-2026-12-12-role-ca-review.md`, findings 1–5 gated in `.prompts/parking-lot.md`).
+- **Production (`irc`):** untouched by lab runs. Still runs `defcon 0.4.0` + canary-defcon parts 1–3; production fix sets remain staged in `~/cluster_docs/fixes/` (out of scope for core step 1).
 
 ## Live branches & worktrees
 
 | Worktree / Branch | Commit | Base / Ancestry | State | Notes |
 |---|---|---|---|---|
-| `~/vanityhost` (`v0.1`) | `8fe31a6` | `origin/v0.1` | **lab-run, pushed** | Authoritative dev tip; includes `code/ircbot-merge`, `code/nnp`, `code/r12fix`, `code/r13fix`, `code/backup-roles`, `code/rsyslog-resume` (`1c9f88c`) |
+| `~/vanityhost` (`v0.1`) | `8fe31a6` | `origin/v0.1` | **lab-run, pushed** | Authoritative dev tip; `ircbot` off by default; `tarpit` not merged |
 | `main` | `b41f445` | `origin/main` (ancestor of `v0.1`) | behind `v0.1` | Fast-forward after final M1 core acceptance |
-| `neon/status-split` | *(docs split)* | `v0.1` (`8fe31a6`) | docs only, unmerged | Splits `STATUS.md` → `STATUS`/`DECISIONS`/`HISTORY`, updates `CLAUDE.md`, `ROADMAP.md`, `README.md` |
-| `~/vanityhost-neon` (`neon/integration`) | `75091d7`+ | `v0.1` (`8fe31a6`, merged `98ba92f`) | **M1 ACCEPTED (legacy core)**, unmerged | Contains `code/panel` + `neon/ircbot-mtls` (both parked) + `neon/yalt-handover` + `neon/defcon-syn` (`0.8.5`) + `neon/docs-truth` + `65-roles` whitespace resolver + `vh-role-ca` draft. M1 (`test-m1-acceptance.sh`: 6/6, passive 154/0/3, redteam 21/0/1, idempotent 0 changed) ran with worktree-built `defcon 0.8.5` in a temporary local `lab.toml` (`private.toml` still pins `0.8.3`); it exercised the 6 legacy roles + 14 phases only — `65-roles` manifest-role checks were skipped, `vh-role-ca` is not wired/lab-run, and `test-09-viewers.sh` with `yalt` was not lab-run. Not core-only: cherry-pick core commits rather than merging wholesale |
-| `code/tarpit` | `a50e35f` | behind `v0.1` (`8fe31a6`) | **not lab-run**, unmerged | Core scope (Decision 48); contains `neon/tarpit` (`99fc503`) and `code/r11` (`6363199`); merge `v0.1` & lab-run next task |
+| `neon/core-1` | `36512f2` | ahead 6 of `v0.1` | **M1 ACCEPTED + viewers + rsyslog proof**, unmerged | Clean core-only branch (rsyslog resume, `defcon 0.8.6`, strict resolver check, YaLt `v0.2.0`, core docs); ready for operator review/merge |
+| `neon/status-split` | *(docs split)* | ahead 3 of `v0.1` | docs only, unmerged | Splits `STATUS.md` → `STATUS`/`DECISIONS`/`HISTORY`, updates `CLAUDE.md`, `ROADMAP.md`, `README.md` |
+| `~/vanityhost-neon` (`neon/integration`) | `fb6ea69` | `v0.1` (`8fe31a6`, merged `98ba92f`) | **frozen record of parked work**, unmerged | Kept untouched as record of parked `code/panel`, `neon/ircbot-mtls`, `vh-role-ca`/`lib/ca.sh` (Claude review findings 1–5 parked), and `08724d9` (`peers_key`/`ports.backnet`) |
+| `code/tarpit` | `a50e35f` | **diverged** from `v0.1` (**14 ahead, 12 behind**) | **not lab-run**, unmerged | Core scope (Decision 48); `roles/tarpit` is NOT in `v0.1`; contains `neon/tarpit` (`99fc503`) and `code/r11` (`6363199`); merge `v0.1` & lab-run next task |
 | `code/r16` | `cd0d26f` | ahead 1 of `v0.1` | unmerged | `antispoof-vm.py` positive-control retry |
 | `code/wip-labsim12` | `0039da0` | ahead 18 of `v0.1` | WIP, unmerged | Production fix-set simulation harness (out of scope for core) |
-| `code/rsyslog-resume` | `1c9f88c` | ancestor of `v0.1` | **merged, worktree gone** | `/tmp/claude-1000/.../scratchpad/wt-rs` no longer exists; `resumeInterval` change was never committed and must be re-applied |
-| `code/ircbot-merge` | `dd73443` | ancestor of `v0.1` | **parked** (merged in r11) | Already merged into `v0.1` (`ecc0306`, `defcon 0.8.3` pinned; r16–21 lab 18/18, backup 22/22); mTLS follow-up (`neon/ircbot-mtls`, `vh-role-ca`) parked until core is done (Decision 49) |
-| `code/panel` | `9880159` | behind `v0.1` (`8fe31a6`) | **parked**, not lab-run | Parked until core is done (Decision 50); includes `neon/panel` (`68444f0`); also merged into `neon/integration`; addendum 7 items 1–2 pending |
+| `code/rsyslog-resume` | `1c9f88c` | ancestor of `v0.1` | **merged; superseded by `neon/core-1`** | Old `wt-rs` worktree gone; `resumeInterval` re-applied and lab-proven on `neon/core-1` |
+| `code/ircbot-merge` | `dd73443` | ancestor of `v0.1` | **parked** (merged in r11, off by default) | Dormant on `v0.1` unless enabled; mTLS follow-up parked on `neon/integration` (Decision 49) |
+| `code/panel` | `9880159` | diverged from `v0.1` | **parked**, not lab-run | Parked until core is done (Decision 50); includes `neon/panel` (`68444f0`) |
 
-*Unmerged feature branches NOT in `v0.1` (contained in integration/feature branches above):*
-- In `neon/integration` only: `neon/defcon-syn` (`f389967`), `neon/docs-truth` (`52d695b`), `neon/yalt-handover` (`167bbf2`), `neon/ircbot-mtls` (`0d5a10c`, parked).
-- In `code/panel` & `neon/integration`: `neon/panel` (`68444f0`, parked).
-- In `code/tarpit` only: `neon/tarpit` (`99fc503`), `code/r11` (`6363199`).
+*Unmerged feature branches NOT in `v0.1`:* `neon/defcon-syn` (`f389967`), `neon/docs-truth` (`52d695b`), `neon/yalt-handover` (`167bbf2`), `neon/ircbot-mtls` (`0d5a10c`, parked), `neon/panel` (`68444f0`, parked), `neon/tarpit` (`99fc503`), `code/r11` (`6363199`).
 
-*Fully merged into `v0.1` (`8fe31a6`, safe to prune later):* `code/nnp` (`0c54888`), `code/r12fix` (`1e45521`), `code/r13fix` (`0a446af`), `code/backup-roles` (`658d10b`), `code/rsyslog-resume` (`1c9f88c`), `code/ircbot-merge` (`dd73443`), and 18 historical `neon/*` branches (`cheatsheet-and-updates-design`, `clusterwatch-*`, `designs-disk-accounts`, `digest-styles`, `docs`, `docs-customer`, `docs-sysop-migration`, `ircbot`, `ircbot-design`, `role-dev-guide`, `role-dev-guide-2`, `role-template-design`, `security-review-plan`, `security-static`, `verify-fixes`).
+*Fully merged into `v0.1` (`8fe31a6`, safe to prune later):* `code/nnp`, `code/r12fix`, `code/r13fix`, `code/backup-roles`, `code/rsyslog-resume`, `code/ircbot-merge`, and 18 historical `neon/*` branches.
+
+## Open operator decisions (do not decide without go-ahead)
+
+1. **`neon/status-split` merge into `v0.1`** (and `neon/core-1` merge into `v0.1`).
+2. **Log transport (`50-forward.conf`):** containers forward to `logmon` over plaintext TCP, trusted by anti-spoofed source IP (`srchost.json`). The 2026-12-11 decision requires mTLS on top when one side faces the internet (`www` does). Either that is a core gap to fix, or the decision needs a dated exception (see `.prompts/reports/claude-2026-12-12-role-ca-review.md`, "Core question").
+3. **`ircbot` on `v0.1`:** stays in `v0.1` dormant (verified off by default in Part 0a), or comes out.
 
 ## Open items (core)
 
-- **`code/rsyslog-resume`:** `resumeInterval` (`2 s` / max `30 s`) was lost with the `wt-rs` scratchpad worktree; re-apply and test.
-- **`neon/integration` core vs parked split:** cherry-pick only core commits (`yalt-handover`, `65-roles` whitespace resolver, `defcon` SYN-only `internal-blocked` / `internal-stale`, `docs-truth`) onto a clean core branch; leave parked `code/panel` and `neon/ircbot-mtls` out of `v0.1`; if `defcon` moves past `0.8.3`, run `tools/build-defcon.sh` to re-pin `private.toml`.
+- **`code/tarpit`:** merge `v0.1` (12 behind, 14 ahead), re-pin `tarssh v0.7.6-vh.2` once pushed, and lab-run `roles/tarpit/tests/lab.sh`.
 - **Lost coverage line:** `3c-gpasswd-A` (intermittent / late delivery under `test-coverage.sh`).
-- **`NoNewPrivileges` vs LXC generator:** operator decision pending on `caddy`/`named`/`rsyslog` vs LXC generator override (`NoNewPrivs: 0` measured); gates `2026-12-10-nnp`, `dhcp-range`, and `backnet-snat` fix sets.
+- **`NoNewPrivileges` vs LXC generator:** operator decision pending on `caddy`/`named`/`rsyslog` vs LXC generator override; gates `2026-12-10-nnp`, `dhcp-range`, and `backnet-snat` fix sets.
 - **Canary README lab-test rerun** and **SR-10** (move external dead-man switch onto home puller box).
 - **Integrity (`14-integrity` / AIDE) installer side** after lab measurements; **SR-08** remaining rules (OOM/module/AppArmor); `MaxAuthTries` after `01-base` rollback timer.
 - **Recovery proofs (P1 checklist in `docs/ROADMAP.md`):** lab case 8 (DEFCON 1 rebuild), YubiKey + paper-key restores, `age-plugin-yubikey` `0.6.x` re-evaluation after `2026-12-17`.
@@ -44,8 +49,7 @@ Entry point & doc map: `CLAUDE.md`. Append-only decisions: `docs/DECISIONS.md`. 
 
 ## Next (core finish line)
 
-1. Settle core branches: `code/rsyslog-resume`, `neon/integration`, `defcon 0.8.3` *(already on `v0.1` and pinned — confirm whether `0.8.5` SYN-only rules move into core)*, `code/tarpit` (merge `v0.1`, lab run, then merge; re-pin `tarssh v0.7.6-vh.2` once pushed).
-2. Close the open items: lost coverage line `3c-gpasswd-A`; `NoNewPrivileges` vs the lxc generator (operator decision pending); `dhcp-range` and `backnet-snat` fix sets (after `nnp`); canary README lab-test rerun; SR-10.
-3. Integrity (AIDE) installer side, after the lab measurements.
-4. Prove recovery: lab case 8 (DEFCON 1 rebuild), YubiKey and paper-key restores, `age-plugin-yubikey` `0.6.x` re-evaluation (after `2026-12-17`).
-5. Final M1 acceptance from `clean` on `v0.1` with all of the above, plus the idempotency second run.
+1. Operator go-ahead on merging `neon/status-split` and `neon/core-1` into `v0.1` (plus decisions 2–3 above).
+2. Next task: bring `code/tarpit` up to date with `v0.1` + `neon/core-1`, re-pin `tarssh v0.7.6-vh.2` once pushed, and lab-run `roles/tarpit/tests/lab.sh` (which will also exercise `65-roles` live on a core manifest role).
+3. Close remaining core items (`3c-gpasswd-A`, `NoNewPrivileges` decision, `dhcp-range`/`backnet-snat`, canary README rerun, SR-10, AIDE installer side, recovery proofs).
+4. Final M1 acceptance from `clean` on `v0.1` with all core work merged, plus idempotency second run.
