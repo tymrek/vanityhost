@@ -247,7 +247,26 @@ def main():
                                  + ("" if got == want else f": got {got!r}"))
     src = open(os.path.join(ROOT, "lib", "render.py")).read()
     (ok if 'toml_value(v) for k, v in r_["vals"].items()' in src else bad)("render passes role keys through toml_value")
-    count_ok(45)
+    # defcon 0.8.6: internal_stale_per_ip_5m renders with default 100 (explicit or omitted) and honours override
+    with tempfile.TemporaryDirectory(prefix="test-render-stale-") as tmp:
+        base_txt = open(EXAMPLE).read()
+        def load_th(cfg_txt, name):
+            c = os.path.join(tmp, f"{name}.toml")
+            o = os.path.join(tmp, f"{name}.out")
+            open(c, "w").write(cfg_txt)
+            rc, out = run(["lib/render.py", c, o])
+            if rc != 0:
+                return None, out.strip()[-200:]
+            return tomllib.load(open(os.path.join(o, "logmon/etc/defcon/defcon.toml"), "rb"))["thresholds"].get("internal_stale_per_ip_5m"), ""
+        v_ex, e1 = load_th(base_txt, "ex")
+        (ok if v_ex == 100 else bad)(f"defcon.thresholds.internal_stale_per_ip_5m from example = {v_ex!r} {e1}")
+        omitted_txt = re.sub(r"(?m)^internal_stale_per_ip_5m\s*=.*\n", "", base_txt)
+        v_def, e2 = load_th(omitted_txt, "def")
+        (ok if v_def == 100 else bad)(f"defcon.thresholds.internal_stale_per_ip_5m default when omitted = {v_def!r} {e2}")
+        over_txt = re.sub(r"(?m)^internal_stale_per_ip_5m\s*=.*$", "internal_stale_per_ip_5m = 250", base_txt)
+        v_ov, e3 = load_th(over_txt, "ov")
+        (ok if v_ov == 250 else bad)(f"defcon.thresholds.internal_stale_per_ip_5m override = {v_ov!r} {e3}")
+    count_ok(48)
     if FAILED:
         print(f"FAILED: {len(FAILED)}")
         return 1

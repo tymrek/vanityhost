@@ -588,7 +588,8 @@ def build(cfg, serial):
     # must be an absolute path it can still read.
     if not secrets.startswith("/") or any(secrets.startswith(p) for p in ("/home/", "/root/", "/run/user/")):
         raise RenderError(f"secrets.alerts_file {secrets!r}: defcon.service (ProtectHome=yes) can't read it there")
-    th = d("thresholds")
+    th = dict(d("thresholds"))
+    th.setdefault("internal_stale_per_ip_5m", 100)
     thw = max(len(k) for k in th)
     exp_hosts = [x for x in hb_hosts]  # host first, then roles in role order
     # defcon >= 0.5.0: the accounts vanityhost itself creates, with the exact values the

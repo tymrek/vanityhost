@@ -387,8 +387,9 @@ web_5xx_global_5m       = 20
 honey_logins_per_ip_10m = 250       # live value; raised after the first snapshot
 # Production omits the next two keys, so defcon uses its built-in defaults. The installer
 # writes every key explicitly so the rendered defcon.toml doesn't depend on defaults.
-dns_drops_per_min       = 300
-dns_refused_per_min     = 200
+dns_drops_per_min        = 300
+dns_refused_per_min      = 200
+internal_stale_per_ip_5m = 100      # defcon >= 0.8.6: non-SYN TCP FWD-DROP per IP in 5 min -> DEFCON 3 internal-stale-burst
 
 # Per-host dead-man (defcon >= 0.2): allowed silence in minutes. Production relies on
 # defcon's built-in defaults (these five, 15 each); written explicitly here. Listing this

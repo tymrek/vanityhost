@@ -151,9 +151,9 @@ Alerts name their runbook entry ([runbook.md](runbook.md); defcon ≥ 0.4.2). A 
 `[defcon.thresholds]`: `scanner_per_ip_10m` (200), `telescope_global_1m` (1000),
 `web_4xx_per_ip_5m` (60), `web_probe_per_ip_10m` (15), `web_5xx_global_5m` (20),
 `honey_logins_per_ip_10m` (25 by default; production 250), `dns_drops_per_min` (300),
-`dns_refused_per_min` (200) — the counts behind `scanner`, `telescope-surge`,
-`web-4xx-burst`, `web-probe-burst`, `web-5xx-burst`, `honey-brute`, `dns-flood` and
-`dns-refused-burst`.
+`dns_refused_per_min` (200), `internal_stale_per_ip_5m` (100, defcon ≥ 0.8.6) — the counts
+behind `scanner`, `telescope-surge`, `web-4xx-burst`, `web-probe-burst`, `web-5xx-burst`,
+`honey-brute`, `dns-flood`, `dns-refused-burst` and `internal-stale-burst`.
 
 defcon.toml also gets, from `[backup]` (defcon ≥ 0.4.4): `backup_pull_user` (the pull user
 when `[backup].enabled`, else `""`: no pull rule) and `backup_overdue_hours`

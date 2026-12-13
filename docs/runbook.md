@@ -92,7 +92,12 @@ public honeypot is for the internet.
 ## internal-blocked
 
 **Fires:** the bridge isolation table dropped a **unicast** packet between containers
-(`FWD-DROP` with a container source): DEFCON 2. Since 0.6.0 also: a container sent the
+(`FWD-DROP` with a container source): DEFCON 2. Since 0.8.6, for TCP this fires only on
+new connection attempts (`SYN` without `ACK`, `SYN`+ECN), malformed `SYN+FIN`/`SYN+RST`,
+or TCP NULL scans (missing flags); non-SYN late packets (`ACK`/`PSH`/`FIN`/`RST`, e.g.
+after an Incus snapshot freeze) score DEFCON 5 [internal-stale](#internal-stale) and
+escalate to DEFCON 3 [internal-stale-burst](#internal-stale-burst) on high volume. UDP,
+ICMP, and other non-TCP protocols stay DEFCON 2. Since 0.6.0 also: a container sent the
 **host itself** something other than DHCP and DNS (the input chain, SR-09), and any IPv6
 link-local source (the bridges have no IPv6, so only a container can send one: SR-18), and
 since 0.7.1 any IPv6 source that came in on a container bridge or one of its veth ports, a
@@ -101,11 +106,15 @@ From a WireGuard source (a peer on a host port other than SSH) it is DEFCON 3.
 Multicast and broadcast never count (dropped unlogged).
 **Means:** a container tried to reach another container (or port) it may not — lateral
 movement, or a misconfiguration (a new service talking to another without a rule).
-**Do:** `scopelog` / logmon's `irc/kernel.log`: source, destination, port. A known new
-dependency between roles: that is a design change (a rule in `bridge isolate`, phase 03),
-✅. Unknown: inspect the source container (`incus exec <c> -- ss -tnp`, its processes, its
-recent package changes). Doctrine: after a few weeks with no false positives this becomes
-DEFCON 1.
+**Do:** Check **SPT, DPT, and TCP flags** in `scopelog` / logmon's `irc/kernel.log`:
+- A container freeze, Incus snapshot, or long stall produces non-SYN drops (`SPT=22`, `ACK PSH`,
+  no `SYN`) — those are now `internal-stale` (DEFCON 5) on defcon ≥ 0.8.6 (and benign on older
+  defcon releases).
+- A genuine `SYN` (without `ACK`), malformed `SYN+FIN`/`SYN+RST`, TCP NULL scan, or UDP/ICMP drop
+  is a new connection attempt: if it is a known new dependency between roles, that is a design
+  change (a rule in `bridge isolate`, phase 03), ✅. Unknown: inspect the source container
+  (`incus exec <c> -- ss -tnp`, its processes, its recent package changes). Doctrine: after a few
+  weeks with no false positives this becomes DEFCON 1.
 
 ## canary-egress
 
@@ -608,6 +617,17 @@ A `defcon: counted DEFCON <level> <rule> key <key> (xN, incident open | suppress
 
 # DEFCON 3
 
+## internal-stale-burst
+
+**Fires (DEFCON 3, defcon ≥ 0.8.6):** ≥ `internal_stale_per_ip_5m` (default `100`) non-SYN TCP
+`FWD-DROP` packets from a single container or internal source within 5 minutes.
+**Means:** Either a stealth TCP `ACK`/`FIN`/`RST` scan from a compromised container, or a large
+number of stuck/dropped TCP sessions after a prolonged freeze or network disruption.
+**Do:** Inspect `scopelog` / `irc/kernel.log` for the source IP, `SPT`/`DPT` distribution, and TCP
+flags. A handful of server ports (`SPT=22`) sending to a few known workstation ephemeral ports right
+after a snapshot or container pause is benign session teardown; fanning across many destination IPs
+or sequential destination ports (`DPT=1..1024`) is an internal scan — treat as container compromise.
+
 ## telescope-surge
 
 The telescope log limiter is saturated (≥ 1000 hits/min): heavy scanning or a flood at the
@@ -721,6 +741,12 @@ Nothing to do; it's what the honeypot is for.
 # DEFCON 4 and 5
 
 Not paged; in the hourly summaries and the nightly digest. Look only if a trend is odd.
+
+## internal-stale
+Non-SYN TCP `FWD-DROP` packet (`ACK`/`PSH`/`FIN`/`RST` without `SYN`, or clean `ACK SYN`) from a
+container or internal source (DEFCON 5, defcon ≥ 0.8.6): typically a late packet on an already-closed
+session after an Incus snapshot freeze or container pause. Counted in summaries/digest only; high
+volume escalates to [internal-stale-burst](#internal-stale-burst) (DEFCON 3).
 
 ## scanner
 200+ telescope hits from one address in 10 min (DEFCON 4).
