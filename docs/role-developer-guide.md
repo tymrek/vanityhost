@@ -1,7 +1,8 @@
 # Role Developer Guide
 
-> Matches roles framework commit `5bea6c6` (two-container roles end-to-end, `defcon` 0.8.0,
-> and [docs/design/role-framework-changes.md](design/role-framework-changes.md)); parts
+> Matches `v0.1` + `neon/core-1` (two-container roles end-to-end, `defcon` 0.8.6,
+> manifest `[backup]` export/restore via `vh-backup-roles`, and
+> [docs/design/role-framework-changes.md](design/role-framework-changes.md)); parts
 > marked `(design)` are not built yet. Locate every remaining unbuilt interface with
 > `grep '(design)' docs/role-developer-guide.md`.
 
@@ -18,8 +19,7 @@ A **role** is a self-contained service packaged under `roles/<name>/` that runs 
 (or, for privilege separation, more than one) unprivileged Debian 13 Incus system container
 and declares its full host contract in `roles/<name>/manifest.toml`.
 
-As of commit `5bea6c6`, the framework builds and runs single- and multi-container roles
-end to end:
+As of `v0.1`, the framework builds and runs single- and multi-container roles end to end:
 - `lib/roles.py` (`check`, `json`, `list`) — fail-closed manifest validator enforcing the
   per-container `[[containers]]` schema (zero silent inheritance), default-deny egress
   (`mode = "none"`), no NAT on private bridges, mandatory non-decoy backups,
@@ -32,15 +32,18 @@ end to end:
 - `roles/_template/` and `tools/new-role` — compliant, neutral default-deny role skeleton
   and scaffolder (`Description=<role>`, AppArmor `usr.local.bin.<role>`);
 - `phases/03-firewall.sh`, `phases/05-incus.sh`, `phases/06-logmon.sh`,
-  `phases/07-roles.sh`, `phases/08-defcon.sh`, `phases/12-updates.sh`, `phases/13-disk.sh`
+  `phases/07-roles.sh`, `phases/08-defcon.sh`, `phases/11-backup.sh`, `phases/restore.sh`,
+  `phases/12-updates.sh`, `phases/13-disk.sh`
   — render and install manifest roles, create `vhp<label>` private bridges (`ipv4.nat=false`,
   `ipv6.address=none`, `raw.dnsmasq=stop-dns-rebind`), wire `srchost.json`, `defcon.toml`,
-  `50-forward.conf`, `ct-update.json`, `disk.json`, and `zzzz-sandbox.conf`;
+  `50-forward.conf`, `backup-roles.json` (`vh-backup-roles`), `ct-update.json`, `disk.json`,
+  and `zzzz-sandbox.conf`;
 - `tests/passive/65-roles.sh` — checks every running non-decoy container for 10 database
   ports (passing zero-listener containers), plus per-unit checks including live
   `/proc/<MainPID>/status` `NoNewPrivs: 1`;
-- `vh-ct-update --pins-only`, `defcon` 0.8.0 (`pin-stale`, `pin-ok`, `bot-egress`,
-  host-only `kernel:` firewall lines), and `vh-digest` pin-age reporting;
+- `vh-ct-update --pins-only`, `defcon` 0.8.6 (`pin-stale`, `pin-ok`, `bot-egress`,
+  host-only `kernel:` firewall lines, per-container manifest `[program_sources]` bindings,
+  `log-forgery` DEFCON 2, and SYN-only `FWD-DROP` classification), and `vh-digest` pin-age reporting;
 - `tools/role-rule-samples.py` — replays every `[[defcon_rules]].samples` entry (and
   forged variants from other containers) through `defcon --replay` inside
   `tools/security-gate.sh`.
@@ -48,8 +51,8 @@ end to end:
 Remaining unbuilt pieces `(design)` (per `docs/design/role-framework-changes.md`):
 migration steps 1–7 for the six hard-coded legacy roles (`znc`, `ns`, `www`, `canary`,
 `honey`, `logmon`), host-side role file/viewer rendering (`roles/<r>/templates/host/`),
-public/WireGuard port rendering for manifest roles, manifest-driven `[backup]` export
-integration, `[integrity]` AIDE/auditd manifest hooks, and `07-roles remove`.
+public/WireGuard port rendering for manifest roles, `[integrity]` AIDE/auditd manifest hooks,
+and `07-roles remove`.
 
 ### Core vs. optional roles
 
@@ -871,8 +874,8 @@ Every non-decoy role **must** back something up: `lib/roles.py` refuses
 
 ### What goes into the export
 
-Declared in `[backup]` and `[database]` (compiled into the exporter's role manifest
-`(design)`):
+Declared in `[backup]` and `[database]` (compiled into `/etc/vanityhost/backup-roles.json`
+and exported/restored by `/usr/local/sbin/vh-backup-roles` in `11-backup` and `restore.sh`):
 
 | Source | Mode | Examples |
 |---|---|---|

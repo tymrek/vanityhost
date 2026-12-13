@@ -25,7 +25,7 @@ What vanityhost supports today (v0.1):
   `[site].apex_redirect`), security headers (`[site.headers]`, `[site].strip_server_header`,
   `[site.svg].content_security_policy`), and optional BIND hidden-primary DNS (`[roles.ns]`).
 - **Full v0.1 operational stack:** `01-base` through `14-integrity` — WireGuard-only admin
-  and viewer access, internal `canary` + optional `honey` decoys, `defcon` (`0.8.1` with
+  and viewer access, internal `canary` + optional `honey` decoys, `defcon` (`0.8.6` with
   sender-bound rules and `vh-digest`), off-box age-sealed backups (`11-backup`, `vh-backup`,
   `phases/restore.sh`), automated container security updates (`12-updates`), disk & steady-state
   alerting (`13-disk`), host `auditd` + nightly AIDE (`14-integrity`), and the `roles/`
