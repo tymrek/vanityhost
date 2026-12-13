@@ -186,3 +186,25 @@ Extracted from `docs/HISTORY.md` (the round-by-round notes) and `CLAUDE.md`. Dat
   - `167bbf2` `docs/STATUS.md` hunk — dropped on `neon/core-1` because `STATUS.md` is split on `neon/status-split` (YaLt `v0.2.0` handover supersedes `R2`/`R10`'s `components/clusterwatch` location on `neon/core-1`).
 - **Rationale:** Preserves a minimal, auditable, lab-verified core branch without dragging parked attack surface or unverified role-CA code toward `v0.1`.
 - **Alternatives rejected:** Merging `neon/integration` wholesale into `v0.1`; porting `08724d9` speculatively without a core consumer.
+
+### 53 — STATUS split accepted and merged into `v0.1` (2026-12-12T20:20-05:00; merge approved 2026-12-12T20:31-05:00)
+- **Decision:** Accept the `docs/STATUS.md` → `STATUS.md` / `DECISIONS.md` / `HISTORY.md` split (`neon/status-split`) and merge it into local `v0.1` (`79a7503`).
+- **Rationale:** Keeps session handoff concise (≤ 150 lines) with an append-only decision log and verbatim archive.
+- **Alternatives rejected:** Keeping the 1,100+ line monolithic `STATUS.md`.
+
+### 54 — `ircbot` stays dormant in `v0.1` until core is done (2026-12-12T20:20-05:00)
+- **Decision:** Keep `roles/ircbot` / `components/ircbot` in `v0.1` dormant (verified off by default unless `config.toml` explicitly sets `[roles.ircbot].enabled = true`; `lib/mroles.py:41–42`). No further `ircbot` work until core is done (reaffirms Decision 49).
+- **Rationale:** Zero runtime footprint when disabled; avoids churn of removing already-merged Round 11 code while keeping core focused.
+- **Alternatives rejected:** Stripping `ircbot` out of `v0.1` now; continuing `ircbot` mTLS work before core finishes.
+
+### 55 — Log transport, Option C: dated `v0.1` exception superseding Decision 47 for log transport only (2026-12-12T20:28-05:00)
+- **Decision:** Supersede Decision 47's "mTLS on top when one side faces the internet" rule **for log transport only**, for `v0.1`. Container → `logmon` syslog forwarding (`50-forward.conf`) stays plaintext TCP, trusted by anti-spoofed source IP (`srchost.json`).
+- **Rationale:** mTLS does not stop a compromised `www` from lying as itself (it holds its own client cert); what mTLS adds is a second cryptographic layer if L2/L3 anti-spoofing fails. Putting mTLS in core now would require shipping a host CA that is not ready (`vh-role-ca` independent review Finding 1, `.prompts/reports/claude-2026-12-12-role-ca-review.md`).
+- **Alternatives rejected:** Option A (permanent exception for log transport) and Option B (implement log-transport mTLS now, blocking core).
+- **Condition:** This exception holds **only while the anti-spoofing checks toward `logmon` pass** on every enabled container NIC (forged IPv4, IPv6, and MAC dropped; no line forged as another host appears under that host's directory on `logmon`). Any failure revokes the exception and pulls mTLS into core.
+- **Follow-up:** mTLS for log transport is tracked for `v0.2` behind the Role CA gate (`.prompts/parking-lot.md`, `2026-12-12T20:28-05:00`).
+
+### 56 — In-depth independent `logmon` security review is the closing task before `v0.1` push (2026-12-12T20:30-05:00)
+- **Decision:** Require an in-depth independent security review of `logmon` and its policies ("keeping `logmon` secure above all else") as the **closing task after core M1 acceptance and before `v0.1` is pushed**.
+- **Rationale:** `logmon` sees, judges, and alerts on every host and container; if `logmon` falls, detection is blind. Scope is recorded in `.prompts/parking-lot.md` (`2026-12-12T20:28-05:00`: rsyslog receive/`srchost.json`, honey quarantine, `defcon` rules/bindings, size/rate/disk caps, sandbox, egress, heartbeat/deadman, attacker-from-`www`/`ns`/`honey` impact, and `logmon` update/backup/restore paths).
+- **Alternatives rejected:** Pushing `v0.1` immediately after M1 acceptance without a dedicated independent `logmon` audit.
