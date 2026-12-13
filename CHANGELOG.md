@@ -11,6 +11,7 @@ repository commits.
 - **`defcon 0.8.6`** *(note: `0.8.4` and `0.8.5` are parked builds on `neon/integration` for `panel` and `ircbot` mTLS and are **not** contained in `0.8.6`)*:
   - SYN-only TCP `FWD-DROP` classification (`internal-blocked` DEFCON 2/3 stays on new `SYN` without `ACK`, `SYN`+ECN, malformed `SYN+FIN`/`SYN+RST`, TCP NULL scans, and non-TCP protocols; late non-SYN TCP packets such as `ACK`/`PSH`/`FIN`/`RST` after Incus snapshot freezes score DEFCON 5 `internal-stale` and escalate to DEFCON 3 `internal-stale-burst` at `[defcon.thresholds].internal_stale_per_ip_5m`, default `100`).
   - Updated yanked `serde` `1.0.229 -> 1.0.230` in `components/defcon/Cargo.lock` and resolved pre-existing `clippy` warnings in `rules.rs`.
+- **YaLt handover (`v0.2.0`):** `clusterwatch` moved to standalone [tymrek/YaLt](https://github.com/tymrek/YaLt) (`v0.2.0` Linux & Windows SHA-256 pinned in `tools/install-yalt.sh` and `docs/customer.md`); `components/clusterwatch` removed (git history remains in this repo). `tools/security-gate.sh` now audits `components/defcon` and `components/ircbot`.
 
 - Optional manifest roles in development (parked off core): two-container `ircbot` and read-only WireGuard mTLS phone `panel`.
 - Extending the `zzzz-sandbox.conf` `NoNewPrivileges=yes` drop-in to pre-manifest container services and replacing backnet bridge NAT (`[backnet].nat`).

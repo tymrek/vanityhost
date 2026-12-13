@@ -5,7 +5,7 @@
 # (docs/security-review.md §5 item 6, docs/security-review-results.md §7). Run on crash.
 #
 # usage: tools/security-gate.sh [--pip-audit-in-lab]
-#   cargo audit       components/defcon and components/clusterwatch: any vulnerability FAILs
+#   cargo audit       components/defcon and components/ircbot: any vulnerability FAILs
 #                     (warnings: unmaintained/yanked are printed, accepted in the results doc)
 #   gitleaks          the whole history (--all), with .gitleaksignore: any leak FAILs
 #   pip-audit         roles/honey/constraints.txt: any vulnerability not listed in
@@ -35,7 +35,7 @@ bad() { echo "FAIL  $*"; N=$((N + 1)); F=$((F + 1)); }
 need() { command -v "$1" > /dev/null || { bad "$1 not installed"; return 1; }; }
 
 if need cargo-audit; then
-  for c in defcon clusterwatch; do
+  for c in defcon ircbot; do
     if out=$(cd "components/$c" && cargo audit --json 2>/dev/null); then
       v=$(python3 -I -c 'import json, sys; d = json.load(sys.stdin); print(d["vulnerabilities"]["count"], sum(len(x) for x in d.get("warnings", {}).values()))' <<<"$out") || { bad "cargo audit $c: unreadable output"; continue; }
       [[ ${v% *} == 0 ]] && ok "cargo audit $c: 0 vulnerabilities (${v#* } warnings)" || bad "cargo audit $c: ${v% *} vulnerabilities"

@@ -28,10 +28,11 @@ the host: files, packages, units, nftables, WireGuard, Incus containers
 - **Phases** (`phases/01-base.sh` … `09-viewers.sh`) install what the render produced and
   run whatever has to happen around it (packages, users, units, validators, reloads). They
   run in order, as root, on the host, and are idempotent.
-- **Components** (`components/`): software built here, each imported with `git subtree`
-  (history kept, site values scrubbed from every commit). `components/clusterwatch` is the
-  workstation viewer (Rust); `components/defcon` the log monitor in logmon (Rust; built by
-  `tools/build-defcon.sh` from a committed tree, sha256-pinned in the config).
+- **Components** (`components/`): software built here. `components/defcon` is the log
+  monitor in logmon (Rust; built by `tools/build-defcon.sh` from a committed tree,
+  sha256-pinned in the config); `components/ircbot` is the two-container IRC bot workspace.
+  The desktop log viewer (`clusterwatch`) moved to standalone `tymrek/YaLt` (v0.2.0,
+  installed via `tools/install-yalt.sh`; git history remains in this repo).
 - **Golden test** (`tools/golden-diff.py`): renders `private.toml` and diffs it against
   the newest production snapshot (`~/cluster_docs/configs/<date>/configs`). Every
   difference is either listed as accepted (with the reason) or a bug. Secret values are
@@ -39,7 +40,7 @@ the host: files, packages, units, nftables, WireGuard, Incus containers
 - **Render tests** (`tools/test-render-variants.py`): role-off variants render; the
   required roles (logmon, canary) can't be removed.
 - **Security gate** (`tools/security-gate.sh [--pip-audit-in-lab]`): cargo audit (defcon,
-  clusterwatch), gitleaks over the whole history (`.gitleaksignore` for reviewed false
+  ircbot), gitleaks over the whole history (`.gitleaksignore` for reviewed false
   positives), pip-audit of the OpenCanary freeze (new advisories beyond the filed ones FAIL),
   check-private on every commit, golden-diff masking. Part of the pre-go-live gate
   (docs/security-review.md §5); run it before a release and after a dependency change.

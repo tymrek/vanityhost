@@ -45,7 +45,7 @@ shellcheck -x install.sh preflight.sh phases/*.sh tests/passive/*.sh tests/activ
 shellcheck -s sh preflight.sh   # POSIX sh bootstrap preamble
 ```
 
-### Rust components (`components/defcon`, `components/clusterwatch`, and any role crate)
+### Rust components (`components/defcon`, `components/ircbot`, and any role crate)
 
 Always build and test with `--locked` and commit updated `Cargo.lock` files:
 
@@ -56,7 +56,7 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo audit
 ```
 
-Repeat for `components/clusterwatch` (and any new Rust component under `components/`).
+Repeat for `components/ircbot` (and any new Rust component under `components/`; the desktop viewer moved to `tymrek/YaLt`).
 Target binaries deployed to Debian 13 containers must remain compatible with Debian 13's
 glibc (`2.41`); verify with `readelf -V target/release/<bin> | grep -oE 'GLIBC_[0-9.]+' | sort -uV | tail -n1`.
 
