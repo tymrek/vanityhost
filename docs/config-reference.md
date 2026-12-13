@@ -561,3 +561,28 @@ Disabled by default (`[roles.ircbot].enabled = false`).
 | `[ircbot].seen_retention_days`, `seen_store_snippet` | int / str | `180` / `"false"` | `!seen` retention and opt-in snippet storage (`"false"` stores timestamp + event + channel only). |
 | `[ircbot].memo_ttl_days` | int | `30` | Pending `!tell` memo expiry in days. |
 | `[ircbot].url_titles_enabled`, `max_urls_per_message`, `bot_user_agent` | str / int / str | `"true"` / `1` / `"ircbot/0.1"` | URL title expansion controls. |
+
+---
+
+## roles-tarpit
+
+Optional SSH tarpit decoy (`roles/tarpit/manifest.toml`, `kind = "decoy"`). Runs the pinned
+`tarssh` binary (`v0.7.6-vh.1`, built by `tools/build-tarssh.sh`) in a single container on `honeynet` with no NAT, no egress,
+no DNS to the host (`SR-16`), no backup, `rebuild-only` apt strategy, strict systemd
+sandboxing, and `tarssh`'s built-in Landlock + seccomp sandbox (`--linux-sandbox strict`).
+
+Table: `[roles.tarpit]` in `config.toml`.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `enabled` | `bool` | `false` | Enable the tarpit container. |
+| `name` | `str` | `"tarpit"` | Container name (also its hostname and `logmon` sender name). |
+| `honeynet_ip` | `ipv4` | (required) | Static IPv4 inside `[honeynet].cidr` (distinct from `[roles.honey].honeynet_ip`). |
+| `binary_file` | `str` | (required) | Host path to the pinned `tarssh` binary (`v0.7.6-vh.1` from `tools/build-tarssh.sh`; verified against the manifest SHA-256). |
+| `max_clients` | `int` | `1024` | Maximum concurrent trapped clients passed to `tarssh --max-clients`. |
+| `delay_ms` | `int` | `10000` | Milliseconds between banner lines (`tarssh --delay-ms`, 10 s default). |
+| `write_timeout` | `int` | `30` | Per-client write timeout in seconds (`tarssh --timeout`). |
+| `rotating_count` | `int` | `8` | Number of rotating unprivileged TCP ports drawn by `tools/tarpit-ports`. |
+| `rotation_period` | `str` | `"weekly"` | Port rotation cadence (`weekly` ISO week, `daily`, or `monthly`). |
+| `seed` | `str` | `""` | Optional install seed for `tools/tarpit-ports` (when empty, derived from `[generated].seed` or host identity). |
+

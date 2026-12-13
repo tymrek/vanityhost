@@ -187,6 +187,13 @@ chown root:defcon '$SECRETS'; chmod 0640 '$SECRETS'"
   ct_install_file "$C" logmon /usr/local/bin/defcon-heartbeat 0755 || true
   ct_install_file "$C" logmon /etc/systemd/system/defcon-heartbeat.service && units=1
   ct_install_file "$C" logmon /etc/systemd/system/defcon-heartbeat.timer && units=1
+  local tps=0
+  if [[ -f $RENDER/logmon/usr/local/bin/vh-tarpit-spool ]]; then   # the tarpit role: its spool file for vh-digest
+    tps=1
+    ct_install_file "$C" logmon /usr/local/bin/vh-tarpit-spool 0755 || true
+    ct_install_file "$C" logmon /etc/systemd/system/vh-tarpit-spool.service && units=1
+    ct_install_file "$C" logmon /etc/systemd/system/vh-tarpit-spool.timer && units=1
+  fi
 
   if [[ $restart -eq 1 ]]; then
     if ! ct_x "$C" runuser -u defcon -- /usr/local/bin/defcon --config /etc/defcon/defcon.toml --replay /dev/null >"$WORK/replay" 2>&1; then
@@ -205,6 +212,7 @@ chown root:defcon '$SECRETS'; chmod 0640 '$SECRETS'"
     changed "$C: defcon restarted"
   fi
   ct_unit_enable_now "$C" defcon-heartbeat.timer || true
+  [[ $tps -eq 0 ]] || ct_unit_enable_now "$C" vh-tarpit-spool.timer || true
   ct_x "$C" rm -f /usr/local/bin/defcon.prev
   pull_access
 

@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# vh-tarpit-rotate: this period's tarpit ports (addendum 8 §1; docs/design/tarpit.md).
+# From the install's random seed (/etc/vanityhost/tarpit.seed, made here once, 0600: the
+# rotating ports can't be predicted from public facts) and the rendered settings
+# (/etc/vanityhost/tarpit-ports.env: period, count, fixed ports, every role's port excluded),
+# /usr/local/lib/vanityhost/tarpit-ports draws the period's ports. When they differ from what
+# runs: (1) ports.json pushed into the tarpit and tarssh restarted, every port checked
+# listening; (2) /etc/nftables.d/tarpit-ports.nft replaced and the firewall's set refilled in
+# ONE nft transaction (flush + add): no moment with an empty or half set.
+# Run by vh-tarpit-rotate.timer (daily: a no-op until the period changes) and by 07-roles
+# (the tarpit's configure hook). Prints changed/unchanged lines like the phases.
+# Exit: 0 current or rotated · 1 failed (the previous ports stay in the firewall).
+set -euo pipefail
+umask 022
+# shellcheck source=/dev/null
+. /etc/vanityhost/tarpit-ports.env
+: "${CT:?}" "${PERIOD:?}" "${COUNT:?}" "${FIXED:?}"
+SEED=/etc/vanityhost/tarpit.seed
+NFT=/etc/nftables.d/tarpit-ports.nft
+STATE=/var/lib/vanityhost/tarpit-ports.json
+TOOL=/usr/local/lib/vanityhost/tarpit-ports
+log() { logger -p daemon.notice -t vh-tarpit-rotate -- "$*" || true; }
+die() { log "FAILED: $*"; echo "vh-tarpit-rotate: FAILED: $*" >&2; exit 1; }
+# set -e alone exits without a word (labsim12, 2026-12-11: the first rotation died silently)
+trap 'die "line $LINENO: unexpected failure (exit $?)"' ERR
+
+if [[ ! -s $SEED ]]; then
+  (umask 077; od -An -N32 -tx1 /dev/urandom | tr -d ' \n' > "$SEED.new" && mv -f "$SEED.new" "$SEED")
+  echo "changed    $SEED: a new random install seed (0600)"
+fi
+[[ $(incus list "$CT" -f csv -c s 2>/dev/null) == RUNNING ]] || { echo "unchanged  no running $CT container yet: nothing rotated"; exit 0; }
+W=$(mktemp -d); trap 'rm -rf -- "$W"' EXIT
+args=(--seed-file "$SEED" --period "$PERIOD" -n "$COUNT" --fixed "$FIXED")
+[[ -z ${EXCLUDE:-} ]] || args+=(--exclude "$EXCLUDE")
+# TARPIT_DATE=YYYY-MM-DD: draw another day's ports (the lab test's second period)
+[[ -z ${TARPIT_DATE:-} ]] || args+=(--date "$TARPIT_DATE")
+python3 -I "$TOOL" "${args[@]}" -o "$W/ports.json" --nft-out "$W/ports.nft" || die "tarpit-ports failed"
+want=$(python3 -I -c 'import json,sys; print(" ".join(map(str, json.load(open(sys.argv[1]))["all_ports"])))' "$W/ports.json")
+key=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["period_key"])' "$W/ports.json")
+[[ -n $want ]] || die "no ports drawn"
+
+# (1) the tarpit: its ports.json and tarssh listening on every port
+# no ports.json yet (a tarpit before its first rotation) is "nothing", not a failure: without
+# "|| true" pipefail ended the script here, silently, on every first rotation
+have=$(incus exec "$CT" -- sh -c 'cat /etc/tarpit/ports.json 2>/dev/null || true' |
+  python3 -I -c 'import json,sys
+try: print(" ".join(map(str, json.load(sys.stdin)["all_ports"])))
+except Exception: print("")')
+if [[ $have != "$want" ]]; then
+  incus file push -q --uid 0 --gid 0 --mode 0644 "$W/ports.json" "$CT/etc/tarpit/ports.json" || die "push ports.json into $CT"
+  incus exec "$CT" -- systemctl restart tarpit.service || die "$CT: tarpit.service doesn't restart"
+  echo "changed    $CT: /etc/tarpit/ports.json for $key; tarpit.service restarted"
+else
+  echo "unchanged  $CT: /etc/tarpit/ports.json is $key's"
+fi
+missing=""
+for _ in $(seq 20); do
+  listen=$(incus exec "$CT" -- ss -Hltn | awk '{n = split($4, a, ":"); print a[n]}' | sort -un)
+  missing=$(comm -23 <(tr ' ' '\n' <<<"$want" | sort -u) <(echo "$listen"))
+  [[ -z $missing ]] && break
+  sleep 0.5
+done
+[[ -z $missing ]] || die "$CT: tarssh doesn't listen on $(tr '\n' ' ' <<<"$missing")(the firewall keeps the previous ports)"
+
+# (2) the firewall: the include file and the live set, in one transaction
+live=$(nft -j list set ip edge_nat tarpit_ports 2>/dev/null |
+  python3 -I -c 'import json,sys
+try:
+    e = [x for x in json.load(sys.stdin)["nftables"] if "set" in x][0]["set"].get("elem", [])
+    print(" ".join(map(str, sorted(e))))
+except Exception: print("")')
+if [[ $live == "$(tr ' ' '\n' <<<"$want" | sort -n | tr '\n' ' ' | sed 's/ $//')" ]] && cmp -s "$W/ports.nft" "$NFT"; then
+  echo "unchanged  firewall: tarpit_ports is $key's"
+else
+  install -d -m 0755 "$(dirname "$NFT")"
+  # shellcheck disable=SC2016  # $TARPIT_ALL_PORTS is nft's define, from the included file
+  printf 'include "%s"\nflush set ip edge_nat tarpit_ports\nadd element ip edge_nat tarpit_ports $TARPIT_ALL_PORTS\n' "$W/ports.nft" > "$W/swap.nft"
+  nft -c -f "$W/swap.nft" || die "nft -c rejects the new port set (nothing changed)"
+  nft -f "$W/swap.nft" || die "nft -f failed (the transaction wasn't applied)"
+  install -m 0644 "$W/ports.nft" "$NFT.new" && mv -f "$NFT.new" "$NFT"
+  echo "changed    firewall: tarpit_ports refilled for $key ($want)"
+fi
+install -m 0644 "$W/ports.json" "$STATE.new" && mv -f "$STATE.new" "$STATE"
+log "ok $key: $want"

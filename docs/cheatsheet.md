@@ -120,6 +120,18 @@ only these, through vh-view).
 | `python3 -I lib/roles.py check [NAME]` · `list` | validate the role manifests (roles/*/manifest.toml; `_template` for the skeleton) · their install order |
 | `tools/new-role NAME [--public] [--db E] [--nesting R] [--apparmor] [--dry-run]` | a new role from roles/_template; prints its TODO list ([role-developer-guide.md](role-developer-guide.md)) |
 | `VH_TEST_DEFCON_TOML=build/r/logmon/etc/defcon/defcon.toml python3 -I tools/test-roles.py` | the manifest validator, new-role and the rule-sample replay (offline; needs a built defcon and a render) |
+
+### tarpit
+
+| Command | What it does |
+|---|---|
+| `python3 -I tools/tarpit-ports -c config.toml --date YYYY-MM-DD` | preview this period's fixed + rotating tarpit ports (JSON) |
+| `python3 -I tools/tarpit-ports -c config.toml -o /var/lib/vanityhost/tarpit-ports.json --nft-out /etc/nftables.d/tarpit-ports.nft` | write current rotating ports atomically for host nftables and container |
+| `python3 -I tools/tarpit-ports -c config.toml --check /var/lib/vanityhost/tarpit-ports.json` | verify installed ports match the current period (exit 1 on rotation drift) |
+| `incus exec tarpit -- systemctl status tarpit.service` | check `tarssh` status and sandboxed PID |
+| `incus exec tarpit -- journalctl -u tarpit.service -n 30 --no-pager` | inspect recent `tarssh` `--log-format kv` lines |
+| `python3 -I tools/test-tarpit-ports.py` | run offline unit tests for rotating port selection |
+
 | `python3 -I tools/role-rule-samples.py components/defcon/target/release/defcon build/r/logmon/etc/defcon/defcon.toml` | replay every role rule's `samples` through defcon (also in the security gate) |
 | `sudo /usr/local/sbin/vh-ct-update --pins-only` | (host) the pin-age check alone: PIN-STALE / PIN-OK lines |
 | `python3 -I tools/test-sshkeys.py` | lib/sshkeys.py (the forced-command key parser of 08, 09, 11) against real ssh-keygen keys (SR-26, SR-35) |

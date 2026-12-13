@@ -1,0 +1,6 @@
+[Unit]
+Description=vanityhost: yesterday's tarpit lines into the digest's spool
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/vh-tarpit-spool

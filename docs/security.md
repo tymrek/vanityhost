@@ -115,6 +115,34 @@ canary, honey) keep their resolved, with LLMNR and mDNS off (`ct_baseline`).
 
 ---
 
+## The tarpit: what it is for, and what it is not
+
+The tarpit (`roles/tarpit`, `tarssh`, on the honeynet; `docs/design/tarpit.md`) has two narrow
+purposes:
+
+1. **Waste scanners' time.** TCP 22, 2222, 22222 and the period's rotating unprivileged ports on
+   every public address the host carries, except honey's, are DNAT'd to it (03-firewall's
+   `edge_nat` prerouting): a scanner gets an endless trickle of random non-SSH lines (one every
+   10 s). Never host:22 from the break-glass source, never a port another role owns there;
+   WireGuard never reaches it. The rotating ports come from a random install seed on the host,
+   so they can't be derived from public facts.
+2. **Cheap ambient signal.** `tarssh`'s `CLOSE` records go to logmon and into `vh-digest` once a
+   day: clients trapped, the longest, the top source prefix (/24, /48 for IPv6; no ASN or GeoIP
+   lookup).
+
+What it is **not**:
+
+- **Not detection.** A hit proves only that an internet scanner probed a public address. Detection
+  is the internal canary, 14-integrity, the `HONEY-OUT:`/`HONEY-IN:` drops and defcon.
+- **Never a page by itself.** Its own lines are handled and page nobody. A `tarssh` line from any
+  sender other than the tarpit is **log-forgery, DEFCON 2** (defcon ≥ 0.8.2: `tarssh` is bound to
+  the tarpit's address through `[program_sources]`). A containment breach (`HONEY-OUT:` /
+  `HONEY-IN:` from the tarpit) is DEFCON 2, as for honey.
+- **Not a fingerprint.** `--banner random`: no line starts with `SSH-`, nothing names vanityhost.
+- **Not a resource risk to the host.** Capped container (128 MiB, 1 CPU, 64 processes),
+  `--max-clients` well under the host's `nf_conntrack_max`, log lines rate-capped with the other
+  logs.
+
 ## DEFCON doctrine
 
 `defcon` scores every event from `5` (normal) down to `1` (confirmed compromise) and persists
