@@ -26,9 +26,9 @@ if runs "tarpit"; then
   pid=$(ct "tarpit" systemctl show -p MainPID --value tarpit.service 2>/dev/null || true)
   if [[ -n $pid && $pid -gt 1 ]]; then
     # shellcheck disable=SC2016  # $1/$2 are awk's
-    st=$(ct "tarpit" awk '/^(Uid|NoNewPrivileges|Seccomp):/{printf "%s=%s ", $1, $2}' "/proc/${pid}/status" 2>/dev/null || true)
-    [[ $st == *"NoNewPrivileges:=1"* && $st == *"Seccomp:=2"* && $st != *"Uid:=0 "* ]] &&
-      ok "tarssh sandboxed (non-root, NoNewPrivileges=1, Seccomp=2)" ||
+    st=$(ct "tarpit" awk '/^(Uid|NoNewPrivs|Seccomp):/{printf "%s=%s ", $1, $2}' "/proc/${pid}/status" 2>/dev/null || true)
+    [[ $st == *"NoNewPrivs:=1"* && $st == *"Seccomp:=2"* && $st != *"Uid:=0 "* ]] &&
+      ok "tarssh sandboxed (non-root, NoNewPrivs=1, Seccomp=2)" ||
       bad "tarssh sandbox state unexpected: ${st:-unreadable}"
   else
     bad "tarssh MainPID missing ($pid)"

@@ -144,14 +144,48 @@ session_warning() { # will the applying session's address still get in after thi
   fi
 }
 
+# Hash the rendered firewall files (without inlining vh-tarpit-rotate's rotating ports file)
+# so weekly port rotation doesn't make a subsequent 03-firewall re-run think the rules drifted.
+pending_hash() {
+  cat "$RENDER/host/etc/nftables.conf" "$RENDER/host/etc/nftables-isolate.nft" | sha256sum | cut -d' ' -f1
+}
+
+# Compare live tables against confirmed.list. If ip edge_nat has set tarpit_ports AND its live
+# elements match TARPIT_ALL_PORTS in tp_src, canonicalize that set block so weekly port rotation
+# doesn't look like drift (manual tampering that disagrees with tp_src still looks like drift).
+list_tables_cmp() {
+  local raw live want
+  raw=$(list_tables)
+  if grep -q 'set tarpit_ports {' <<<"$raw"; then
+    live=$(nft -j list set ip edge_nat tarpit_ports 2>/dev/null | python3 -I -c 'import json,sys
+try:
+    e = [x for x in json.load(sys.stdin)["nftables"] if "set" in x][0]["set"].get("elem", [])
+    print(" ".join(map(str, sorted(e))))
+except Exception: print("")')
+    want=$(python3 -I -c 'import re,sys
+txt = open(sys.argv[1]).read()
+m = re.search(r"define\s+TARPIT_ALL_PORTS\s*=\s*\{([^}]+)\}", txt)
+print(" ".join(map(str, sorted(int(x) for x in re.findall(r"\d+", m.group(1))))) if m else "")' "$(tp_src)" 2>/dev/null || true)
+    if [[ -n $live && $live == "$want" ]]; then
+      awk '
+        /^[[:space:]]*set tarpit_ports \{/ { print "\t# set tarpit_ports == tp_src"; skip=1; next }
+        skip && /^[[:space:]]*\}/ { skip=0; next }
+        !skip { print }
+      ' <<<"$raw"
+      return
+    fi
+  fi
+  printf '%s\n' "$raw"
+}
+
 do_apply() {
   revert_busy
   modules
   build_pending
   local want
-  want=$(sha256sum < "$WORK/pending.nft" | cut -d' ' -f1)
+  want=$(pending_hash)
   if [[ -f $FW/confirmed.sha256 && -f $FW/confirmed.list && $(cat "$FW/confirmed.sha256") == "$want" ]] &&
-     [[ "$(list_tables)" == "$(cat "$FW/confirmed.list")" ]]; then
+     [[ "$(list_tables_cmp)" == "$(cat "$FW/confirmed.list")" ]]; then
     unchanged "live tables = confirmed rules ($want)"
     persist
     phase_done
@@ -178,7 +212,7 @@ do_apply() {
     revert_disarm
     fail "nft -f failed: the transaction was not applied, rollback cancelled"
   fi
-  list_tables > "$FW/pending.list"
+  list_tables_cmp > "$FW/pending.list"
   changed "loaded inet edge, ip edge_nat, bridge isolate (one transaction)"
   session_warning
   say "PENDING: confirm from a NEW SSH session within ${TIMEOUT}s:  sudo $0 -c $CONFIG confirm"
@@ -188,14 +222,14 @@ do_apply() {
 do_confirm() {
   revert_require_new_session
   revert_cancel
-  [[ "$(list_tables)" == "$(cat "$FW/pending.list")" ]] ||
+  [[ "$(list_tables_cmp)" == "$(cat "$FW/pending.list")" ]] ||
     fail "live tables differ from the applied ones (changed meanwhile): run apply again"
 
   build_pending
-  [[ $(sha256sum < "$WORK/pending.nft" | cut -d' ' -f1) == "$REV_APPLY_SHA256" ]] ||
+  [[ $(pending_hash) == "$REV_APPLY_SHA256" ]] ||
     fail "the rendered rules changed since the apply: run apply again"
   persist
-  list_tables > "$FW/confirmed.list"   # as loaded from /etc/nftables.conf by the unit
+  list_tables_cmp > "$FW/confirmed.list"   # as loaded from /etc/nftables.conf by the unit
   cmp -s "$FW/confirmed.list" "$FW/pending.list" ||
     fail "tables loaded from /etc/nftables.conf differ from the applied ones"
   mv -f "$FW/pending.nft" "$FW/confirmed.nft"
@@ -210,7 +244,7 @@ do_status() {
   revert_status
   if [[ -f $FW/confirmed.sha256 ]]; then
     say "confirmed: $(cat "$FW/confirmed.sha256")"
-    if [[ "$(list_tables)" == "$(cat "$FW/confirmed.list")" ]]; then
+    if [[ "$(list_tables_cmp)" == "$(cat "$FW/confirmed.list")" ]]; then
       say "live tables = confirmed"
     else
       say "live tables DIFFER from the confirmed ones (run apply)"

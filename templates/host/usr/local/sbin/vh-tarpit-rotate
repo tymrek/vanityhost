@@ -56,7 +56,7 @@ else
 fi
 missing=""
 for _ in $(seq 20); do
-  listen=$(timeout 10 incus exec "$CT" -- ss -Hltn | awk '{n = split($4, a, ":"); print a[n]}' | sort -un)
+  listen=$(timeout 10 incus exec "$CT" -- ss -Hltn | awk '{n = split($4, a, ":"); print a[n]}' | sort -u)
   missing=$(comm -23 <(tr ' ' '\n' <<<"$want" | sort -u) <(echo "$listen"))
   [[ -z $missing ]] && break
   sleep 0.5

@@ -43,8 +43,9 @@ EOF
 r=$(python3 -I lib/config.py check "$SCR/tarpit.toml" 2>&1 | grep -E 'roles-manifest' || true)
 [[ $r == PASS* ]] && ok "config check: ${r//$'\t'/ }" || bad "config check: ${r:-no row}"
 python3 -I lib/render.py "$SCR/tarpit.toml" "$SCR/r" > /dev/null
-read -r HOSTIP WWWIP NSIP HONEYIP < <(python3 -I -c 'import tomllib,sys; c = tomllib.load(open(sys.argv[1], "rb"))
-print(c["uplink"]["host_ip"], c["roles"]["www"]["public_ip"], c["roles"]["ns"]["public_ip"], c["roles"]["honey"]["public_ip"])' "$SCR/tarpit.toml")
+read -r HOSTIP WWWIP NSIP HONEYIP WWWHOST < <(python3 -I -c 'import tomllib,sys; c = tomllib.load(open(sys.argv[1], "rb"))
+s = c.get("site", {}); dom = s["domain"]; can = s.get("canonical", "www"); wh = f"{can}.{dom}" if can else dom
+print(c["uplink"]["host_ip"], c["roles"]["www"]["public_ip"], c["roles"]["ns"]["public_ip"], c["roles"]["honey"]["public_ip"], wh)' "$SCR/tarpit.toml")
 grep -q "dnat to 10.110.20.225" "$SCR/r/host/etc/nftables.conf" && ! grep -q "set tarpit_addrs.*$HONEYIP" "$SCR/r/host/etc/nftables.conf" &&
   ok "render: DNAT to the tarpit, honey's $HONEYIP not in tarpit_addrs" || bad "render: the tarpit's nat rules"
 if [[ ${1:-} != --no-restore ]]; then
@@ -66,7 +67,6 @@ cat > "$SCR/vm1.sh" <<'VM'
 set -uo pipefail
 say() { echo "R $*"; }
 CFG=/root/tarpit.toml
-cd /root/vanityhost
 for ph in 05-incus 06-logmon 07-roles 08-defcon; do
   phases/$ph.sh -c "$CFG" apply < /dev/null > /root/tp-$ph.log 2>&1 || { say bad "$ph: $(grep FAIL /root/tp-$ph.log | tail -n 3 | tr '\n' ' ')"; exit 0; }
 done
@@ -78,7 +78,7 @@ set_ports=$(nft list set ip edge_nat tarpit_ports | tr -cs '0-9' ' ')
 miss=""; for p in 22 2222 22222 $rot; do [[ " $set_ports " == *" $p "* ]] || miss+="$p "; done
 [[ -z $miss ]] && say ok "the firewall's set has the fixed and rotating ports" || say bad "missing from tarpit_ports: $miss"
 # addendum 8 §4: tarssh's own SANDBOX line, Landlock fully enforced (the lab kernel has it)
-sb=$(incus exec tarpit -- journalctl -u tarpit.service -b --no-pager -o cat 2>/dev/null | grep -m1 '^SANDBOX ' || true)
+sb=$(incus exec tarpit -- journalctl -u tarpit.service -b --no-pager -o cat 2>/dev/null | grep -m1 'SANDBOX ' || true)
 [[ $sb == *" landlock=FullyEnforced "* && $sb == *" seccomp="* && $sb != *"seccomp=off"* ]] && say ok "tarssh: $sb" ||
   say bad "tarssh's sandbox line isn't landlock=FullyEnforced with seccomp on: '${sb:-none}'"
 phases/07-roles.sh -c "$CFG" apply > /root/tp-07b.log 2>&1; ch=$(grep -E ' changed ' /root/tp-07b.log | grep -i tarpit || true)
@@ -109,7 +109,7 @@ for t in "$WWWIP 22" "$HOSTIP 2222" "$NSIP ${R1:-0}"; do
 done
 l=$(first_line "$HOSTIP" 22); [[ $l == SSH-2.0-* ]] && ok "$HOSTIP:22 from the break-glass source: the host's sshd ($l)" || bad "$HOSTIP:22: '${l:-nothing}'"
 l=$(first_line "$HONEYIP" 22); [[ $l == SSH-* ]] && ok "$HONEYIP:22: honey's own SSH ($l), not the tarpit" || bad "$HONEYIP:22: '${l:-nothing}' (expected honey)"
-timeout 10 openssl s_client -connect "$WWWIP:443" -brief < /dev/null > "$SCR/tls.txt" 2>&1 || true
+timeout 10 openssl s_client -connect "$WWWIP:443" -servername "$WWWHOST" -brief < /dev/null > "$SCR/tls.txt" 2>&1 || true
 grep -qiE 'Protocol version|CONNECTION ESTABLISHED' "$SCR/tls.txt" && ok "$WWWIP:443 is still Caddy (TLS)" || bad "$WWWIP:443: $(head -n 2 "$SCR/tls.txt" | tr '\n' ' ')"
 
 hr "4./5. VM: the logs, containment, forgery, the next period"
@@ -119,7 +119,7 @@ set -uo pipefail
 say() { echo "R $*"; }
 CFG=/root/tarpit.toml R1=$1
 RD=$(python3 -I -c 'import tomllib,sys; print(tomllib.load(open(sys.argv[1],"rb"))["logging"]["remote_dir"])' "$CFG")
-n=0; for _ in $(seq 20); do n=$(incus exec logmon -- sh -c "grep -c 'CLOSE.*lport=$R1' $RD/tarpit/tarssh.log 2>/dev/null" || echo 0); [[ $n -ge 1 ]] && break; sleep 2; done
+n=0; for _ in $(seq 20); do n=$(incus exec logmon -- sh -c "grep -c 'CLOSE.*lport=$R1' $RD/tarpit/tarssh.log 2>/dev/null || true"); n=${n:-0}; [[ $n -ge 1 ]] && break; sleep 2; done
 [[ $n -ge 1 ]] && say ok "tarssh's CLOSE with lport=$R1 on logmon under tarpit" || say bad "no CLOSE lport=$R1 in $RD/tarpit/tarssh.log"
 incus exec tarpit -- timeout 3 bash -c '</dev/tcp/198.51.100.1/4444' 2>/dev/null; sleep 3
 incus exec logmon -- sh -c "grep -h 'HONEY-OUT:.*SRC=10.110.20.225 .*DPT=4444' $RD/*/kernel.log 2>/dev/null | tail -n 1" | grep -q . &&
@@ -130,9 +130,9 @@ incus exec logmon -- sh -c "grep -h 'HONEY-IN:.*SRC=10.110.20.225 .*DPT=53' $RD/
   say ok "DNS from the tarpit to the bridge dropped and logged (HONEY-IN)" || say bad "no HONEY-IN for DNS to $gw"
 tag=tpforge$RANDOM$RANDOM
 incus exec www -- logger -p daemon.info -t tarssh "CLOSE host=203.0.113.9 port=40000 laddr=0.0.0.0 lport=22 time=1.0 bytes=10 reason=$tag"
-n=0; for _ in $(seq 20); do n=$(incus exec logmon -- sh -c "grep -c '$tag' $RD/www/tarssh.log 2>/dev/null" || echo 0); [[ $n -ge 1 ]] && break; sleep 1; done
+n=0; for _ in $(seq 20); do n=$(incus exec logmon -- sh -c "grep -c '$tag' $RD/www/tarssh.log 2>/dev/null || true"); n=${n:-0}; [[ $n -ge 1 ]] && break; sleep 1; done
 rep=$(incus exec logmon -- sh -c "grep -- '$tag' $RD/www/tarssh.log > /tmp/tpf.log; runuser -u defcon -- /usr/local/bin/defcon --config /etc/defcon/defcon.toml --replay /tmp/tpf.log; rm -f /tmp/tpf.log" 2>&1)
-[[ $n -ge 1 ]] && grep -qE '^ *1 +log-forgery +2$' <<<"$rep" && say ok "a tarssh line from www: log-forgery (DEFCON 2)" ||
+[[ $n -ge 1 ]] && grep -qE '^ *2 +log-forgery +1$' <<<"$rep" && say ok "a tarssh line from www: log-forgery (DEFCON 2)" ||
   say bad "forged tarssh from www: n=$n, $(sed -n '/level  rule/,$p' <<<"$rep" | tr '\n' ' ')"
 old=$(python3 -I -c 'import json; print(" ".join(map(str, json.load(open("/var/lib/vanityhost/tarpit-ports.json"))["rotating_ports"])))')
 TARPIT_DATE=$(date -u -d '+7 days' +%F) /usr/local/sbin/vh-tarpit-rotate > /root/tp-rot.log 2>&1 && grep -q 'changed    firewall' /root/tp-rot.log &&

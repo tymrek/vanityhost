@@ -12,7 +12,7 @@
 #   up          net, iso, create (each step is skipped when already done)
 #   restore [NAME]   power off, restore snapshot NAME (default "clean"), start, wait for SSH
 #   snapshot NAME    take snapshot NAME of the VM's current state (refuses an existing NAME)
-#   push        copy install.sh, preflight.sh, lib/, phases/, templates/, roles/, tests/ and lab/lab.toml to ~/vanityhost
+#   push        copy install.sh, preflight.sh, lib/, phases/, templates/, roles/, tests/, tools/tarpit-ports and lab/lab.toml to ~/vanityhost
 #               (and generated lab configs, lab/vbox/build/gen-*.toml, to ~/vanityhost/lab/)
 #               in the VM (replaces the previous copy)
 #   run CMD...  run CMD as root in the VM's ~/vanityhost (sudo; the password comes from
@@ -473,7 +473,7 @@ vm_push() {
   need_user
   guard
   local p paths=()
-  for p in install.sh preflight.sh lib phases templates roles tests lab/lab.toml; do
+  for p in install.sh preflight.sh lib phases templates roles tests tools/tarpit-ports lab/lab.toml; do
     [[ -e $ROOT/$p ]] && paths+=("$p")
   done
   # generated lab configs (lab/test-new-config.sh): lab/vbox/build/gen-*.toml -> ~/vanityhost/lab/

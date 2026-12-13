@@ -52,6 +52,12 @@ WGKEY=$(run cat /etc/wireguard/host.key)
 "${LAB[@]}" push >/dev/null
 "$HERE/lab-secrets.sh" | tail -n 1 | indent
 "$HERE/lab-defcon.sh" | sed 's/sha256 .*/sha256 ok)/' | indent
+TARPIT_BIN_DEST=$(python3 -I -c 'import sys, tomllib; c = tomllib.load(open(sys.argv[1], "rb")); t = c.get("roles", {}).get("tarpit", {}); print(t.get("binary_file", "") if t.get("enabled") else "")' "$LCFG")
+if [[ -n $TARPIT_BIN_DEST ]]; then
+  TARSSH_SRC=${TARSSH_BIN:-$ROOT/build/tarssh-v0.7.6-vh.1.bin}
+  [[ -x $TARSSH_SRC ]] || { echo "tarpit enabled in $LCFG but $TARSSH_SRC missing (run tools/build-tarssh.sh)" >&2; exit 2; }
+  "$HERE/lab-put.sh" "$TARSSH_SRC" "$TARPIT_BIN_DEST" 0755 | indent
+fi
 printf '%s\n' "$WGKEY" | "${SSH[@]}" 'umask 077; cat > ~/.vh-wgkey'
 run sh -c "install -d -m 0700 /etc/wireguard && install -m 0600 -o root -g root /home/$ADMIN/.vh-wgkey /etc/wireguard/host.key && rm -f /home/$ADMIN/.vh-wgkey"
 ok "secrets, defcon binary and the lab WireGuard key in place (not printed)"
