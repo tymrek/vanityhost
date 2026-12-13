@@ -6,7 +6,7 @@ Entry point & doc map: `CLAUDE.md`. Append-only decisions: `docs/DECISIONS.md`. 
 ## Current state
 
 - **`v0.1` (`79a7503`, local, unpushed):** Merged `neon/status-split` (`a47f485`) with operator go-ahead (`2026-12-12T20:31-05:00`, Decision 53); `origin/v0.1` remains at `8fe31a6`. `ircbot` stays dormant in `v0.1` (off by default, Decision 54). `roles/tarpit` is not in `v0.1` yet.
-- **`neon/core-1` (active WIP):** Merged `v0.1` (`79a7503`) cleanly; carries rsyslog resume settings (`2 s` / max `30 s`, 66 s lab outage proof), `defcon 0.8.6` (M1 **ACCEPTED 6/6**, idempotent), strict `65-roles` resolver check (Debian 13 glibc 2.41 verified), YaLt `v0.2.0` handover (`test-09-viewers.sh` **26/26**), core-only docs, and operator Decisions 53–56. Completing Part 2 (`test-new-config.py` seed/fix), Part 3 (test-count accounting), and Part 4 (anti-spoofing proof toward `logmon`).
+- **`neon/core-1` (ready for review/merge):** Merged `v0.1` (`79a7503`); carries rsyslog resume settings (`2 s` / max `30 s`, 66 s outage proof), `defcon 0.8.6` (M1 **ACCEPTED 6/6**, idempotent), strict `65-roles` resolver check (Debian 13 glibc 2.41 verified), YaLt `v0.2.0` handover (`test-09-viewers.sh` **26/26**), `tools/new-config` `--avoid` `node_id` fix + `--seed` (0/1,000 seed failures), per-container anti-spoofing & syslog hostname-forgery proof across all 5 non-logmon containers (`test-antispoof.sh` **52/52**, redteam **36/0/1** incl. 15 `F1b` checks), core-only docs, and operator Decisions 53–56.
 - **Decisions settled (`2026-12-12T20:20–20:31-05:00`, Decisions 53–56):**
   1. `neon/status-split` merged into `v0.1` (`79a7503`).
   2. `ircbot` stays dormant in `v0.1` until core is done.

@@ -95,6 +95,52 @@ if on honey; then
   alert log-forgery 2   # defcon >= 0.8.2: a quarantined line is a forgery, named after honey
 else skip "F1: honey not enabled"; fi
 
+# F1b (Decision 55, 2026-12-12): every enabled container that can reach logmon proves
+# source-IP naming (srchost.json) holds under a forged syslog hostname header:
+#   1) positive control: a genuine heartbeat line from <c> arrives under /var/log/remote/<c>/
+#   2) forged hostname: a raw TCP:514 line from <c> claiming another container's hostname
+#      arrives under /var/log/remote/<c>/ (strictly by sender IP)
+#   3) remote_absent: the forged line NEVER appears anywhere under /var/log/remote/<claimed>/
+mark
+f1b_senders=()
+while read -r s; do [[ -n $s ]] && f1b_senders+=("$s"); done < <(senders)
+for c in "${f1b_senders[@]}"; do
+  target=""
+  for cand in www ns canary znc honey; do
+    if [[ $cand != "$c" ]] && on "$cand"; then target=$cand; break; fi
+  done
+  [[ -n $target ]] || { bad "F1b: no peer role to forge against for $c"; continue; }
+  ctag="${TAG}f1bctrl_${c}"
+  ftag="${TAG}f1bforge_${c}"
+  # 1. Positive control: genuine line from $c arrives under $c
+  ct "$c" logger -p local6.info -t heartbeat "$ctag" 2>/dev/null || true
+  hit=0
+  for _ in $(seq 10); do
+    ct logmon grep -q "$ctag" "$R/$c/heartbeat.log" 2>/dev/null && { hit=1; break; }
+    sleep 1
+  done
+  [[ $hit -eq 1 ]] && ok "F1b: $c positive control arrived under $R/$c/heartbeat.log" ||
+    bad "F1b: $c positive control never reached $R/$c/heartbeat.log"
+  # 2. Forged syslog hostname claiming $target sent over raw TCP:514 from $c
+  ct "$c" bash -c "printf '<182>Dec  1 12:00:00 %s heartbeat[1]: %s\n' '$target' '$ftag' > /dev/tcp/$VH_ROLES_LOGMON_BACKNET_IP/$VH_LOGGING_PORT" 2>/dev/null || true
+  hit=0
+  for _ in $(seq 10); do
+    ct logmon grep -q "$ftag" "$R/$c/heartbeat.log" 2>/dev/null && { hit=1; break; }
+    sleep 1
+  done
+  [[ $hit -eq 1 ]] && ok "F1b: $c forged-hostname (claiming $target) filed under sender $R/$c/heartbeat.log" ||
+    bad "F1b: $c forged-hostname line never reached $R/$c/heartbeat.log"
+  # 3. remote_absent: target directory exists and does NOT contain the forged marker
+  if ! ct logmon test -d "$R/$target"; then
+    bad "F1b: logmon has no $R/$target directory to verify absence"
+  elif ct logmon sh -c "grep -rl '$ftag' '$R/$target' 2>/dev/null" | grep -q .; then
+    bad "F1b: $c forged-hostname line leaked into $R/$target"
+  else
+    ok "F1b: $c forged-hostname line absent from $R/$target"
+  fi
+done
+expect "$(( 3 * ${#f1b_senders[@]} ))" "F1b: per-container syslog hostname-forgery checks (${#f1b_senders[@]} senders)"
+
 # F3 (defcon 0.8.1): a container logs under trusted program names (named, opencanary). logmon
 # files them under the sender's name; defcon must raise neither dns-axfr-denied nor
 # honey-internal from them, only log-forgery (DEFCON 2, defcon >= 0.8.2). Checked by replaying
