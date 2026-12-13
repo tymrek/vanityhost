@@ -1,7 +1,7 @@
 # vanityhost — roadmap
 
-Drafted 2026-11-29. Rules and conventions: `CLAUDE.md`. Done so far and decisions:
-`docs/STATUS.md`. Placeholders only in this file (198.51.100.216/29, example.com).
+Drafted 2026-11-29. Rules and conventions: `CLAUDE.md`. Current handoff: `docs/STATUS.md`;
+decisions: `docs/DECISIONS.md`; round-by-round history: `docs/HISTORY.md`. Placeholders only in this file (198.51.100.216/29, example.com).
 
 Each milestone ends with an acceptance test; a milestone is done when its test passes in
 the lab VM from a `clean` snapshot, with one config file and no manual steps.
@@ -53,7 +53,7 @@ lab (VirtualBox on 23.10) no longer depends on it.
 - **Golden test:** `render private.toml` and diff against the newest snapshot,
   `~/cluster_docs/configs/<latest>/configs/` (2026-11-30 or later: it has dnscheck and
   its timer; take one with `clustersnap`). Expected diff = only the "Derived" and
-  "Runtime state" items listed in STATUS.md. Every other difference is a bug in a
+  "Runtime state" items listed in `docs/HISTORY.md` ("Not settings (by design)"). Every other difference is a bug in a
   template or a missing setting. This proves the config model before anything runs.
   The rendered output contains real values, so it goes to a git-ignored directory.
 

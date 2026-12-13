@@ -1,6 +1,6 @@
 # vanityhost — decisions
 
-Last updated: 2026-12-12T18:15:00-05:00.
+Last updated: 2026-12-12T19:05:00-05:00.
 
 > **Append-only log.** Never edit or delete a past decision. To change or reverse a decision,
 > append a new dated entry (ISO 8601 with time zone) that explicitly supersedes the old one by
@@ -167,22 +167,3 @@ Extracted from `docs/HISTORY.md` (the round-by-round notes) and `CLAUDE.md`. Dat
 | R8 | Off-box backup tool and target for customer installs | **decided 2026-12-03**: the host exports (age-sealed secrets), the operator's puller stores it in restic; the second copy (required for P1) an S3-compatible bucket with object lock, Backblaze B2 by default ([design/backup.md](design/backup.md) §9) |
 | R9 | Pilot server: address block or single IP | open, check before ordering |
 | R10 | Code signing for the Windows clusterwatch build (unsigned + `SHA256SUMS`, an OV certificate, or a signing service) | open; unsigned with checksums for the pilot, decide before wider distribution |
-
----
-
-## Open questions
-
-From `docs/ROADMAP.md` ("Decisions needed from the operator"). Each row gives the
-roadmap's suggested default; none is decided yet.
-
-| # | Question | Suggested default | Blocks |
-|---|----------|-------------------|--------|
-| R2 | defcon/clusterwatch: move into this repo or submodules | **decided and done: `components/`** (defcon 2026-12-03, clusterwatch 2026-12-02; `~/Rust/*` frozen) | M1 phase 08-defcon, release track. Note: defcon 0.4's built-in `trusted` default holds the real home IP; scrub it before it enters this repo |
-| R3 | License | **decided 2026-12-10: Apache-2.0 OR MIT** (LICENSE-APACHE, LICENSE-MIT, SPDX headers) | nothing (visibility stays the operator's decision) |
-| R4 | CMS admin access path for WireGuard clients: split-horizon DNS in ns, or hosts entries | split-horizon view in BIND for 10.20.0.0/24 | M3 |
-| R5 | Default passive FTP range size | 50 ports | M2e ftp role |
-| R6 | Do customer sites get their own Incus project (separate quotas/limits) | not in v0.2; revisit with M3 | M2c / M3 |
-| R7 | Pilot site: static + form handler, or WordPress | decide with the customer | P1 |
-| R8 | Off-box backup tool/target for customer installs | restic to object storage | P1 |
-| R9 | Pilot server: address block or single IP | check before ordering | P1 (single IP pulls M2b in) |
-| R10 | Code signing for the Windows clusterwatch build | unsigned + `SHA256SUMS` for the pilot; decide before wider distribution | P2 distribution |

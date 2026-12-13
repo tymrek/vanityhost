@@ -1,6 +1,6 @@
 # vanityhost — history
 
-Last updated: 2026-12-12T18:15:00-05:00 (split verbatim from `docs/STATUS.md`).
+Last updated: 2026-12-12T19:05:00-05:00 (split verbatim from `docs/STATUS.md`).
 Current one-page handoff: `docs/STATUS.md`. Append-only decision log: `docs/DECISIONS.md`.
 Rules and authoritative doc map: `CLAUDE.md`.
 
@@ -1067,3 +1067,23 @@ VM on crash, which stays on 23.10 for now.
    opens the WireGuard app, distribution via GitHub Releases. Code signing: R10. Every script stays
    shellcheck-clean (`shellcheck` on bash, `-s sh` for sh parts) before it's committed.
 
+---
+
+*(Archived verbatim from the end of pre-split `docs/STATUS.md`; authoritative `R1`–`R10` statuses live in `docs/DECISIONS.md`.)*
+
+## Open questions
+
+From `docs/ROADMAP.md` ("Decisions needed from the operator"). Each row gives the
+roadmap's suggested default; none is decided yet.
+
+| # | Question | Suggested default | Blocks |
+|---|----------|-------------------|--------|
+| R2 | defcon/clusterwatch: move into this repo or submodules | **decided and done: `components/`** (defcon 2026-12-03, clusterwatch 2026-12-02; `~/Rust/*` frozen) | M1 phase 08-defcon, release track. Note: defcon 0.4's built-in `trusted` default holds the real home IP; scrub it before it enters this repo |
+| R3 | License | **decided 2026-12-10: Apache-2.0 OR MIT** (LICENSE-APACHE, LICENSE-MIT, SPDX headers) | nothing (visibility stays the operator's decision) |
+| R4 | CMS admin access path for WireGuard clients: split-horizon DNS in ns, or hosts entries | split-horizon view in BIND for 10.20.0.0/24 | M3 |
+| R5 | Default passive FTP range size | 50 ports | M2e ftp role |
+| R6 | Do customer sites get their own Incus project (separate quotas/limits) | not in v0.2; revisit with M3 | M2c / M3 |
+| R7 | Pilot site: static + form handler, or WordPress | decide with the customer | P1 |
+| R8 | Off-box backup tool/target for customer installs | restic to object storage | P1 |
+| R9 | Pilot server: address block or single IP | check before ordering | P1 (single IP pulls M2b in) |
+| R10 | Code signing for the Windows clusterwatch build | unsigned + `SHA256SUMS` for the pilot; decide before wider distribution | P2 distribution |
