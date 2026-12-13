@@ -43,20 +43,20 @@ key=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["period
 # (1) the tarpit: its ports.json and tarssh listening on every port
 # no ports.json yet (a tarpit before its first rotation) is "nothing", not a failure: without
 # "|| true" pipefail ended the script here, silently, on every first rotation
-have=$(incus exec "$CT" -- sh -c 'cat /etc/tarpit/ports.json 2>/dev/null || true' |
+have=$(timeout 10 incus exec "$CT" -- sh -c 'head -c 16384 /etc/tarpit/ports.json 2>/dev/null || true' |
   python3 -I -c 'import json,sys
 try: print(" ".join(map(str, json.load(sys.stdin)["all_ports"])))
 except Exception: print("")')
 if [[ $have != "$want" ]]; then
-  incus file push -q --uid 0 --gid 0 --mode 0644 "$W/ports.json" "$CT/etc/tarpit/ports.json" || die "push ports.json into $CT"
-  incus exec "$CT" -- systemctl restart tarpit.service || die "$CT: tarpit.service doesn't restart"
+  timeout 30 incus file push -q --uid 0 --gid 0 --mode 0644 "$W/ports.json" "$CT/etc/tarpit/ports.json" || die "push ports.json into $CT"
+  timeout 30 incus exec "$CT" -- systemctl restart tarpit.service || die "$CT: tarpit.service doesn't restart"
   echo "changed    $CT: /etc/tarpit/ports.json for $key; tarpit.service restarted"
 else
   echo "unchanged  $CT: /etc/tarpit/ports.json is $key's"
 fi
 missing=""
 for _ in $(seq 20); do
-  listen=$(incus exec "$CT" -- ss -Hltn | awk '{n = split($4, a, ":"); print a[n]}' | sort -un)
+  listen=$(timeout 10 incus exec "$CT" -- ss -Hltn | awk '{n = split($4, a, ":"); print a[n]}' | sort -un)
   missing=$(comm -23 <(tr ' ' '\n' <<<"$want" | sort -u) <(echo "$listen"))
   [[ -z $missing ]] && break
   sleep 0.5

@@ -208,3 +208,8 @@ Extracted from `docs/HISTORY.md` (the round-by-round notes) and `CLAUDE.md`. Dat
 - **Decision:** Require an in-depth independent security review of `logmon` and its policies ("keeping `logmon` secure above all else") as the **closing task after core M1 acceptance and before `v0.1` is pushed**.
 - **Rationale:** `logmon` sees, judges, and alerts on every host and container; if `logmon` falls, detection is blind. Scope is recorded in `.prompts/parking-lot.md` (`2026-12-12T20:28-05:00`: rsyslog receive/`srchost.json`, honey quarantine, `defcon` rules/bindings, size/rate/disk caps, sandbox, egress, heartbeat/deadman, attacker-from-`www`/`ns`/`honey` impact, and `logmon` update/backup/restore paths).
 - **Alternatives rejected:** Pushing `v0.1` immediately after M1 acceptance without a dedicated independent `logmon` audit.
+
+### 57 — `defcon 0.8.7` for source-bound `tarssh` handling and `tarpit.service` watch (2026-12-12T21:13:00-05:00)
+- **Decision:** Bump `components/defcon` to **`0.8.7`** on `neon/tarpit` to add `"tarssh"` to `HANDLED_PROGRAMS` / `SERVICE_PROGRAMS` (DEFCON 5 `tarpit-activity`, forged senders → DEFCON 2 `log-forgery`) and add `("tarpit.service", 3)` to `UNITS_WATCHED`.
+- **Rationale:** Without `"tarssh"` in `HANDLED_PROGRAMS`, enabling `roles/tarpit` causes `defcon`'s rename guard (`unknown-log-program`, DEFCON 3) to fire on legitimate tarpit events. Using fresh version `0.8.7` preserves the unambiguous SHA-256 pin trail established in Decision 51.
+- **Alternatives rejected:** Adding `"tarssh"` to `ignore_programs` (loses source-binding forgery detection from other containers); reusing `0.8.6`.

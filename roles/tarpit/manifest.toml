@@ -95,29 +95,17 @@ samples        = [
   "2026-12-10T12:00:00+00:00 irc kernel: HONEY-IN: IN=honeynet OUT= MAC=00:16:3e:00:00:01:00:16:3e:00:00:02:08:00 SRC=10.10.20.221 DST=10.10.20.1 PROTO=TCP SPT=51234 DPT=22",
 ]
 
-# Ready to uncomment once components/defcon adds "tarssh" to HANDLED_PROGRAMS / SERVICE_PROGRAMS
-# (bound to the tarpit container, DEFCON 5 for all START/ACCEPT/CLOSE/STATS lines) and adds
-# ("tarpit.service", 3) to UNITS_WATCHED:
-#
-# [[defcon_rules]]
-# id             = "tarpit-activity"
-# levels         = [5]
-# program        = "tarssh"
-# runbook_anchor = "tarpit-activity"
-# summary        = "tarssh kv event (START/ACCEPT/CLOSE/STATS); always DEFCON 5, never pages"
-# samples        = [
-#   "2026-12-10T12:05:12+00:00 tarpit tarssh: CLOSE host=203.0.113.10 port=40001 laddr=10.10.20.221 lport=22 time=252.400 bytes=800 reason=eof",
-# ]
-#
-# [[defcon_rules]]
-# id             = "tarpit-crash-loop"
-# levels         = [3]
-# program        = "systemd"
-# runbook_anchor = "tarpit-crash-loop"
-# summary        = "tarpit.service failed or entered a restart loop"
-# samples        = [
-#   "2026-12-10T12:10:00+00:00 tarpit systemd: tarpit.service: Failed with result 'exit-code'.",
-# ]
+# Verified by tools/role-rule-samples.py against defcon 0.8.7 (real DEFCON 5 from tarpit,
+# forged sender from vcforger -> log-forgery DEFCON 2):
+[[defcon_rules]]
+id             = "tarpit-activity"
+levels         = [5]
+program        = "tarssh"
+runbook_anchor = "tarpit-activity"
+summary        = "tarssh kv event (START/ACCEPT/CLOSE/STATS); always DEFCON 5, never pages"
+samples        = [
+  "2026-12-10T12:05:12+00:00 tarpit tarssh: CLOSE host=203.0.113.10 port=40001 laddr=10.10.20.221 lport=22 time=252.400 bytes=800 reason=eof",
+]
 
 [database]
 mode = "none"

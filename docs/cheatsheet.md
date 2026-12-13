@@ -130,6 +130,8 @@ only these, through vh-view).
 | `python3 -I tools/tarpit-ports -c config.toml --check /var/lib/vanityhost/tarpit-ports.json` | verify installed ports match the current period (exit 1 on rotation drift) |
 | `incus exec tarpit -- systemctl status tarpit.service` | check `tarssh` status and sandboxed PID |
 | `incus exec tarpit -- journalctl -u tarpit.service -n 30 --no-pager` | inspect recent `tarssh` `--log-format kv` lines |
+| `sudo /usr/local/sbin/vh-tarpit-rotate` | (host) rotate tarpit ports & atomically refill `ip edge_nat tarpit_ports` |
+| `incus exec logmon -- /usr/local/bin/vh-tarpit-spool [YYYY-MM-DD]` | write daily tarpit spool file (`<= 100,000` lines) for `vh-digest` |
 | `python3 -I tools/test-tarpit-ports.py` | run offline unit tests for rotating port selection |
 
 | `python3 -I tools/role-rule-samples.py components/defcon/target/release/defcon build/r/logmon/etc/defcon/defcon.toml` | replay every role rule's `samples` through defcon (also in the security gate) |

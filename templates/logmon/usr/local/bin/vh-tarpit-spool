@@ -12,7 +12,7 @@ tmp=$(mktemp "$OUT/.tarpit-$day.XXXXXX")
 trap 'rm -f "$tmp"' EXIT
 for f in "$SRC/tarssh.log.1" "$SRC/tarssh.log"; do
   if [ -f "$f" ]; then grep -h "^$day" "$f" || true; fi
-done > "$tmp"
+done | head -n 100000 > "$tmp"
 chown defcon:@@{tarpit_spool_group} "$tmp"
 chmod 0640 "$tmp"
 mv -f "$tmp" "$OUT/tarpit-$day.log"

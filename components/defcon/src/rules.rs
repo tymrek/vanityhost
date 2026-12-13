@@ -49,6 +49,7 @@ pub const HANDLED_PROGRAMS: &[&str] = &[
     "vh-updates", "userdel", "deluser", "named", "znc", "dnscheck", "vh-backup-export",
     "caddy-access", "opencanary", "heartbeat", "audispd", "vh-phase", "vh-aide", "vh-incus", "vh-wg",
     "systemd", "vh-backup-pull", "vh-fix", "chsh", "honey-untrusted", "ircbot", "ircbot-fetch",
+    "tarssh",
 ];
 
 /// Programs only the host runs (0.8.1, source binding): a line under one of these names from
@@ -68,6 +69,8 @@ pub const SERVICE_PROGRAMS: &[(&str, &[&str])] = &[
     ("honey-untrusted", &["honey"]),
     // 0.8.3: roles/ircbot (render binds every manifest program to its containers' names)
     ("ircbot", &["ircbot"]), ("ircbot-fetch", &["ircbot-fetch"]),
+    // 0.8.7: roles/tarpit (tarssh on honeynet; always DEFCON 5, forged sender -> log-forgery)
+    ("tarssh", &["tarpit"]),
 ];
 
 /// systemd units whose stop or failure matters (SR-08, 0.7.0): (unit prefix, DEFCON outside a
@@ -80,7 +83,7 @@ const UNITS_WATCHED: &[(&str, u8)] = &[
     ("ssh.service", 3), ("caddy.service", 3), ("named.service", 3), ("znc.service", 3),
     ("opencanary.service", 3), ("smbd.service", 3), ("incus.service", 3), ("wg-quick@", 3),
     ("vh-diskcheck.timer", 3), ("vh-ct-update.timer", 3), ("vh-backup-export.timer", 3), ("dnscheck.timer", 3),
-    ("ircbot.service", 3), ("ircbot-fetch.service", 3),
+    ("ircbot.service", 3), ("ircbot-fetch.service", 3), ("tarpit.service", 3),
 ];
 
 /// 0.7.1 (SR-33): only logmon's own defcon; "defcon" from any other host is input (and, being
@@ -1042,6 +1045,8 @@ impl Rules {
                 "opencanary" => self.canary(l.host, l.msg, now, &mut push),
                 "ircbot" => self.ircbot(l.host, l.msg, now, &mut push),
                 "ircbot-fetch" => self.ircbot_fetch(l.host, l.msg, now, &mut push),
+                // 0.8.7: roles/tarpit (bound to tarpit via SERVICE_PROGRAMS / [program_sources])
+                "tarssh" => push(5, "tarpit-activity", l.host, sanitize(l.msg)),
                 "heartbeat" => {} // liveness: main tracks it (host-silence)
                 // 0.8.2: logmon's quarantine (10-receive.conf): a line from the honeypot under
                 // any program but opencanary, "[program] message". A container forging a log line
@@ -2003,11 +2008,16 @@ mod tests {
         let mut h = HOST_PROGRAMS.to_vec();
         r.sort(); h.sort();
         assert_eq!(r, h);
-        // the built-in services by name; a role's programs from its manifest (0.8.3)
+        // the built-in services by name; a role's programs from its manifest (0.8.3+)
         let ircbot = include_str!("../../../roles/ircbot/manifest.toml");
+        let tarpit = include_str!("../../../roles/tarpit/manifest.toml");
         for (p, _) in SERVICE_PROGRAMS {
-            assert!(src.contains(&format!("(\"{p}\", ct(")) || ircbot.contains(&format!("name            = \"{p}\"\nfacility")),
-                    "render binds {p}");
+            assert!(
+                src.contains(&format!("(\"{p}\", ct("))
+                    || ircbot.contains(&format!("name            = \"{p}\"\nfacility"))
+                    || tarpit.contains(&format!("name            = \"{p}\"\nfacility")),
+                "render binds {p}"
+            );
         }
         assert!(src.contains("pr[\"containers\"]"), "render binds manifest programs to their containers");
     }
@@ -2504,6 +2514,31 @@ mod tests {
                 ("log-forgery", 2, "www:kernel".to_string()),
             ],
             "forged kernel lines must raise log-forgery only: {got:?}"
+        );
+    }
+
+    #[test]
+    fn v087_tarssh_activity_and_forgery() {
+        let cfg = Config { host_name: "irc".into(), ..cfg_lab() };
+        let mut r = Rules::new(&cfg);
+        let mut out = Vec::new();
+        for (now, line) in [
+            (1000, "2026-12-12T12:00:00+00:00 tarpit tarssh: CLOSE host=203.0.113.10 port=40001 laddr=10.10.20.225 lport=22 time=252.400 bytes=800 reason=eof"),
+            (1001, "2026-12-12T12:00:01+00:00 www tarssh: CLOSE host=203.0.113.10 port=40002 laddr=10.10.20.225 lport=22 time=1.000 bytes=10 reason=forged"),
+            (1002, "2026-12-12T12:00:02+00:00 tarpit systemd:  tarpit.service: Failed with result 'exit-code'."),
+        ] {
+            r.process(line, now, &mut out);
+        }
+        r.due(u64::MAX, &mut out);
+        let got: Vec<(&str, u8, &str)> = out.iter().map(|e| (e.rule, e.level, e.key.as_str())).collect();
+        assert_eq!(
+            got,
+            vec![
+                ("tarpit-activity", 5, "tarpit"),
+                ("log-forgery", 2, "www:tarssh"),
+                ("service-failed", 3, "tarpit:tarpit.service"),
+            ],
+            "unexpected tarssh events: {got:?}"
         );
     }
 

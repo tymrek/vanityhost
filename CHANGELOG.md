@@ -7,6 +7,10 @@ repository commits.
 ## [Unreleased]
 
 ### Added
+- **`roles/tarpit` & `defcon 0.8.7`** (`2026-12-12`):
+  - Merged `code/tarpit` (`roles/tarpit`, `tools/tarpit-ports`, `tools/build-tarssh.sh` pinned to `tarssh v0.7.6-vh.1` `d7e8fff`, `vh-tarpit-rotate`, `vh-tarpit-spool`, `vh-digest` tarpit facts, `code/r11` honeynet DHCP + `honey` IP reservation).
+  - **`defcon 0.8.7`**: handles `tarssh` lines as DEFCON 5 `tarpit-activity` (source-bound to the tarpit container via `SERVICE_PROGRAMS` / `[program_sources]`, eliminating `unknown-log-program` noise while still raising DEFCON 2 `log-forgery` on forged senders) and watches `tarpit.service` at DEFCON 3 (`service-failed`).
+  - Tarpit security hardening: `roles/tarpit/README.md` security-layer matrix, `MemoryMax=96M`/`TasksMax=32` in `tarpit.service`, bounded `16 KiB` container read + `timeout` in `vh-tarpit-rotate`, `100,000`-line daily spool cap in `vh-tarpit-spool`, and systemd hardening on `vh-tarpit-rotate.service` and `vh-tarpit-spool.service`.
 - **`[logging.forward]` resume backoff settings (`50-forward.conf`)**: added bounded `resume_interval_s` (default `2`, range `1..300`) and `resume_interval_max_s` (default `30`, range `resume_interval_s..3600`) mapping to rsyslog `action.resumeInterval` and `action.resumeIntervalMax` while keeping `queue_max_disk = "100m"` unchanged.
 - **`defcon 0.8.6`** *(note: `0.8.4` and `0.8.5` are parked builds on `neon/integration` for `panel` and `ircbot` mTLS and are **not** contained in `0.8.6`)*:
   - SYN-only TCP `FWD-DROP` classification (`internal-blocked` DEFCON 2/3 stays on new `SYN` without `ACK`, `SYN`+ECN, malformed `SYN+FIN`/`SYN+RST`, TCP NULL scans, and non-TCP protocols; late non-SYN TCP packets such as `ACK`/`PSH`/`FIN`/`RST` after Incus snapshot freezes score DEFCON 5 `internal-stale` and escalate to DEFCON 3 `internal-stale-burst` at `[defcon.thresholds].internal_stale_per_ip_5m`, default `100`).
