@@ -1173,8 +1173,8 @@ or `vh-tarpit-spool.service` missing `PrivateNetwork=yes`).
 *(Added 2026-12-13T01:32-05:00 — `defcon >= 0.8.8`.)*
 
 **Event:** `honey`'s `rsyslog` rate-limiter (`40-opencanary.conf`) exceeded 600 OpenCanary lines
-in one minute and emitted `HONEY-RATE-LIMIT status=engaged` (immediately on line 601) and/or
-`HONEY-RATE-LIMIT status=summary suppressed=N` (at minute rollover or next heartbeat).
+in one minute and emitted `RATE-LIMIT status=engaged` (immediately on line 601) and/or
+`RATE-LIMIT status=summary suppressed=N` (at minute rollover or next heartbeat).
 
 **Severity:** **DEFCON 3** (notable, batched — alerts the operator that a flood is suppressing
 forwarded honeypot events rather than dropping them silently).
@@ -1196,8 +1196,8 @@ forwarded honeypot events rather than dropping them silently).
 *(Added 2026-12-13T01:32-05:00 — `defcon >= 0.8.8`.)*
 
 **Event:** `www`'s `rsyslog` rate-limiter (`40-caddy.conf`) exceeded 1,200 Caddy access-log lines
-in one minute and emitted `CADDY-RATE-LIMIT status=engaged` (immediately on line 1,201) and/or
-`CADDY-RATE-LIMIT status=summary suppressed=N` (at minute rollover or next heartbeat).
+in one minute and emitted `RATE-LIMIT status=engaged` (immediately on line 1,201) and/or
+`RATE-LIMIT status=summary suppressed=N` (at minute rollover or next heartbeat).
 
 **Severity:** **DEFCON 3** (notable, batched — alerts the operator to a web traffic spike or HTTP
 flood that is being bounded before `logmon`).

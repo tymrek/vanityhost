@@ -1355,7 +1355,7 @@ impl Rules {
     }
 
     fn caddy(&mut self, msg: &str, now: u64, push: &mut impl FnMut(u8, &'static str, &str, String)) {
-        if msg.starts_with("CADDY-RATE-LIMIT ") {
+        if msg.starts_with("RATE-LIMIT ") {
             push(3, "web-log-throttled", "www", format!("web access-log rate-limiter active on www: {}", sanitize(msg)));
             return;
         }
@@ -1400,7 +1400,7 @@ impl Rules {
     /// OpenCanary events. Host `canary_name` (0.8.2; "canary" before) is the internal canary (nothing legitimate talks to
     /// it: any hit is DEFCON 1); any other host is the public honeypot.
     fn canary(&mut self, host: &str, msg: &str, now: u64, push: &mut impl FnMut(u8, &'static str, &str, String)) {
-        if host != self.cfg.canary_name && msg.starts_with("HONEY-RATE-LIMIT ") {
+        if host != self.cfg.canary_name && msg.starts_with("RATE-LIMIT ") {
             push(3, "honey-log-throttled", host, format!("honeypot log rate-limiter active on {host}: {}", sanitize(msg)));
             return;
         }
@@ -2634,13 +2634,13 @@ mod tests {
         let mut r = Rules::new(&cfg);
         let mut out = Vec::new();
         for (now, line) in [
-            (1000, "2026-12-13T06:30:00+00:00 honey opencanary: HONEY-RATE-LIMIT status=engaged suppressed=1 limit=600 window_s=60"),
-            (1060, "2026-12-13T06:31:00+00:00 honey opencanary: HONEY-RATE-LIMIT status=summary suppressed=8383 limit=600 window_s=60"),
-            (1061, "2026-12-13T06:31:01+00:00 www caddy-access: CADDY-RATE-LIMIT status=engaged suppressed=1 limit=1200 window_s=60"),
-            (1062, "2026-12-13T06:31:02+00:00 www opencanary: HONEY-RATE-LIMIT status=engaged suppressed=1 limit=600 window_s=60"),
-            (1063, "2026-12-13T06:31:03+00:00 honey caddy-access: CADDY-RATE-LIMIT status=engaged suppressed=1 limit=1200 window_s=60"),
-            // canary is internal and never throttled: HONEY-RATE-LIMIT from canary must not emit honey-log-throttled
-            (1064, "2026-12-13T06:31:04+00:00 canary opencanary: HONEY-RATE-LIMIT status=engaged suppressed=1 limit=600 window_s=60"),
+            (1000, "2026-12-13T06:30:00+00:00 honey opencanary: RATE-LIMIT status=engaged suppressed=1 limit=600 window_s=60"),
+            (1060, "2026-12-13T06:31:00+00:00 honey opencanary: RATE-LIMIT status=summary suppressed=8383 limit=600 window_s=60"),
+            (1061, "2026-12-13T06:31:01+00:00 www caddy-access: RATE-LIMIT status=engaged suppressed=1 limit=1200 window_s=60"),
+            (1062, "2026-12-13T06:31:02+00:00 www opencanary: RATE-LIMIT status=engaged suppressed=1 limit=600 window_s=60"),
+            (1063, "2026-12-13T06:31:03+00:00 honey caddy-access: RATE-LIMIT status=engaged suppressed=1 limit=1200 window_s=60"),
+            // canary is internal and never throttled: RATE-LIMIT from canary must not emit honey-log-throttled
+            (1064, "2026-12-13T06:31:04+00:00 canary opencanary: RATE-LIMIT status=engaged suppressed=1 limit=600 window_s=60"),
         ] {
             r.process(line, now, &mut out);
         }
