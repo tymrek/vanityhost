@@ -198,6 +198,35 @@ def main():
         open(cfg, "w").write(text.replace(a, a + 'service_users_wireguard_only = "yes"\n'))
         rc, o = run(["lib/config.py", "check", cfg])
         (ok if re.search(r"FAIL\s+config\.host\.sshd\.service_users_wireguard_only", o) else bad)("config check FAILs a non-boolean service_users_wireguard_only")
+        # [logging.forward]: resumeInterval / resumeIntervalMax defaults, override, and fail-closed bounds
+        fwd_default = open(os.path.join(tmp, "full.out", "www/etc/rsyslog.d/50-forward.conf")).read()
+        (ok if ('action.resumeInterval="2"' in fwd_default
+                and 'action.resumeIntervalMax="30"' in fwd_default
+                and 'queue.maxDiskSpace="100m"' in fwd_default) else bad)(
+            "50-forward.conf: default resumeInterval=2, resumeIntervalMax=30, queue.maxDiskSpace=100m")
+        fwd_anchor = 'resume_interval_s     = 2           # initial retry wait (s) after logmon disconnect (1..300)\nresume_interval_max_s = 30          # max backoff cap (s) during logmon outage (resume_interval_s..3600)'
+        if text.count(fwd_anchor) != 1:
+            sys.exit("test-render-variants: logging.forward resume_interval lines not found in config.example.toml")
+        cfg, out = os.path.join(tmp, "fwd-custom.toml"), os.path.join(tmp, "fwd-custom.out")
+        open(cfg, "w").write(text.replace(fwd_anchor, "resume_interval_s = 5\nresume_interval_max_s = 60"))
+        rc_c, out_c = run(["lib/config.py", "check", cfg])
+        rc_r, out_r = run(["lib/render.py", cfg, out])
+        fwd_custom = open(os.path.join(out, "www/etc/rsyslog.d/50-forward.conf")).read() if rc_r == 0 else ""
+        (ok if rc_r == 0 and "\tFAIL\tconfig.logging.forward" not in out_c
+            and 'action.resumeInterval="5"' in fwd_custom and 'action.resumeIntervalMax="60"' in fwd_custom else bad)(
+            f"50-forward.conf: custom resume_interval_s=5 / resume_interval_max_s=60 renders")
+        for label, repl in (
+            ("resume_interval_s = 0", "resume_interval_s = 0\nresume_interval_max_s = 30"),
+            ("resume_interval_max_s < resume_interval_s", "resume_interval_s = 10\nresume_interval_max_s = 5"),
+            ("resume_interval_s = true (bool)", "resume_interval_s = true\nresume_interval_max_s = 30"),
+            ("resume_interval_max_s > 3600", "resume_interval_s = 2\nresume_interval_max_s = 9999"),
+        ):
+            bcfg, bout = os.path.join(tmp, "fwd-bad.toml"), os.path.join(tmp, "fwd-bad.out")
+            open(bcfg, "w").write(text.replace(fwd_anchor, repl))
+            rc_c, out_c = run(["lib/config.py", "check", bcfg])
+            rc_r, out_r = run(["lib/render.py", bcfg, bout])
+            (ok if re.search(r"FAIL\s+config\.logging\.forward", out_c) and rc_r != 0 else bad)(
+                f"50-forward.conf: bad value rejected by config check and render ({label})")
         for name, off, role in (("no-canary", ("canary",), "canary"), ("no-logmon", ("logmon",), "logmon")):
             cfg, out, rc_c, out_c, rc_r, out_r = render(name, off, tmp)
             msg = f"roles.{role} must be enabled"
@@ -218,7 +247,7 @@ def main():
                                  + ("" if got == want else f": got {got!r}"))
     src = open(os.path.join(ROOT, "lib", "render.py")).read()
     (ok if 'toml_value(v) for k, v in r_["vals"].items()' in src else bad)("render passes role keys through toml_value")
-    count_ok(39)
+    count_ok(45)
     if FAILED:
         print(f"FAILED: {len(FAILED)}")
         return 1

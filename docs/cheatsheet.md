@@ -75,6 +75,7 @@ only these, through vh-view).
 | `incus exec <logmon> -- runuser -u defcon -- /usr/local/bin/defcon --config /etc/defcon/defcon.toml --replay /dev/null` | verify `defcon.toml` loads (or `--replay LOGFILE` to score a log without sending alerts) |
 | `incus exec <logmon> -- cat /var/lib/defcon/offsets.json` | (defcon ≥ 0.5.0) where defcon is in every log; a restart resumes there. Deleting it: the next start skips to the end of every log |
 | `incus exec <logmon> -- grep -A6 expected_accounts /etc/defcon/defcon.toml` | (defcon ≥ 0.5.0) the accounts the phases create, which log as `user-added-expected` instead of paging |
+| `incus exec <c> -- grep resumeInterval /etc/rsyslog.d/50-forward.conf` | rsyslog forward retry interval & backoff cap (`[logging.forward].resume_interval_s` / `resume_interval_max_s`, defaults 2 s / 30 s) |
 | `sudo phases/12-updates.sh -c config.toml status` | container updates: pending security updates per role (and since when), last applied, host reboot required |
 | `sudo phases/12-updates.sh -c config.toml run` | run the container updates now (www, ns, znc, then logmon; canary/honey counted only) |
 | `journalctl -t vh-updates -n 20` | the update run's syslog lines (what defcon reads) |

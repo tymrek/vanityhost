@@ -586,7 +586,9 @@ stopped it.
 **Fires:** defcon received **no log line at all** for `silence_minutes` (15).
 **Do:** logmon's rsyslog: `incus exec logmon -- systemctl status rsyslog`, its listener
 (`ss -ltn 'sport = :514'`), disk space in logmon. Everything going quiet at once is either
-logmon's receiver or the network between the bridges.
+logmon's receiver or the network between the bridges. Once `logmon`'s rsyslog is back up,
+senders retry every `resume_interval_s` (default 2 s, capped at `resume_interval_max_s` = 30 s)
+and flush their disk-assisted queue (`queue_max_disk = "100m"`).
 
 ## dns-primary-down
 

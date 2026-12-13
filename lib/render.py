@@ -425,8 +425,17 @@ def build(cfg, serial):
     for h in hb_hosts:
         expect.setdefault(h, 15)
     silences = sorted(set(expect.values()))
+    ri = g("logging.forward.resume_interval_s", 2)
+    rim = g("logging.forward.resume_interval_max_s", 30)
+    if not isinstance(ri, int) or isinstance(ri, bool) or not (1 <= ri <= 300):
+        raise RenderError(f"logging.forward.resume_interval_s must be an integer 1..300 (is {ri!r})")
+    if not isinstance(rim, int) or isinstance(rim, bool) or not (1 <= rim <= 3600):
+        raise RenderError(f"logging.forward.resume_interval_max_s must be an integer 1..3600 (is {rim!r})")
+    if rim < ri:
+        raise RenderError(f"logging.forward.resume_interval_max_s ({rim}) must be >= resume_interval_s ({ri})")
     ctx.update(
         forward_condition=cond, queue_max_disk=r("logging.forward.queue_max_disk"),
+        resume_interval_s=ri, resume_interval_max_s=rim,
         journal_max_use=loc("journal_max_use"), rotate_files=loc("rotate_files"),
         rotate=loc("rotate"), frequency=loc("frequency"), maxsize=loc("maxsize"),
         compress=["compress", "delaycompress"] if loc("compress") else [],
