@@ -81,5 +81,7 @@ else
   install -m 0644 "$W/ports.nft" "$NFT.new" && mv -f "$NFT.new" "$NFT"
   echo "changed    firewall: tarpit_ports refilled for $key ($want)"
 fi
-install -m 0644 "$W/ports.json" "$STATE.new" && mv -f "$STATE.new" "$STATE"
+if ! cmp -s "$W/ports.json" "$STATE"; then
+  install -m 0644 "$W/ports.json" "$STATE.new" && mv -f "$STATE.new" "$STATE"
+fi
 log "ok $key: $want"

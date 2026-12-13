@@ -937,7 +937,7 @@ mrole_provision_net() {
 }
 
 mrole_unit() { # ROLE UNIT
-  local r=$1 c=$2 k a b d e f g first=1 units=0 rsy=0 path mode net0="" ip0="" dns=0 proxy_on=0
+  local r=$1 c=$2 k a b d e f g first=1 units=0 rsy=0 jrn=0 path mode net0="" ip0="" dns=0 proxy_on=0
   local -a st mpkgs=() vunits=()
   mapfile -t st < <(MSTEPS unit "$c") || fail "lib/mroles.py: no plan for $c"
   [[ ${#st[@]} -gt 0 ]] || fail "lib/mroles.py: empty plan for $c"
@@ -1017,11 +1017,13 @@ mrole_unit() { # ROLE UNIT
     if ct_install_file "$c" "$c" "$path" "$mode"; then
       case $path in
         /etc/systemd/system/*) units=1 ;;
+        /etc/systemd/journald.conf.d/*) jrn=1 ;;
         /etc/rsyslog.d/*) rsy=1 ;;
       esac
     fi
   done 3< "$RENDER/MANIFEST.tsv"
   [[ $units -eq 0 ]] || { ct_x "$c" systemctl daemon-reload; changed "$c: systemd daemon-reload"; }
+  [[ $jrn -eq 0 ]] || { ct_x "$c" systemctl restart systemd-journald; changed "$c: systemd-journald restarted"; }
   [[ $rsy -eq 0 ]] || ct_rsyslog_apply "$c" /etc/rsyslog.d/50-forward.conf
   for line in "${st[@]}"; do
     IFS=$'\t' read -r k a b <<<"$line"
