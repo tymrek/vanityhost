@@ -17,6 +17,8 @@
 # Roles still hard-coded (not yet migrated into roles/<name>/) are checked by 10-60 as before.
 # shellcheck source=tests/lib.sh
 . "$(dirname "$0")/../lib.sh"
+# shellcheck source=lib/resolver_check.sh
+. "${VH_ROOT:-$(dirname "$0")/../..}/lib/resolver_check.sh"
 J=${RENDER:?}/roles-check.json
 [[ -f $J ]] || { bad "no $J (render older than lib/roles.py?)"; done_; }
 
@@ -113,14 +115,17 @@ while IFS=$'\x1f' read -r kind role c a b c_ <&3; do   # fd 3: incus exec reads 
       [[ ${pid:-0} != 0 && $nnp == 1 ]] && ok "$c: rsyslog runs with NoNewPrivs 1" || bad "$c: rsyslog pid '${pid:-?}' NoNewPrivs '${nnp:-?}' (2026-12-11 drop-in)" ;;
     resolver)
       # 2026-12-11: no systemd-resolved, a static resolv.conf naming eth0's bridge address
+      # (when allow_dns_host = true) or zero nameserver lines (when allow_dns_host = false)
       net=$(incus query "/1.0/instances/$c" 2>/dev/null | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["expanded_devices"]["eth0"]["network"])' 2>/dev/null || true)
       ns=$(incus network get "${net:-none}" ipv4.address 2>/dev/null | cut -d/ -f1)
-      # allow_dns_host (a): the bridge's dnsmasq; otherwise no nameserver line at all
-      if [[ $a == 1 ]]; then rwant="masked inactive file nameserver $ns 0 "; [[ -n $ns ]] || rwant=unknown-bridge
-      else rwant="masked inactive file 0 "; fi
-      r=$(incus exec "$c" -- sh -c 'systemctl is-enabled systemd-resolved.service; systemctl is-active systemd-resolved.service; [ -L /etc/resolv.conf ] && echo symlink || echo file; grep -E "^nameserver" /etc/resolv.conf; ss -Hlnu | grep -c ":53 " || true' 2>/dev/null | tr '\n' ' ')
-      [[ $r == "$rwant" ]] && ok "$c: systemd-resolved masked, /etc/resolv.conf static ($( [[ $a == 1 ]] && echo "nameserver $ns, $net" || echo "no nameserver: allow_dns_host false")), no :53 listener" ||
-        bad "$c: resolver not as required: '$r', want '$rwant'" ;;
+      # shellcheck disable=SC2016  # awk $5 inside single quotes runs in container
+      r=$(incus exec "$c" -- sh -c 'systemctl is-enabled systemd-resolved.service; systemctl is-active systemd-resolved.service; [ -L /etc/resolv.conf ] && echo symlink || echo file; ss -Hlntu | awk '\''$5 ~ /:53$/ {c++} END {print c+0}'\''' 2>/dev/null | tr '\n' ' ')
+      rconf=$(incus exec "$c" -- cat /etc/resolv.conf 2>/dev/null || printf '__MISSING__')
+      if [[ $r == "masked inactive file 0 " && $rconf != "__MISSING__" ]] && check_resolv_conf "$a" "$ns" "$rconf"; then
+        ok "$c: systemd-resolved masked, /etc/resolv.conf static ($( [[ $a == 1 ]] && echo "nameserver $ns, $net" || echo "no nameserver: allow_dns_host false")), no :53 listener"
+      else
+        bad "$c: resolver not as required: state='$r' allow_dns=$a ns='${ns:-?}'"
+      fi ;;
     dbport)
       out=$(incus exec "$c" -- sh -c 'ss -Hltn && echo END' 2>/dev/null || true)
       if [[ $out != *END ]]; then bad "$c: ss didn't run"; continue; fi
