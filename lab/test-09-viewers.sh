@@ -12,7 +12,7 @@
 #        - as the viewer (lab key, wg-lab -> 10.120.0.1): dnscheck runs; id, bash, shell
 #          syntax, an unknown flag, a path, an empty command (no shell) are refused and
 #          logged (vh-view, auth); port forwarding is refused
-#        - clusterwatch (components/clusterwatch, lab config: viewer@10.120.0.1, wg-lab)
+#        - YaLt (installed yalt binary or YALT_BIN, lab config: viewer@10.120.0.1, wg-lab)
 #          --check 40 with activity part-way (a tagged web request, a telescope probe, a
 #          tagged FTP login on the honeypot): every one of the six tabs gets lines, and the
 #          tagged request arrives in the Web tab and the tagged login in the Honeypot tab
@@ -20,8 +20,8 @@
 #   2  idempotent second run: lab/idempotency-check.sh 09-viewers
 #   3  a keys file whose line carries its own options is refused; authorized_keys unchanged
 #
-# Needs: crash's wg-lab up, and clusterwatch built (cargo build --release in
-# components/clusterwatch). Exit: 0 every case passed · 1 a case failed · 2 usage.
+# Needs: crash's wg-lab up, and YaLt installed (tools/install-yalt.sh or YALT_BIN).
+# Exit: 0 every case passed · 1 a case failed · 2 usage.
 
 # shellcheck disable=SC2015,SC2016  # "A && ok || bad" (ok always succeeds); single quotes expand in the VM
 set -euo pipefail
@@ -30,7 +30,7 @@ ROOT=$(dirname -- "$HERE")
 LAB=("$HERE/vbox-lab.sh")
 CFG=lab/lab.toml
 B=$HERE/vbox/build
-CW=$ROOT/components/clusterwatch/target/release/clusterwatch
+YALT=${YALT_BIN:-$(command -v yalt 2>/dev/null || echo /usr/local/bin/yalt)}
 cd "$ROOT"
 read -r IP ADMIN VU VKEYS VM_WG WWW_PUB HONEY_PUB < <(python3 -I -c '
 import ipaddress, tomllib
@@ -113,16 +113,48 @@ case1() {
   kill $p 2>/dev/null || true
   [[ -z $out ]] && grep -q "administratively prohibited" "$B/fwd.err" && ok "port forwarding refused (administratively prohibited)" || bad "port forwarding possible"
 
-  # clusterwatch over the tunnel
-  [[ -x $CW ]] || { bad "clusterwatch not built ($CW)"; return; }
-  cat > "$B/clusterwatch-lab.toml" <<EOF
-# clusterwatch against the lab VM (written by lab/test-09-viewers.sh; git-ignored)
-title = "clusterwatch · lab"
+  # YaLt over the tunnel
+  [[ -x $YALT ]] || { bad "yalt not installed ($YALT; install with tools/install-yalt.sh or set YALT_BIN)"; return; }
+  cat > "$B/yalt-lab.toml" <<EOF
+# YaLt against the lab VM (written by lab/test-09-viewers.sh; git-ignored)
+title = "YaLt · lab"
 ssh_host = "$VU@$VM_WG"
 ssh_args = ["-i", "$B/viewer_ed25519", "-o", "IdentitiesOnly=yes", "-o", "UserKnownHostsFile=$B/known_hosts"]
 wg_interface = "wg-lab"
 wg_unit = ""
 heartbeat_remote = ""
+
+[[tabs]]
+title = "Web · www"
+command = "weblog -w"
+mode = "stream"
+
+[[tabs]]
+title = "Telescope · host"
+command = "scopelog"
+mode = "stream"
+
+[[tabs]]
+title = "Honeypot · honey"
+command = "honeylog"
+mode = "stream"
+
+[[tabs]]
+title = "defcon · logmon"
+command = "defconlog"
+mode = "stream"
+
+[[tabs]]
+title = "Attack check"
+command = "attackcheck 10"
+mode = "every"
+interval_secs = 60
+
+[[tabs]]
+title = "DNS · ns"
+command = "dnscheck"
+mode = "every"
+interval_secs = 300
 EOF
   local tag="cw$RANDOM$RANDOM"
   "$HERE/route-guard.sh" "$WWW_PUB" >/dev/null && "$HERE/route-guard.sh" "$HONEY_PUB" >/dev/null && "$HERE/route-guard.sh" "$IP" >/dev/null ||
@@ -133,13 +165,13 @@ EOF
     timeout 8 bash -c "exec 3<>/dev/tcp/$HONEY_PUB/21; IFS= read -r l <&3; printf 'USER $tag\r\n' >&3; IFS= read -r l <&3; printf 'PASS x\r\n' >&3; IFS= read -r l <&3" 2>/dev/null || true
   ) &
   local act=$!
-  "$CW" --config "$B/clusterwatch-lab.toml" --check 40 > "$B/clusterwatch-check.txt" 2>&1 && c=0 || c=$?
+  "$YALT" --config "$B/yalt-lab.toml" --check 40 > "$B/yalt-check.txt" 2>&1 && c=0 || c=$?
   wait $act || true
-  grep '^SUMMARY' "$B/clusterwatch-check.txt" | indent
-  [[ $c -eq 0 ]] && [[ $(grep -c '^SUMMARY' "$B/clusterwatch-check.txt") -eq 6 ]] &&
-    ok "clusterwatch: no tab failed over the tunnel (OK or QUIET)" || bad "clusterwatch --check: a tab failed (rc=$c)"
-  grep -q "^Web · www	.*/$tag" "$B/clusterwatch-check.txt" && ok "the tagged web request streamed into the Web tab" || bad "web request not streamed"
-  grep -q "^Honeypot · honey	.*$tag" "$B/clusterwatch-check.txt" && ok "the tagged FTP login streamed into the Honeypot tab" || bad "honeypot login not streamed"
+  grep '^SUMMARY' "$B/yalt-check.txt" | indent
+  [[ $c -eq 0 ]] && [[ $(grep -c '^SUMMARY' "$B/yalt-check.txt") -eq 6 ]] &&
+    ok "yalt: no tab failed over the tunnel (OK or QUIET)" || bad "yalt --check: a tab failed (rc=$c)"
+  grep -q "^Web · www	.*/$tag" "$B/yalt-check.txt" && ok "the tagged web request streamed into the Web tab" || bad "web request not streamed"
+  grep -q "^Honeypot · honey	.*$tag" "$B/yalt-check.txt" && ok "the tagged FTP login streamed into the Honeypot tab" || bad "honeypot login not streamed"
 }
 
 case2() {

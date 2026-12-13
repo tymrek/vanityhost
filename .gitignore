@@ -8,7 +8,6 @@ __pycache__/
 build/
 lab/vbox/build/
 
-# components: build output; clusterwatch's real settings
+# components: build output
 components/*/target/
-components/clusterwatch/clusterwatch.toml
 lab/coverage-results.md

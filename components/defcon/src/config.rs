@@ -130,6 +130,9 @@ pub struct Thresholds {
     pub dns_drops_per_min: usize,
     /// REFUSED / rate-limited answers from BIND per minute (backup signal if traffic gets through).
     pub dns_refused_per_min: usize,
+    /// Non-SYN TCP FWD-DROP packets from one internal/container source in 5 min -> DEFCON 3
+    /// `internal-stale-burst` (ACK/FIN/RST stealth scan guard; normal snapshot freezes produce ~5-30).
+    pub internal_stale_per_ip_5m: usize,
 }
 
 impl Default for Thresholds {
@@ -144,6 +147,7 @@ impl Default for Thresholds {
             honey_logins_per_ip_10m: 25,
             dns_drops_per_min: 300,
             dns_refused_per_min: 200,
+            internal_stale_per_ip_5m: 100,
         }
     }
 }

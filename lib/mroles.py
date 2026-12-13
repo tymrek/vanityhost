@@ -71,6 +71,8 @@ def plan(cfg, ms):
     for k in ("backnet.host_ip", "honeynet.host_ip"):
         if opt(cfg, k):
             taken[opt(cfg, k)] = k
+    if opt(cfg, "roles.honey.enabled", False) and opt(cfg, "roles.honey.honeynet_ip"):
+        taken[opt(cfg, "roles.honey.honeynet_ip")] = "honey"   # addendum 8 bug 3
     nets = [("backnet", bcidr)] + ([("honeynet", ipaddress.ip_network(hcidr))] if hcidr else [])
     wg = opt(cfg, "wireguard.address")
     if wg:

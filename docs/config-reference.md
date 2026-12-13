@@ -151,9 +151,9 @@ Alerts name their runbook entry ([runbook.md](runbook.md); defcon ≥ 0.4.2). A 
 `[defcon.thresholds]`: `scanner_per_ip_10m` (200), `telescope_global_1m` (1000),
 `web_4xx_per_ip_5m` (60), `web_probe_per_ip_10m` (15), `web_5xx_global_5m` (20),
 `honey_logins_per_ip_10m` (25 by default; production 250), `dns_drops_per_min` (300),
-`dns_refused_per_min` (200) — the counts behind `scanner`, `telescope-surge`,
-`web-4xx-burst`, `web-probe-burst`, `web-5xx-burst`, `honey-brute`, `dns-flood` and
-`dns-refused-burst`.
+`dns_refused_per_min` (200), `internal_stale_per_ip_5m` (100, defcon ≥ 0.8.6) — the counts
+behind `scanner`, `telescope-surge`, `web-4xx-burst`, `web-probe-burst`, `web-5xx-burst`,
+`honey-brute`, `dns-flood`, `dns-refused-burst` and `internal-stale-burst`.
 
 defcon.toml also gets, from `[backup]` (defcon ≥ 0.4.4): `backup_pull_user` (the pull user
 when `[backup].enabled`, else `""`: no pull rule) and `backup_overdue_hours`
@@ -348,7 +348,7 @@ are mandatory (`config.py check` and `render.py` fail if either is disabled).
 | `[logging].port` | int | `514` | TCP syslog receiver port on `logmon`. |
 | `[logging].max_message_size` | string | `"64k"` | rsyslog `$MaxMessageSize` on `logmon`. |
 | `[logging].remote_dir` | path | `"/var/log/remote"` | Received logs directory on `logmon` (`<host>/<program>.log`). |
-| `[logging.forward]` | table | `facilities = ["auth", "authpriv", "kern", "local5", "local6"]`, `programs = ["znc", "sshd"]`, `queue_max_disk = "100m"` | `/etc/rsyslog.d/50-forward.conf` on host and non-logmon containers. `"sshd"` in `programs` also forwards `sshd-session` and `sshd-auth` (OpenSSH 10's names for logins and authentication, SR-04). |
+| `[logging.forward]` | table | `facilities = ["auth", "authpriv", "kern", "local5", "local6"]`, `programs = ["znc", "sshd"]`, `queue_max_disk = "100m"`, `resume_interval_s = 2`, `resume_interval_max_s = 30` | `/etc/rsyslog.d/50-forward.conf` on host and non-logmon containers. `"sshd"` in `programs` also forwards `sshd-session` and `sshd-auth` (OpenSSH 10's names for logins and authentication, SR-04). `resume_interval_s` (`1..300`) and `resume_interval_max_s` (`resume_interval_s..3600`) set rsyslog's `action.resumeInterval` and `action.resumeIntervalMax` so queued logs drain promptly after `logmon` returns without changing `queue_max_disk`. |
 | `[logging.receive_rotate]` | table | `frequency = "daily"`, `maxsize = "500M"`, `rotate = 30`, `compress = true` | `/etc/logrotate.d/remote` on `logmon`. |
 | `[logging.local]` | table | `journal_max_use = "200M"`, `rotate_files`, `rotate = 3`, `frequency = "daily"`, `maxsize = "100M"`, `compress = true`, `logrotate_timer = "hourly"` | Local journald and logrotate caps on host and every container. |
 | `[logging.heartbeat]` | table | `interval = "5min"`, `on_boot = "1min"`, `accuracy = "15s"`, `message = "alive"` | Per-host heartbeat timer (`local6.info`, tag `heartbeat`) on host and non-logmon containers. |
@@ -561,3 +561,30 @@ Disabled by default (`[roles.ircbot].enabled = false`).
 | `[ircbot].seen_retention_days`, `seen_store_snippet` | int / str | `180` / `"false"` | `!seen` retention and opt-in snippet storage (`"false"` stores timestamp + event + channel only). |
 | `[ircbot].memo_ttl_days` | int | `30` | Pending `!tell` memo expiry in days. |
 | `[ircbot].url_titles_enabled`, `max_urls_per_message`, `bot_user_agent` | str / int / str | `"true"` / `1` / `"ircbot/0.1"` | URL title expansion controls. |
+
+---
+
+## roles-tarpit
+
+*(Last updated: 2026-12-12T22:53:00-05:00.)*
+
+Optional SSH tarpit decoy (`roles/tarpit/manifest.toml`, `kind = "decoy"`). Runs the pinned
+`tarssh` binary (`v0.7.6-vh.1`, built by `tools/build-tarssh.sh`) in a single container on `honeynet` with no NAT, no egress,
+no DNS to the host (`SR-16`), no backup, `rebuild-only` apt strategy, strict systemd
+sandboxing, and `tarssh`'s built-in Landlock + seccomp sandbox (`--linux-sandbox strict`).
+
+Table: `[roles.tarpit]` in `config.toml`.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `enabled` | `bool` | `false` | Enable the tarpit container. |
+| `name` | `str` | `"tarpit"` | Container name (also its hostname and `logmon` sender name). |
+| `honeynet_ip` | `ipv4` | (required) | Static IPv4 inside `[honeynet].cidr` (distinct from `[roles.honey].honeynet_ip`). |
+| `binary_file` | `str` | (required) | Host path to the pinned `tarssh` binary (`v0.7.6-vh.1` from `tools/build-tarssh.sh`; verified against the manifest SHA-256). |
+| `max_clients` | `int` | `1024` | Maximum concurrent trapped clients passed to `tarssh --max-clients`. |
+| `delay_ms` | `int` | `10000` | Milliseconds between banner lines (`tarssh --delay-ms`, 10 s default). |
+| `write_timeout` | `int` | `30` | Per-client write timeout in seconds (`tarssh --timeout`). |
+| `rotating_count` | `int` | `8` | Number of rotating unprivileged TCP ports drawn by `tools/tarpit-ports`. |
+| `rotation_period` | `str` | `"weekly"` | Port rotation cadence (`weekly` ISO week, `daily`, or `monthly`). |
+| `seed` | `str` | `""` | Optional install seed for `tools/tarpit-ports` (when empty, derived from `[generated].seed` or host identity). |
+

@@ -1,0 +1,12 @@
+[Unit]
+Description=vanityhost: yesterday's tarpit lines into the digest's spool
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/vh-tarpit-spool
+UMask=0027
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX

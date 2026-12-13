@@ -25,6 +25,7 @@ Exit: 0 every variant behaved · 1 a variant didn't.
 """
 import os
 import re
+import shutil
 import tomllib
 import subprocess
 import sys
@@ -198,12 +199,108 @@ def main():
         open(cfg, "w").write(text.replace(a, a + 'service_users_wireguard_only = "yes"\n'))
         rc, o = run(["lib/config.py", "check", cfg])
         (ok if re.search(r"FAIL\s+config\.host\.sshd\.service_users_wireguard_only", o) else bad)("config check FAILs a non-boolean service_users_wireguard_only")
+        # [logging.forward]: resumeInterval / resumeIntervalMax defaults, override, and fail-closed bounds
+        fwd_default = open(os.path.join(tmp, "full.out", "www/etc/rsyslog.d/50-forward.conf")).read()
+        (ok if ('action.resumeInterval="2"' in fwd_default
+                and 'action.resumeIntervalMax="30"' in fwd_default
+                and 'queue.maxDiskSpace="100m"' in fwd_default) else bad)(
+            "50-forward.conf: default resumeInterval=2, resumeIntervalMax=30, queue.maxDiskSpace=100m")
+        fwd_anchor = 'resume_interval_s     = 2           # initial retry wait (s) after logmon disconnect (1..300)\nresume_interval_max_s = 30          # max backoff cap (s) during logmon outage (resume_interval_s..3600)'
+        if text.count(fwd_anchor) != 1:
+            sys.exit("test-render-variants: logging.forward resume_interval lines not found in config.example.toml")
+        cfg, out = os.path.join(tmp, "fwd-custom.toml"), os.path.join(tmp, "fwd-custom.out")
+        open(cfg, "w").write(text.replace(fwd_anchor, "resume_interval_s = 5\nresume_interval_max_s = 60"))
+        rc_c, out_c = run(["lib/config.py", "check", cfg])
+        rc_r, out_r = run(["lib/render.py", cfg, out])
+        fwd_custom = open(os.path.join(out, "www/etc/rsyslog.d/50-forward.conf")).read() if rc_r == 0 else ""
+        (ok if rc_r == 0 and "\tFAIL\tconfig.logging.forward" not in out_c
+            and 'action.resumeInterval="5"' in fwd_custom and 'action.resumeIntervalMax="60"' in fwd_custom else bad)(
+            f"50-forward.conf: custom resume_interval_s=5 / resume_interval_max_s=60 renders")
+        for label, repl in (
+            ("resume_interval_s = 0", "resume_interval_s = 0\nresume_interval_max_s = 30"),
+            ("resume_interval_max_s < resume_interval_s", "resume_interval_s = 10\nresume_interval_max_s = 5"),
+            ("resume_interval_s = true (bool)", "resume_interval_s = true\nresume_interval_max_s = 30"),
+            ("resume_interval_max_s > 3600", "resume_interval_s = 2\nresume_interval_max_s = 9999"),
+        ):
+            bcfg, bout = os.path.join(tmp, "fwd-bad.toml"), os.path.join(tmp, "fwd-bad.out")
+            open(bcfg, "w").write(text.replace(fwd_anchor, repl))
+            rc_c, out_c = run(["lib/config.py", "check", bcfg])
+            rc_r, out_r = run(["lib/render.py", bcfg, bout])
+            (ok if re.search(r"FAIL\s+config\.logging\.forward", out_c) and rc_r != 0 else bad)(
+                f"50-forward.conf: bad value rejected by config check and render ({label})")
         for name, off, role in (("no-canary", ("canary",), "canary"), ("no-logmon", ("logmon",), "logmon")):
             cfg, out, rc_c, out_c, rc_r, out_r = render(name, off, tmp)
             msg = f"roles.{role} must be enabled"
             (ok if re.search(rf"FAIL\s+config\.roles\s+{re.escape(msg)}", out_c) else bad)(
                 f"{name}: config.py check FAILs ({msg})")
             (ok if rc_r != 0 and msg in out_r else bad)(f"{name}: render refuses ({msg})")
+    # a manifest role on the honeynet (addendum 8 bugs 2 and 3): the bridge's DHCP accept is
+    # emitted before the role's per-address drops, with or without honey, with the bridge-wide
+    # HONEY-IN drop; the honeypot's own address can't be reused
+    with tempfile.TemporaryDirectory(prefix="test-render-hn-") as tmp:
+        repo = os.path.join(tmp, "repo")
+        os.makedirs(repo)
+        for d in ("lib", "templates", "roles", "docs", "tools"):
+            shutil.copytree(os.path.join(ROOT, d), os.path.join(repo, d), ignore=shutil.ignore_patterns("__pycache__", "target"))
+        os.makedirs(os.path.join(repo, "lab"))
+        shutil.copy(os.path.join(ROOT, "lab", "test-roles-pair.sh"), os.path.join(repo, "lab"))   # the fixture's lab_test
+        fx = os.path.join(repo, "roles", "vcpair")
+        shutil.copytree(os.path.join(ROOT, "lab", "fixtures", "roles", "vcpair"), fx)
+        mf = os.path.join(fx, "manifest.toml")
+        t = open(mf).read()
+        a_ = 'bridges = [{ role = "private:pair", device = "eth0", ip_key = "spare_ip" }]'
+        if t.count(a_) != 1:
+            sys.exit("test-render-variants: the vcpair fixture's spare bridges line changed")
+        open(mf, "w").write(t.replace(a_, 'bridges = [{ role = "honeynet", device = "eth0", ip_key = "spare_ip" }]'))
+        base = open(EXAMPLE).read().replace('apt_proxy = ""  ', 'apt_proxy = "http://10.10.10.1:3142"', 1)
+        pair = ('\n[secrets]\n' if "\n[secrets]" not in base else "") + \
+            '\n[roles.vcpair]\nenabled = true\nbacknet_ip = "10.10.10.240"\nprivate_ip = "10.10.30.10"\n' \
+            'fetch_ip = "10.10.30.11"\nspare_ip = "@SPARE@"\nprivate_cidr = "10.10.30.0/24"\nprivate_host_ip = "10.10.30.1"\n'
+        base = re.sub(r"(?m)^\[secrets\][^\n]*\n", lambda m_: m_[0] + 'vcpair_token = "/nonexistent/token"\n', base, count=1) \
+            if "\n[secrets]" in base else base + '\n[secrets]\nvcpair_token = "/nonexistent/token"\n'
+
+        def rnd(name, text):
+            cfg, out = os.path.join(tmp, name + ".toml"), os.path.join(tmp, name + ".out")
+            open(cfg, "w").write(text)
+            p = subprocess.run([sys.executable, "-I", "-B", "lib/render.py", cfg, out], capture_output=True, text=True, cwd=repo)
+            conf = open(os.path.join(out, "host/etc/nftables.conf")).read() if p.returncode == 0 else ""
+            return p.returncode, p.stdout + p.stderr, conf
+
+        def order(conf):
+            lines = [l.split("#")[0].strip() for l in conf.splitlines()]
+            dhcp = [i for i, l in enumerate(lines) if l.startswith('iifname "honeynet" meta nfproto ipv4 udp dport 67 accept')]
+            drop = [i for i, l in enumerate(lines) if "ip saddr 10.10.20.230" in l and l.endswith("drop") and "input" not in l]
+            honey_in = any('iifname "honeynet" limit rate' in l and "HONEY-IN" in l for l in lines)
+            return dhcp, drop, honey_in
+
+        for name, off in (("honey on", False), ("honey off", True)):
+            text = base + pair.replace("@SPARE@", "10.10.20.230")
+            if off:
+                text = variant(text, ("honey",))
+            rc, o, conf = rnd(name.replace(" ", "-"), text)
+            dhcp, drop, hin = order(conf)
+            good = rc == 0 and len(dhcp) == 1 and drop and dhcp[0] < min(drop) and hin
+            (ok if good else bad)(f"honeynet role, {name}: DHCP accept once, before the role's drops; HONEY-IN drop present"
+                                  + ("" if good else f": rc {rc} dhcp {dhcp} drops {drop} honey-in {hin} {o.strip()[-300:]}"))
+        # addendum 8 bug 4: an enabled manifest role's handled programs are in defcon's
+        # [program_sources], bound to the containers that log them (ircbot: its two)
+        bot = ('\n[roles.ircbot]\nenabled = true\nbacknet_ip = "10.10.10.225"\nprivate_cidr = "10.10.31.0/29"\n'
+               'private_host_ip = "10.10.31.1"\nprivate_ip = "10.10.31.2"\nfetch_private_ip = "10.10.31.3"\n\n[ircbot]\n'
+               'binary_file = "/x"\nbinary_sha256 = "00"\nfetch_binary_file = "/y"\nfetch_binary_sha256 = "00"\nznc_host = "10.10.10.223"\n')
+        btext = re.sub(r"(?m)^\[secrets\][^\n]*\n", lambda m_: m_[0] + 'ircbot_auth_file = "/nonexistent/auth"\n', base, count=1)
+        cfg_b, out_b = os.path.join(tmp, "bot.toml"), os.path.join(tmp, "bot.out")
+        open(cfg_b, "w").write(btext + bot)
+        p_ = subprocess.run([sys.executable, "-I", "-B", "lib/render.py", cfg_b, out_b], capture_output=True, text=True, cwd=repo)
+        ps = {}
+        if p_.returncode == 0:
+            ps = tomllib.load(open(os.path.join(out_b, "logmon/etc/defcon/defcon.toml"), "rb")).get("program_sources", {})
+        got = (ps.get("ircbot"), ps.get("ircbot-fetch"))
+        (ok if got == (["ircbot"], ["ircbot-fetch"]) else bad)(
+            "defcon [program_sources]: ircbot -> [ircbot], ircbot-fetch -> [ircbot-fetch] (manifest programs bound)"
+            + ("" if got == (["ircbot"], ["ircbot-fetch"]) else f": got {got} {(p_.stdout + p_.stderr).strip()[-300:]}"))
+        rc, o, _ = rnd("reuse", base + pair.replace("@SPARE@", "10.10.20.220"))
+        (ok if rc != 0 and "10.10.20.220" in o and "honey" in o else bad)(
+            "honeynet role on the honeypot's own address (10.10.20.220): refused" + ("" if rc != 0 else ": rendered"))
     # role keys are TOML values (addendum 4: bool rendered as True/False, lists not at all)
     sys.path.insert(0, os.path.join(ROOT, "lib"))
     import render as RD
@@ -218,7 +315,26 @@ def main():
                                  + ("" if got == want else f": got {got!r}"))
     src = open(os.path.join(ROOT, "lib", "render.py")).read()
     (ok if 'toml_value(v) for k, v in r_["vals"].items()' in src else bad)("render passes role keys through toml_value")
-    count_ok(39)
+    # defcon 0.8.6: internal_stale_per_ip_5m renders with default 100 (explicit or omitted) and honours override
+    with tempfile.TemporaryDirectory(prefix="test-render-stale-") as tmp:
+        base_txt = open(EXAMPLE).read()
+        def load_th(cfg_txt, name):
+            c = os.path.join(tmp, f"{name}.toml")
+            o = os.path.join(tmp, f"{name}.out")
+            open(c, "w").write(cfg_txt)
+            rc, out = run(["lib/render.py", c, o])
+            if rc != 0:
+                return None, out.strip()[-200:]
+            return tomllib.load(open(os.path.join(o, "logmon/etc/defcon/defcon.toml"), "rb"))["thresholds"].get("internal_stale_per_ip_5m"), ""
+        v_ex, e1 = load_th(base_txt, "ex")
+        (ok if v_ex == 100 else bad)(f"defcon.thresholds.internal_stale_per_ip_5m from example = {v_ex!r} {e1}")
+        omitted_txt = re.sub(r"(?m)^internal_stale_per_ip_5m\s*=.*\n", "", base_txt)
+        v_def, e2 = load_th(omitted_txt, "def")
+        (ok if v_def == 100 else bad)(f"defcon.thresholds.internal_stale_per_ip_5m default when omitted = {v_def!r} {e2}")
+        over_txt = re.sub(r"(?m)^internal_stale_per_ip_5m\s*=.*$", "internal_stale_per_ip_5m = 250", base_txt)
+        v_ov, e3 = load_th(over_txt, "ov")
+        (ok if v_ov == 250 else bad)(f"defcon.thresholds.internal_stale_per_ip_5m override = {v_ov!r} {e3}")
+    count_ok(52)
     if FAILED:
         print(f"FAILED: {len(FAILED)}")
         return 1

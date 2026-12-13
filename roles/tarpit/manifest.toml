@@ -1,0 +1,146 @@
+# roles/tarpit/manifest.toml: SSH tarpit decoy (tarssh) on honeynet.
+# Single container, no NAT, no egress, no DNS to host (SR-16), no backup (stateless decoy).
+# Firewall DNAT rules (fixed 22/2222/22222 + weekly rotating ports from tools/tarpit-ports,
+# excluding honey and host sshd admin sources) are specified in the role design/report for
+# lib/render.py + nftables integration.
+schema_version = 1
+name        = "tarpit"
+description = "SSH tarpit (tarssh) on honeynet: wastes scanner time on fixed and weekly rotating ports"
+kind        = "decoy"
+phase       = "07-roles"
+after       = []
+
+[container]
+image        = ""
+packages     = []
+verify_units = ["tarpit.service"]
+mask_units   = []
+
+# Sized for an old Xeon: tarssh uses ~80-120 B userspace + tiny kernel buffers (SO_RCVBUF=1,
+# SO_SNDBUF=32) per client; 1024 clients fit comfortably within 128 MiB / 1 CPU / 64 processes.
+[container.limits]
+memory    = "128MiB"
+cpu       = "1"
+processes = 64
+
+[network]
+bridges = [{ role = "honeynet", device = "eth0", ip_key = "honeynet_ip" }]
+
+[network.ports]
+# Fixed SSH tarpit ports; rotating ports (default 8, weekly via tools/tarpit-ports) are loaded
+# from /etc/tarpit/ports.json by /usr/local/bin/tarpit-run and verified by tests/passive.sh.
+listen = [
+  { proto = "tcp", port = 22, bind = "any" },
+  { proto = "tcp", port = 2222, bind = "any" },
+  { proto = "tcp", port = 22222, bind = "any" },
+]
+public    = []
+wireguard = []
+backnet   = []
+
+[network.egress]
+mode             = "none"
+allow_dns_host   = false
+log_prefix       = "HONEY-OUT: "
+input_log_prefix = "HONEY-IN: "
+stale_tcp_silent = true
+
+[[accounts]]
+name  = "tarpit"
+home  = "/var/lib/tarpit"
+shell = "/usr/sbin/nologin"
+
+[[artefacts]]
+name            = "tarssh"
+kind            = "binary"
+version         = "0.7.6-vh.1"
+install_path    = "/usr/local/bin/tarssh"
+host_source_key = "roles.tarpit.binary_file"
+pinned_date     = "2026-12-11"
+# tools/build-tarssh.sh: a fresh clone of the fork's tag v0.7.6-vh.1 (commit d7e8fff), --locked,
+# source paths remapped (the same sha256 from any checkout path); max GLIBC_2.34, Debian 13 compatible.
+# (The tag's Cargo.toml still says 0.7.5-vh.1, so `tarssh --version` prints that.)
+sha256          = { x86_64 = "db95b516066f516f1dd26291624cc99d96fcc87fa9b3c994a1efa13a3521cb6b" }
+
+[logging]
+forward   = true
+heartbeat = true
+
+[[logging.programs]]
+name            = "tarssh"
+facility        = "daemon"
+forward_by_name = true
+disposition     = "handled"
+rule_ids        = ["tarpit-activity"]
+
+# Active rules verified by tools/role-rule-samples.py against defcon 0.8.1 (both real firing
+# and forged-sender rejection from vcforger and tarpit):
+[[defcon_rules]]
+id             = "honeypot-egress"
+levels         = [2]
+program        = "kernel"
+runbook_anchor = "honeypot-egress"
+summary        = "tarpit container attempted outbound traffic on honeynet (possible compromise)"
+samples        = [
+  "2026-12-10T12:00:00+00:00 irc kernel: HONEY-OUT: IN=honeynet OUT=enp5s0f0 SRC=10.10.20.221 DST=198.51.100.1 PROTO=TCP SPT=51234 DPT=4444",
+]
+
+[[defcon_rules]]
+id             = "honeypot-to-host"
+levels         = [2]
+program        = "kernel"
+runbook_anchor = "honeypot-to-host"
+summary        = "tarpit container sent unicast traffic to the host on honeynet (possible compromise)"
+samples        = [
+  "2026-12-10T12:00:00+00:00 irc kernel: HONEY-IN: IN=honeynet OUT= MAC=00:16:3e:00:00:01:00:16:3e:00:00:02:08:00 SRC=10.10.20.221 DST=10.10.20.1 PROTO=TCP SPT=51234 DPT=22",
+]
+
+# Verified by tools/role-rule-samples.py against defcon 0.8.7 (real DEFCON 5 from tarpit,
+# forged sender from vcforger -> log-forgery DEFCON 2):
+[[defcon_rules]]
+id             = "tarpit-activity"
+levels         = [5]
+program        = "tarssh"
+runbook_anchor = "tarpit-activity"
+summary        = "tarssh kv event (START/ACCEPT/CLOSE/STATS); always DEFCON 5, never pages"
+samples        = [
+  "2026-12-10T12:05:12+00:00 tarpit tarssh: CLOSE host=203.0.113.10 port=40001 laddr=10.10.20.221 lport=22 time=252.400 bytes=800 reason=eof",
+]
+
+[database]
+mode = "none"
+
+[nesting]
+enabled = false
+
+[backup]
+enabled = false
+
+[updates]
+apt_strategy    = "rebuild-only"
+self_fetch      = false
+non_apt_routine = "verify-pin"
+
+[sandbox]
+systemd_profile = "strict"
+
+[config_schema]
+[config_schema.role_keys]
+honeynet_ip     = { type = "ipv4", required = true }
+binary_file     = { type = "str", required = true }
+max_clients     = { type = "int", default = 1024 }
+delay_ms        = { type = "int", default = 10000 }
+write_timeout   = { type = "int", default = 30 }
+rotating_count  = { type = "int", default = 8 }
+rotation_period = { type = "str", default = "weekly" }
+seed            = { type = "str", default = "" }
+
+[selftest]
+passive_script = "roles/tarpit/tests/passive.sh"
+lab_test       = "roles/tarpit/tests/lab.sh"
+min_checks     = 4
+
+[docs]
+runbook_anchors    = ["honeypot-egress", "honeypot-to-host", "tarpit-activity", "tarpit-flood", "tarpit-crash-loop"]
+config_ref_section = "roles-tarpit"
+cheatsheet_section = "tarpit"

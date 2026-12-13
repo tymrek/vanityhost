@@ -14,6 +14,7 @@ usage: tools/new-config -i INPUT -o OUTPUT [--avoid CONFIG]...
            host's other private files; it's the one config install.sh -c reads.
   --avoid  another generated config (e.g. the operator's other host): every drawn value
            differs from that config's, where the choice allows.
+  --seed   deterministic PRNG seed (tests only; omitted = OS CSPRNG via secrets.SystemRandom).
 
 Drawn (see lib/profiles.toml for the pools):
   - names: host.hostname and roles.<r>.name (the container names, also their hostnames) in
@@ -42,6 +43,7 @@ import argparse
 import datetime
 import ipaddress
 import os
+import random
 import re
 import secrets
 import subprocess
@@ -220,6 +222,12 @@ def draw_hosts(net, k, pool=None):
                                         and not (pool and pool[0] <= h <= pool[1])], k)]
 
 
+def draw_node_id(words, avoid_ids):
+    """a decoy node_id (<word>01..09) not in avoid_ids"""
+    pool = [f"{w}{n:02d}" for w in words for n in range(1, 10)]
+    return pick_avoiding(pool, avoid_ids)
+
+
 def draw_services(profile, avoid_services):
     svc = {}
     for name, s in profile["services"].items():
@@ -236,8 +244,12 @@ def main():
     ap.add_argument("-i", dest="input")
     ap.add_argument("-o", dest="output")
     ap.add_argument("--avoid", action="append", default=[])
+    ap.add_argument("--seed", type=int, default=None)
     ap.add_argument("-h", "--help", action="store_true")
     a = ap.parse_args()
+    if a.seed is not None:
+        global RNG
+        RNG = random.Random(a.seed)
     if a.help:
         print(__doc__.strip())
         return 0
@@ -335,7 +347,9 @@ def main():
         svc = draw_services(hp, [C.opt(c, "honey.services", {}) for c in avoid])
         replace_tables(lines, "honey.services", "\n\n".join(table_block(f"honey.services.{n}", d) for n, d in svc.items()))
         drawn["honey.services"] = svc
-        put("honey.node_id", f"{RNG.choice(prof['names']['words'])}{RNG.randint(1, 9):02d}")
+        avoid_nids = {C.opt(c, "honey.node_id") for c in avoid} | {C.opt(c, "canary.node_id") for c in avoid} | {"sql01", "fs01"}
+        honey_nid = draw_node_id(prof["names"]["words"], avoid_nids)
+        put("honey.node_id", honey_nid)
         put("honey.cred_usernames", pick_avoiding(hp["cred_usernames"], [C.opt(c, "honey.cred_usernames") for c in avoid]))
         if g("roles.honey") is not None and g("roles.honey.dns_name", ""):
             put("roles.honey.dns_name", pick_avoiding(hp["dns_names"], [C.opt(c, "roles.honey.dns_name") for c in avoid]))
@@ -349,7 +363,8 @@ def main():
         d.pop("enabled", None)   # the canary's listed services are its enabled ones
     replace_tables(lines, "canary.services", "\n\n".join(table_block(f"canary.services.{n}", d) for n, d in svc.items()))
     drawn["canary.services"] = svc
-    put("canary.node_id", f"{RNG.choice(prof['names']['words'])}{RNG.randint(1, 9):02d}")
+    avoid_cnids = {C.opt(c, "canary.node_id") for c in avoid} | {C.opt(c, "honey.node_id") for c in avoid} | {drawn.get("honey.node_id"), "sql01", "fs01"}
+    put("canary.node_id", draw_node_id(prof["names"]["words"], avoid_cnids))
     put("canary.smb_share", pick_avoiding(cp["shares"], [C.opt(c, "canary.smb_share") for c in avoid]))
     put("canary.smb_workgroup", pick(cp["workgroups"]))
     put("canary.smb_netbios_name", re.sub(r"[^A-Z0-9-]", "", ct["canary"].upper())[:15])

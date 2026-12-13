@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "period": "@@{rotation_period}",
+  "period_key": "initial",
+  "date": "2026-12-10",
+  "fixed_ports": [22, 2222, 22222],
+  "rotating_ports": [],
+  "all_ports": [22, 2222, 22222]
+}

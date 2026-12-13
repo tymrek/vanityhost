@@ -28,6 +28,7 @@ import ipaddress
 import json
 import os
 import re
+import shlex
 import string
 import sys
 import tomllib
@@ -176,6 +177,59 @@ UPDATE_ROLES = ("www", "ns", "znc", "logmon")
 # rules::HOST_PROGRAMS / SERVICE_PROGRAMS), bound to their senders' names
 DEFCON_HOST_PROGRAMS = ["kernel", "vh-view", "vh-disk", "vh-updates", "dnscheck", "vh-backup-export", "audispd",
                         "vh-phase", "vh-aide", "vh-incus", "vh-wg", "vh-backup-pull", "vh-fix"]
+
+
+TARPIT_NFT = "/etc/nftables.d/tarpit-ports.nft"
+TARPIT_FIXED = (22, 2222, 22222)
+
+
+def tarpit_env(cfg, g):
+    """/etc/vanityhost/tarpit-ports.env: vh-tarpit-rotate's settings; the excluded ports are
+    every enabled role's (tools/tarpit-ports' own ports_from_config, at render time)"""
+    import importlib.machinery
+    import importlib.util
+    path = os.path.join(os.path.dirname(HERE), "tools", "tarpit-ports")
+    loader = importlib.machinery.SourceFileLoader("tarpit_ports", path)
+    spec = importlib.util.spec_from_loader("tarpit_ports", loader)
+    tpm = importlib.util.module_from_spec(spec)
+    loader.exec_module(tpm)
+    excl = sorted(tpm.ports_from_config(cfg, repo_root=os.path.dirname(HERE)))
+    q = lambda k, v: f"{k}={shlex.quote(str(v))}"   # noqa: E731
+    return [q("CT", g("roles.tarpit.name", "tarpit")), q("PERIOD", g("roles.tarpit.rotation_period", "weekly")),
+            q("COUNT", g("roles.tarpit.rotating_count", 8)), q("FIXED", ",".join(map(str, TARPIT_FIXED))),
+            q("EXCLUDE", ",".join(map(str, excl)))]
+
+
+def tarpit_fw(mp, g, r, on, pub_defs, host_ip):
+    """the tarpit's nat rules (addendum 8 §1), or None when the role is off"""
+    if not any(x["name"] == "tarpit" for x in mp["roles"]):
+        return None
+    ip = r("roles.tarpit.honeynet_ip")
+    block = ipaddress.ip_network(r("uplink.block"), strict=False)
+    honey = g("roles.honey.public_ip", "") if on("honey") else ""
+    addrs = {a for a in [host_ip] + [a for _, a, _ in pub_defs] if a and a != honey and ipaddress.ip_address(a) in block}
+    addrs = sorted(addrs, key=ipaddress.ip_address)
+    if not addrs:
+        raise RenderError("roles.tarpit: no public address of the host is left to tarpit ([uplink].block minus honey's)")
+    # TCP ports other roles own on those addresses: never DNAT'd there (the rotating ports
+    # already avoid every role's port: tools/tarpit-ports)
+    owned = {}
+    if on("www"):
+        owned.setdefault(r("roles.www.public_ip"), set()).update(int(x) for x in r("roles.www.tcp_ports"))
+    if on("ns"):
+        owned.setdefault(r("roles.ns.public_ip"), set()).add(53)
+    nat = ["set tarpit_addrs { type ipv4_addr; elements = { " + ", ".join(addrs) + " } }",
+           "set tarpit_ports { type inet_service; elements = $TARPIT_ALL_PORTS }",
+           "chain prerouting {",
+           "  type nat hook prerouting priority dstnat - 1;"]
+    if g("admin.home_ssh_fallback", False):
+        nat.append(f"  iifname $PUBIF ip saddr {r('admin.home_ip')} ip daddr {host_ip} tcp dport 22 return   # break-glass SSH: the host's sshd")
+    for a in addrs:
+        for prt in sorted(owned.get(a, set()) & set(TARPIT_FIXED)):
+            nat.append(f"  iifname $PUBIF ip daddr {a} tcp dport {prt} return   # owned by another role")
+    nat += [f"  iifname $PUBIF ip daddr @tarpit_addrs tcp dport @tarpit_ports dnat to {ip}",
+            "}"]
+    return {"ip": ip, "nat": nat, "addrs": addrs}
 
 
 def program_sources(cfg, on, mp=None):
@@ -371,8 +425,34 @@ def build(cfg, serial):
     if wgf("ping"):
         # SR-27: the containers on the backnet only (not the honeypot, not the internet)
         fwd_wg.append(f'iifname "{wg_if}" ip daddr {r("backnet.cidr")} icmp type echo-request accept')
+    # the tarpit (addendum 8 §1): TCP 22, 2222, 22222 and the period's rotating ports on every
+    # public address the host carries, minus honey's, DNAT'd to the tarpit on the honeynet
+    # (the port kept: tarssh logs which one was probed); never host:22 from the break-glass
+    # source, never a port another role owns there. The ports live in a set, refilled in one
+    # transaction by vh-tarpit-rotate (/etc/nftables.d/tarpit-ports.nft, included).
+    tp = tarpit_fw(mp, g, r, on, pub_defs, host_ip)
+    if tp:
+        dnat.append(f"ct status dnat ip daddr {tp['ip']} meta l4proto tcp accept   # the tarpit: only what edge_nat DNATs to it")
     ping = g("roles.www.ping_limit_per_sec", 0) if on("www") else 0
+    # a manifest role on the honeynet (addendum 8 bug 2): the bridge's DHCP accept comes first,
+    # before the roles' per-address drops (their DHCP renewals are unicast from their address),
+    # and the bridge-wide HONEY-IN drop is there with or without honey. No such role: unchanged.
+    mrules = mroles.nft(cfg, mp, fw("fwd_drop_log_per_sec"))
+    hn_roles = any(nic["bridge_role"] == "honeynet" for r_ in mp["roles"] for x in r_["units"] for nic in x["nics"])
+    if hn_roles:
+        dhcp = f'iifname "{honey_bridge}" meta nfproto ipv4 udp dport 67 accept   # honeynet: DHCP (fixed leases)'
+        mrules["input_roles"] = [dhcp] + mrules["input_roles"]
+        inp_honey = [f'iifname "{honey_bridge}" meta pkttype != unicast drop',
+                     f'iifname "{honey_bridge}" limit rate {fw("honey_out_log_per_sec")}/second '
+                     f'log prefix "HONEY-IN: " level info',
+                     f'iifname "{honey_bridge}" drop']
     ctx.update(
+        tarpit_include=[f'include "{TARPIT_NFT}"   # vh-tarpit-rotate: TARPIT_ALL_PORTS, this period\'s'] if tp else [],
+        tarpit_on=bool(tp), tarpit_fixed=", ".join(map(str, TARPIT_FIXED)),
+        tarpit_ct=g("roles.tarpit.name", "tarpit"),
+        tarpit_spool_group=g("defcon.pull_user", "spool"), tarpit_spool_dir=g("defcon.out_dir", "/var/spool/logmon/defcon").rstrip("/"),
+        tarpit_env=tarpit_env(cfg, g) if tp else [],
+        nat_tarpit=tp["nat"] if tp else [],
         public_defines=[f"define {n:<6} = {a:<18} # {c}" for n, a, c in pub_defs],
         backnet_defines=[f"define {n:<6} = {a}" for n, a in back_defs],
         backnet_bridge=backnet_bridge, backnet_cidr=r("backnet.cidr"),
@@ -394,7 +474,7 @@ def build(cfg, serial):
         forward_honeynet=fwd_honey, forward_dnat=dnat, forward_wg=fwd_wg, nat_rules=nat + nat_backnet,
         forward_backnet=fwd_backnet,
         input_canary=inp_canary, forward_canary=fwd_canary, canary_ip=r("roles.canary.backnet_ip"),
-        **mroles.nft(cfg, mp, fw("fwd_drop_log_per_sec")),
+        **mrules,
     )
 
     # ---- logging: forward, caps, heartbeat
@@ -425,8 +505,17 @@ def build(cfg, serial):
     for h in hb_hosts:
         expect.setdefault(h, 15)
     silences = sorted(set(expect.values()))
+    ri = g("logging.forward.resume_interval_s", 2)
+    rim = g("logging.forward.resume_interval_max_s", 30)
+    if not isinstance(ri, int) or isinstance(ri, bool) or not (1 <= ri <= 300):
+        raise RenderError(f"logging.forward.resume_interval_s must be an integer 1..300 (is {ri!r})")
+    if not isinstance(rim, int) or isinstance(rim, bool) or not (1 <= rim <= 3600):
+        raise RenderError(f"logging.forward.resume_interval_max_s must be an integer 1..3600 (is {rim!r})")
+    if rim < ri:
+        raise RenderError(f"logging.forward.resume_interval_max_s ({rim}) must be >= resume_interval_s ({ri})")
     ctx.update(
         forward_condition=cond, queue_max_disk=r("logging.forward.queue_max_disk"),
+        resume_interval_s=ri, resume_interval_max_s=rim,
         journal_max_use=loc("journal_max_use"), rotate_files=loc("rotate_files"),
         rotate=loc("rotate"), frequency=loc("frequency"), maxsize=loc("maxsize"),
         compress=["compress", "delaycompress"] if loc("compress") else [],
@@ -579,7 +668,8 @@ def build(cfg, serial):
     # must be an absolute path it can still read.
     if not secrets.startswith("/") or any(secrets.startswith(p) for p in ("/home/", "/root/", "/run/user/")):
         raise RenderError(f"secrets.alerts_file {secrets!r}: defcon.service (ProtectHome=yes) can't read it there")
-    th = d("thresholds")
+    th = dict(d("thresholds"))
+    th.setdefault("internal_stale_per_ip_5m", 100)
     thw = max(len(k) for k in th)
     exp_hosts = [x for x in hb_hosts]  # host first, then roles in role order
     # defcon >= 0.5.0: the accounts vanityhost itself creates, with the exact values the
@@ -890,6 +980,14 @@ def manifest(cfg, ctx, roles):
         add(h, "/etc/vanityhost/wgcheck.json", "host/etc/vanityhost/wgcheck.json", "0600")
         add(h, "/etc/systemd/system/vh-wgcheck.service", "host/etc/systemd/system/vh-wgcheck.service")
         add(h, "/etc/systemd/system/vh-wgcheck.timer", "host/etc/systemd/system/vh-wgcheck.timer")
+    if ctx.get("tarpit_on"):
+        # the tarpit's rotation (addendum 8 §1): installed by 03-firewall with the rules it feeds
+        add(h, "/etc/vanityhost/tarpit-ports.env", "host/etc/vanityhost/tarpit-ports.env", "0644")
+        add(h, "/etc/vanityhost/tarpit-ports.default.nft", "host/etc/vanityhost/tarpit-ports.default.nft", "0644")
+        add(h, "/usr/local/lib/vanityhost/tarpit-ports", "host/usr/local/lib/vanityhost/tarpit-ports", "0755")
+        add(h, "/usr/local/sbin/vh-tarpit-rotate", "host/usr/local/sbin/vh-tarpit-rotate", "0755")
+        add(h, "/etc/systemd/system/vh-tarpit-rotate.service", "host/etc/systemd/system/vh-tarpit-rotate.service")
+        add(h, "/etc/systemd/system/vh-tarpit-rotate.timer", "host/etc/systemd/system/vh-tarpit-rotate.timer")
     if g("backup.enabled", False):
         # 11-backup: the nightly export (docs/design/backup.md); its settings in backup.env
         ctx.update(backup_schedule=g("backup.schedule", "02:30"),
@@ -942,6 +1040,11 @@ def manifest(cfg, ctx, roles):
     # the unit's own setting back (2026-12-10, fix set 2026-12-10-nnp)
     add(lm, "/etc/systemd/system/defcon.service.d/zzzz-sandbox.conf", "common/etc/systemd/system/sandbox.d/zzzz-sandbox.conf")
     add(lm, "/usr/local/bin/defcon-heartbeat", "logmon/usr/local/bin/defcon-heartbeat", "0755")
+    if ctx.get("tarpit_on"):
+        # the tarpit's lines for vh-digest (addendum 8 §1, neon's §3.4)
+        add(lm, "/usr/local/bin/vh-tarpit-spool", "logmon/usr/local/bin/vh-tarpit-spool", "0755")
+        add(lm, "/etc/systemd/system/vh-tarpit-spool.service", "logmon/etc/systemd/system/vh-tarpit-spool.service")
+        add(lm, "/etc/systemd/system/vh-tarpit-spool.timer", "logmon/etc/systemd/system/vh-tarpit-spool.timer")
     add(lm, "/etc/systemd/system/defcon-heartbeat.service", "logmon/etc/systemd/system/defcon-heartbeat.service")
     add(lm, "/etc/systemd/system/defcon-heartbeat.timer", "logmon/etc/systemd/system/defcon-heartbeat.timer")
     common(lm, forward=False, heartbeat=False)  # logmon receives; crash's dead-man watches it

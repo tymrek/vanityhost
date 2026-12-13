@@ -10,22 +10,22 @@ only these, through vh-view).
 |---|---|
 | `weblog` | web requests, last 10 then live (time, IP, status, method, path, user agent; trimmed to 80 columns) |
 | `weblog -n 50` · `weblog -n 0` | last 50 then live · live only |
-| `weblog -w` | wide: full path and user agent, no trimming (what clusterwatch uses) |
+| `weblog -w` | wide: full path and user agent, no trimming (what YaLt uses) |
 | `scopelog [-n N]` | the telescope: probes to the public addresses, plus FWD-DROP, HONEY-OUT, HONEY-IN (the honeypot to the host) and CANARY-OUT, live |
 | `honeylog [-n N]` | honeypot events (OpenCanary), live |
 | `defconlog [-N] [-n N]` | defcon's own log on logmon: level changes, pages, acks, host silence, `counted` repeats (runbook#counted), live; `-N` (`--no-follow`) prints and exits, for a pipe (`defconlog -N -n 200 \| grep …`). A DEFCON 5 event never shows here: test a rule with `defcon --replay` on logmon |
 | `attackcheck` · `attackcheck 60` | "am I under attack?" summary for the last 10 · 60 minutes |
 | `dnscheck` | is the world serving the current zone: primary vs every published NS, NOTIFY/transfer failures, named warnings, port-53 drops |
 
-## clusterwatch
+## YaLt (formerly clusterwatch)
 
 | Command | What it does |
 |---|---|
-| `clusterwatch` | the window (settings: `~/.config/clusterwatch/config.toml`; stream reconnects dedupe the `-n 20` backlog and insert a dim `--- reconnected ---` marker; set `digest_file` to show the Digest tab) |
-| `clusterwatch --config FILE` | with another settings file |
-| `clusterwatch --tab N` | open on tab N (0-5, or 6 for Digest when `digest_file` is set) |
-| `clusterwatch --check 10` | no window: run every tab once (streams for 10 s), print what each got, one `SUMMARY` line per tab (OK / QUIET = connected, nothing new / FAIL); exit 0 when no tab failed |
-| `tools/install-clusterwatch.sh` | (in the repo, on the workstation) build, `--check 10` (refuses on FAIL), install to `/usr/local/bin` (sudo) |
+| `yalt` | the window (settings: `~/.config/yalt/yalt.toml`, one-time fallback to `~/.config/clusterwatch/config.toml`; stream reconnects dedupe the `-n 20` backlog and insert a dim `--- reconnected ---` marker; set `digest_file` to show the Digest tab) |
+| `yalt --config FILE` | with another settings file |
+| `yalt --tab N` | open on tab N (0-based; last tab is Digest when `digest_file` is set) |
+| `yalt --check 10` | no window: run every tab once (streams for 10 s), print what each got, one `SUMMARY` line per tab (OK / QUIET = connected, nothing new / FAIL); exit 0 when no tab failed |
+| `tools/install-yalt.sh` | (in the repo, on the workstation) download pinned YaLt release, verify SHA-256, `--check 10` (refuses on FAIL), install `/usr/local/bin/yalt` + deprecated `clusterwatch` symlink alias (sudo) |
 
 ## Manifest roles
 
@@ -75,6 +75,7 @@ only these, through vh-view).
 | `incus exec <logmon> -- runuser -u defcon -- /usr/local/bin/defcon --config /etc/defcon/defcon.toml --replay /dev/null` | verify `defcon.toml` loads (or `--replay LOGFILE` to score a log without sending alerts) |
 | `incus exec <logmon> -- cat /var/lib/defcon/offsets.json` | (defcon ≥ 0.5.0) where defcon is in every log; a restart resumes there. Deleting it: the next start skips to the end of every log |
 | `incus exec <logmon> -- grep -A6 expected_accounts /etc/defcon/defcon.toml` | (defcon ≥ 0.5.0) the accounts the phases create, which log as `user-added-expected` instead of paging |
+| `incus exec <c> -- grep resumeInterval /etc/rsyslog.d/50-forward.conf` | rsyslog forward retry interval & backoff cap (`[logging.forward].resume_interval_s` / `resume_interval_max_s`, defaults 2 s / 30 s) |
 | `sudo phases/12-updates.sh -c config.toml status` | container updates: pending security updates per role (and since when), last applied, host reboot required |
 | `sudo phases/12-updates.sh -c config.toml run` | run the container updates now (www, ns, znc, then logmon; canary/honey counted only) |
 | `journalctl -t vh-updates -n 20` | the update run's syslog lines (what defcon reads) |
@@ -119,6 +120,22 @@ only these, through vh-view).
 | `python3 -I lib/roles.py check [NAME]` · `list` | validate the role manifests (roles/*/manifest.toml; `_template` for the skeleton) · their install order |
 | `tools/new-role NAME [--public] [--db E] [--nesting R] [--apparmor] [--dry-run]` | a new role from roles/_template; prints its TODO list ([role-developer-guide.md](role-developer-guide.md)) |
 | `VH_TEST_DEFCON_TOML=build/r/logmon/etc/defcon/defcon.toml python3 -I tools/test-roles.py` | the manifest validator, new-role and the rule-sample replay (offline; needs a built defcon and a render) |
+
+### tarpit
+
+*(Last updated: 2026-12-12T22:53:00-05:00.)*
+
+| Command | What it does |
+|---|---|
+| `python3 -I tools/tarpit-ports -c config.toml --date YYYY-MM-DD` | preview this period's fixed + rotating tarpit ports (JSON) |
+| `python3 -I tools/tarpit-ports -c config.toml -o /var/lib/vanityhost/tarpit-ports.json --nft-out /etc/nftables.d/tarpit-ports.nft` | write current rotating ports atomically for host nftables and container |
+| `python3 -I tools/tarpit-ports -c config.toml --check /var/lib/vanityhost/tarpit-ports.json` | verify installed ports match the current period (exit 1 on rotation drift) |
+| `incus exec tarpit -- systemctl status tarpit.service` | check `tarssh` status and sandboxed PID |
+| `incus exec tarpit -- journalctl -u tarpit.service -n 30 --no-pager` | inspect recent `tarssh` `--log-format kv` lines |
+| `sudo /usr/local/sbin/vh-tarpit-rotate` | (host) rotate tarpit ports & atomically refill `ip edge_nat tarpit_ports` |
+| `incus exec logmon -- /usr/local/bin/vh-tarpit-spool [YYYY-MM-DD]` | write daily tarpit spool file (`<= 100,000` lines) for `vh-digest` |
+| `python3 -I tools/test-tarpit-ports.py` | run offline unit tests for rotating port selection |
+
 | `python3 -I tools/role-rule-samples.py components/defcon/target/release/defcon build/r/logmon/etc/defcon/defcon.toml` | replay every role rule's `samples` through defcon (also in the security gate) |
 | `sudo /usr/local/sbin/vh-ct-update --pins-only` | (host) the pin-age check alone: PIN-STALE / PIN-OK lines |
 | `python3 -I tools/test-sshkeys.py` | lib/sshkeys.py (the forced-command key parser of 08, 09, 11) against real ssh-keygen keys (SR-26, SR-35) |

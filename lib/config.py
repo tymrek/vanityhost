@@ -498,6 +498,21 @@ def check(cfg):
         if v is not None and not isinstance(v, bool):
             row("FAIL", f"config.{k}", f"must be true or false (is {v!r})")
 
+    # ---- logging.forward resume backoff (50-forward.conf)
+    ri = opt(cfg, "logging.forward.resume_interval_s", 2)
+    rim = opt(cfg, "logging.forward.resume_interval_max_s", 30)
+    fbad = []
+    if not isinstance(ri, int) or isinstance(ri, bool) or not (1 <= ri <= 300):
+        fbad.append(f"logging.forward.resume_interval_s must be an integer 1..300 (is {ri!r})")
+    if not isinstance(rim, int) or isinstance(rim, bool) or not (1 <= rim <= 3600):
+        fbad.append(f"logging.forward.resume_interval_max_s must be an integer 1..3600 (is {rim!r})")
+    if not fbad and rim < ri:
+        fbad.append(f"logging.forward: resume_interval_max_s ({rim}) must be >= resume_interval_s ({ri})")
+    if fbad:
+        row("FAIL", "config.logging.forward", "; ".join(fbad))
+    else:
+        row("PASS", "config.logging.forward", f"resumeInterval={ri}s, resumeIntervalMax={rim}s")
+
     # ---- integrity (14-integrity)
     if opt(cfg, "integrity.enabled", True):
         bad = []

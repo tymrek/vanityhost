@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 """test-new-config: tools/new-config without the lab (offline, no private values).
 
-usage: python3 -I tools/test-new-config.py [PAIRS]      (default 20 pairs)
-       python3 -I tools/test-new-config.py --compare A B   (lists each drawn item: diff/SAME)
+usage: python3 -I tools/test-new-config.py [PAIRS] [--seed INT]  (default 20 pairs; or VH_TEST_SEED=INT)
+       python3 -I tools/test-new-config.py --compare A B         (lists each drawn item: diff/SAME)
 
 The input is config.example.toml with valid-looking peer keys and [admin].routed_networks set.
 For each pair: A = new-config(input), B = new-config(input, --avoid A). Checks:
@@ -27,7 +27,9 @@ import collections
 import ipaddress
 import json
 import os
+import random
 import re
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -183,7 +185,24 @@ def compare(pa, pb):
 def main():
     if len(sys.argv) == 4 and sys.argv[1] == "--compare":
         return compare(sys.argv[2], sys.argv[3])
-    pairs = int(sys.argv[1]) if len(sys.argv) > 1 else 20
+    pairs = 20
+    seed = None
+    argv = sys.argv[1:]
+    i = 0
+    while i < len(argv):
+        if argv[i] == "--seed" and i + 1 < len(argv):
+            seed = int(argv[i + 1])
+            i += 2
+        elif argv[i].isdigit():
+            pairs = int(argv[i])
+            i += 1
+        else:
+            sys.exit(f"usage: {sys.argv[0]} [PAIRS] [--seed INT] | --compare A B")
+    if seed is None:
+        env_seed = os.environ.get("VH_TEST_SEED")
+        seed = int(env_seed) if env_seed is not None else secrets.randbits(64)
+    print(f"test-new-config: seed={seed} pairs={pairs}")
+    rng = random.Random(seed)
     def values(x):
         if isinstance(x, dict):
             for v in x.values():
@@ -229,7 +248,8 @@ def main():
         for k in range(pairs):
             a, b = os.path.join(d, f"a{k}.toml"), os.path.join(d, f"b{k}.toml")
             for args, out in (([], a), (["--avoid", a], b)):
-                r = run(os.path.join(ROOT, "tools", "new-config"), "-i", inp, "-o", out, *args)
+                call_seed = rng.getrandbits(64)
+                r = run(os.path.join(ROOT, "tools", "new-config"), "-i", inp, "-o", out, "--seed", str(call_seed), *args)
                 if r.returncode:
                     bad(f"pair {k}: new-config failed: {(r.stderr or r.stdout).strip()[-300:]}")
                     return 1
@@ -307,7 +327,24 @@ def main():
         ):
             fails = [r[1] for r in C.check(c) if r[0] == "FAIL"]
             (ok if want in fails else bad)(f"config.py check FAILs {what} ({want})" + ("" if want in fails else f": got {fails}"))
-    count_ok(14)
+        # Fixed regression seeds that exposed honey.node_id / canary.node_id --avoid collisions (2026-12-12)
+        reg_bad = []
+        for rs in (134, 183, 958):
+            rrng = random.Random(rs)
+            ra, rb = os.path.join(d, f"reg-a-{rs}.toml"), os.path.join(d, f"reg-b-{rs}.toml")
+            for args, out in (([], ra), (["--avoid", ra], rb)):
+                r = run(os.path.join(ROOT, "tools", "new-config"), "-i", inp, "-o", out, "--seed", str(rrng.getrandbits(64)), *args)
+                if r.returncode != 0:
+                    reg_bad.append(f"seed {rs}: rc={r.returncode}")
+                    break
+            else:
+                da, db = drawn(tomllib.load(open(ra, "rb"))), drawn(tomllib.load(open(rb, "rb")))
+                shared = [item for item in da if da[item] == db.get(item)]
+                if shared:
+                    reg_bad.append(f"seed {rs}: shared {shared}")
+        (ok if not reg_bad else bad)("regression seeds (134, 183, 958): A and B differ in all drawn items incl. node_id"
+                                     + ("" if not reg_bad else f": {'; '.join(reg_bad)}"))
+    count_ok(15)
     if FAILED:
         print(f"FAILED: {len(FAILED)}")
         return 1

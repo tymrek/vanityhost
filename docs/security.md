@@ -30,7 +30,7 @@ external dead-man checks, and off-box age-sealed backups for a clean rebuild.
 | **Honeynet** | `10.10.20.0/24` (`honeynet`) | `ipv4.nat = false`, `ipv6.address = none`, `dns.mode = none`, `raw.dnsmasq = "port=0"`. The honeypot (`honey`) may reach DHCP (host UDP 67) and `logmon:514` only. Any other packet to the host logs `HONEY-IN:` ([runbook.md#honeypot-to-host](runbook.md#honeypot-to-host)); any outbound SYN logs `HONEY-OUT:` ([runbook.md#honeypot-egress](runbook.md#honeypot-egress)). |
 | **Private role bridges** | e.g. `10.10.30.0/29` (`vhp<label>`) | Per-role bridges for multi-container manifest roles (`[[containers]]`). `ipv4.nat = false`, no IPv6, `raw.dnsmasq = "stop-dns-rebind"`. Container pairs communicate only on ports declared in `[[containers.network.egress.allow]]` (`dest = "container:<suffix>"`) enforced in `bridge isolate`. |
 | **WireGuard** | `10.20.0.0/24` (`wg0`) | Only authenticated WireGuard peers reach host SSH (`22/tcp`), `viewer`/`vh-view`, `vhbackup`, `logmon` spool pull (`22/tcp`), `znc`, and `canary`. Host SSH rejects passwords and root; break-glass SSH from `[admin].home_ip` is off by default (`[admin].home_ssh_fallback = false`). |
-| **`logmon` (trust anchor)** | `10.10.10.224` on `backnet` | Receives all host and container logs over TCP 514 and names every log directory strictly by **sender IP** (`srchost.json`), never by the syslog header hostname. Quarantines unexpected programs from `honey` into `honey/untrusted.log`. Runs `defcon` (`0.8.2`) with source-bound rules (`[program_sources]`): a trusted program name from the wrong sender, or a line quarantined from `honey`, is `log-forgery` (DEFCON 2). Never runs a web server, is updated **last** by `12-updates`, and exposes only read-only `rrsync -ro` for `vh-digest` over WireGuard. |
+| **`logmon` (trust anchor)** | `10.10.10.224` on `backnet` | Receives all host and container logs over TCP 514 and names every log directory strictly by **sender IP** (`srchost.json`), never by the syslog header hostname. Quarantines unexpected programs from `honey` into `honey/untrusted.log`. Runs `defcon` (`0.8.6`) with source-bound rules (`[program_sources]`, including per-container manifest bindings): a trusted program name from the wrong sender, or a line quarantined from `honey`, is `log-forgery` (DEFCON 2). Never runs a web server, is updated **last** by `12-updates`, and exposes only read-only `rrsync -ro` for `vh-digest` over WireGuard. |
 
 ---
 
@@ -46,7 +46,7 @@ external dead-man checks, and off-box age-sealed backups for a clean rebuild.
 | **No resolver in manifest role containers** (2026-12-11; [details](#role-container-resolver)) | `07-roles` (`mrole_resolver`: `systemd-resolved` and its sockets masked, a static `/etc/resolv.conf`: eth0's bridge `dnsmasq` only with `egress.allow_dns_host`, otherwise no nameserver) | `tests/passive/65-roles.sh` (`resolver`: masked, inactive, a plain file, the expected nameserver, no `:53` listener) |
 | **Anti-spoofing on every container NIC** (2026-12-11; [details](#anti-spoofing)) | `phases/ct.sh` `ct_nic_filter` from `ct_ensure`, `07-roles` (`mrole_nic`, honey, canary): Incus `security.mac_filtering`, `ipv4_filtering`; `03-firewall` `bridge isolate` drops all IPv6 between containers | `tests/passive/30-containers.sh` (every NIC), `lab/test-antispoof.sh` (forged IPv4, MAC, ARP and IPv6 from the canary: arrive with the filters off, dropped with them on) |
 | **Secrets handling & `0600` defaults** | `lib/roles.py` (default `0600` service-owned, world bits always refused), `tools/check-private.py`, `.githooks/*`, `tools/golden-diff.py` secret masking | `tools/security-gate.sh`, `tools/test-golden-diff-mask.py`, `tools/test-roles.py` |
-| **Source-bound log alerting & forgery resistance** | `06-logmon` (`srchost.json`), `08-defcon` (`defcon 0.8.2` `HOST_PROGRAMS` + `SERVICE_PROGRAMS` bindings, `log-forgery`, and the `unknown-log-program` rename guard) | `tests/passive/40-logging.sh`, `tests/passive/50-defcon.sh` (a trusted name from the wrong sender FAILs), `tools/role-rule-samples.py`, `tests/coverage/coverage.sh`, `tests/active/redteam.sh` (F1, F3) |
+| **Source-bound log alerting & forgery resistance** | `06-logmon` (`srchost.json`), `08-defcon` (`defcon 0.8.6` `HOST_PROGRAMS` + `SERVICE_PROGRAMS` + per-container manifest `[program_sources]` bindings, `log-forgery`, and the `unknown-log-program` rename guard) | `tests/passive/40-logging.sh`, `tests/passive/50-defcon.sh` (a trusted name from the wrong sender FAILs), `tools/role-rule-samples.py`, `tests/coverage/coverage.sh`, `tests/active/redteam.sh` (F1, F3) |
 | **Internal canary & public honeypot** | `07-roles` (`canary` mandatory on `backnet`, `honey` optional on `honeynet`; hash-locked OpenCanary venv; no egress; neutralised pip cache) | `tests/passive/60-services.sh`, `tests/passive/70-fingerprint.sh`, `tests/active/redteam.sh` |
 | **Host `auditd` watches (`-e 2` locked) & nightly AIDE** | Host `14-integrity` (`50-vanityhost.rules` watching host + container rootfs files, `vh-aide` nightly at 04:30, `vh-phase` change windows) | `tests/passive/88-integrity.sh`, `lab/test-integrity.sh`, `tests/coverage/coverage.sh` |
 | **Off-box age-sealed backups** | Host `11-backup` (`age` public recipients only, no decryption key on host, `vh-backup-serve` forced `rrsync -ro`), off-box `vh-backup` (pinned `restic` + S3 object lock) | `tests/passive/80-backup.sh`, `components/backup/test_backup.py`, `lab/test-backup.sh` |
@@ -115,6 +115,34 @@ canary, honey) keep their resolved, with LLMNR and mDNS off (`ct_baseline`).
 
 ---
 
+## The tarpit: what it is for, and what it is not
+
+The tarpit (`roles/tarpit`, `tarssh`, on the honeynet; `docs/design/tarpit.md`) has two narrow
+purposes:
+
+1. **Waste scanners' time.** TCP 22, 2222, 22222 and the period's rotating unprivileged ports on
+   every public address the host carries, except honey's, are DNAT'd to it (03-firewall's
+   `edge_nat` prerouting): a scanner gets an endless trickle of random non-SSH lines (one every
+   10 s). Never host:22 from the break-glass source, never a port another role owns there;
+   WireGuard never reaches it. The rotating ports come from a random install seed on the host,
+   so they can't be derived from public facts.
+2. **Cheap ambient signal.** `tarssh`'s `CLOSE` records go to logmon and into `vh-digest` once a
+   day: clients trapped, the longest, the top source prefix (/24, /48 for IPv6; no ASN or GeoIP
+   lookup).
+
+What it is **not**:
+
+- **Not detection.** A hit proves only that an internet scanner probed a public address. Detection
+  is the internal canary, 14-integrity, the `HONEY-OUT:`/`HONEY-IN:` drops and defcon.
+- **Never a page by itself.** Its own lines are handled and page nobody. A `tarssh` line from any
+  sender other than the tarpit is **log-forgery, DEFCON 2** (defcon ≥ 0.8.2: `tarssh` is bound to
+  the tarpit's address through `[program_sources]`). A containment breach (`HONEY-OUT:` /
+  `HONEY-IN:` from the tarpit) is DEFCON 2, as for honey.
+- **Not a fingerprint.** `--banner random`: no line starts with `SSH-`, nothing names vanityhost.
+- **Not a resource risk to the host.** Capped container (128 MiB, 1 CPU, 64 processes),
+  `--max-clients` well under the host's `nf_conntrack_max`, log lines rate-capped with the other
+  logs.
+
 ## DEFCON doctrine
 
 `defcon` scores every event from `5` (normal) down to `1` (confirmed compromise) and persists
@@ -140,9 +168,11 @@ Tracked in [STATUS.md](STATUS.md) (authoritative list of open items and fix-set 
   service. Manifest roles already ship the `zzzz-sandbox.conf` drop-in and live `NoNewPrivs`
   check in `65-roles`; extending the drop-in and check to the pre-manifest services (`defcon`,
   `znc`, etc.) is in progress.
-- **Backnet bridge NAT (`[backnet].nat = true`):** Currently enabled on `incusbr0` for legacy
-  containers, providing bridge-wide masquerade rather than per-container uplink-only SNAT or
-  `[updates].apt_proxy` (which manifest roles already enforce).
+- **Backnet bridge NAT (`[backnet].nat = false` in `v0.1`, pending on production):** `v0.1`
+  (`config.example.toml` and `lib/render.py`) now defaults to `[backnet].nat = false` with
+  per-address uplink-only SNAT in `ip edge_nat` (and `[updates].apt_proxy` for restricted
+  containers), matching manifest roles. Production remains on bridge NAT until the
+  `backnet-snat` fix set is applied.
 - **Remaining security-review items:** SR-10 (moving the external dead-man switch onto the
   always-on home puller box), SR-08 extra rules (OOM/module/AppArmor), SR-30 filed PyPI
   advisories in OpenCanary's isolated venv (`pyasn1`, `setuptools`, `urllib3`), and `MaxAuthTries`

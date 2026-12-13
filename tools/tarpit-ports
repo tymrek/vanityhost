@@ -1,0 +1,390 @@
+#!/usr/bin/env python3
+"""tarpit-ports: deterministic rotating port selector for the tarpit role.
+
+Draws N rotating TCP ports for a given install seed and period (default: 8 ports,
+weekly ISO week YYYY-Www) so scanners cannot trivially hardcode a static tarpit
+port list, while keeping each period reproducible from (seed, date, config).
+
+Excluded from the rotating pool:
+  - privileged ports (< 1024)
+  - ephemeral ports (32768..65535: covers Linux ip_local_port_range and IANA)
+  - every port named in /etc/services (TCP and UDP)
+  - database ports checked by tests/passive/65-roles.sh
+  - fixed tarpit ports (default: 22, 2222, 22222)
+  - every port published or used by any enabled role in config.toml
+  - any extra ports passed via --exclude
+
+Outputs clean machine-readable JSON (and optionally an nftables define snippet)
+atomically via .tmp + os.replace, or to stdout when --out is omitted / '-'.
+
+Exit: 0 ok · 1 --check mismatch · 2 usage or invalid inputs.
+"""
+import argparse
+import datetime
+import hashlib
+import json
+import os
+import re
+import sys
+import tomllib
+from urllib.parse import urlparse
+
+DEFAULT_COUNT = 8
+DEFAULT_PERIOD = "weekly"
+DEFAULT_FIXED = (22, 2222, 22222)
+DEFAULT_SERVICES = "/etc/services"
+
+# Candidate range for rotating ports: unprivileged, below Linux ephemeral start (32768)
+POOL_MIN = 1024
+POOL_MAX = 32767
+
+# Database ports forbidden beyond loopback by tests/passive/65-roles.sh
+DB_PORTS = frozenset((5432, 3306, 6379, 27017, 11211, 9200, 5984, 1433, 1521, 9042))
+
+
+def parse_services(path=DEFAULT_SERVICES):
+    """Return the set of all port numbers (TCP/UDP/any) named in /etc/services."""
+    ports = set()
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            line = line.split("#", 1)[0].strip()
+            if not line:
+                continue
+            parts = line.split()
+            if len(parts) < 2:
+                continue
+            m = re.match(r"^(\d+)(?:-(\d+))?/(tcp|udp|sctp|ddp)$", parts[1], re.I)
+            if not m:
+                continue
+            lo = int(m.group(1))
+            hi = int(m.group(2)) if m.group(2) else lo
+            for p in range(max(1, lo), min(65535, hi) + 1):
+                ports.add(p)
+    return ports
+
+
+def _opt(cfg, dotted, default=None):
+    cur = cfg
+    for k in dotted.split("."):
+        if not isinstance(cur, dict) or k not in cur:
+            return default
+        cur = cur[k]
+    return cur
+
+
+def _add_ports(target, val):
+    if isinstance(val, int) and not isinstance(val, bool) and 1 <= val <= 65535:
+        target.add(val)
+    elif isinstance(val, list):
+        for x in val:
+            if isinstance(x, int) and not isinstance(x, bool) and 1 <= x <= 65535:
+                target.add(x)
+
+
+def ports_from_config(cfg, repo_root=None):
+    """Collect every port published or used by enabled roles in config.toml."""
+    used = set()
+    on = lambda r: _opt(cfg, f"roles.{r}.enabled", False) is True  # noqa: E731
+
+    # Host / cluster plumbing ports
+    _add_ports(used, _opt(cfg, "wireguard.listen_port"))
+    _add_ports(used, _opt(cfg, "logging.port"))
+    proxy = _opt(cfg, "updates.apt_proxy", "")
+    if isinstance(proxy, str) and proxy:
+        parsed = urlparse(proxy)
+        if parsed.port:
+            used.add(parsed.port)
+
+    # Built-in roles
+    if on("www"):
+        _add_ports(used, _opt(cfg, "roles.www.tcp_ports", []))
+        _add_ports(used, _opt(cfg, "roles.www.udp_ports", []))
+    if on("ns"):
+        used.add(53)
+    if on("znc"):
+        _add_ports(used, _opt(cfg, "roles.znc.port"))
+    if on("honey"):
+        svcs = _opt(cfg, "honey.services", {})
+        if isinstance(svcs, dict):
+            for s in svcs.values():
+                if isinstance(s, dict) and s.get("enabled"):
+                    _add_ports(used, s.get("port"))
+    # Canary is mandatory in vanityhost; exclude its decoy service ports too
+    canary_svcs = _opt(cfg, "canary.services", {})
+    if isinstance(canary_svcs, dict):
+        for s in canary_svcs.values():
+            if isinstance(s, dict) and s.get("enabled"):
+                _add_ports(used, s.get("port"))
+
+    # Manifest roles (roles/*/manifest.toml) when enabled
+    root = repo_root or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    roles_dir = os.path.join(root, "roles")
+    if os.path.isdir(roles_dir):
+        for name in sorted(os.listdir(roles_dir)):
+            if name.startswith(("_", ".")) or name == "tarpit":
+                continue
+            mpath = os.path.join(roles_dir, name, "manifest.toml")
+            if not os.path.isfile(mpath) or not on(name):
+                continue
+            try:
+                with open(mpath, "rb") as f:
+                    m = tomllib.load(f)
+            except (OSError, tomllib.TOMLDecodeError):
+                continue
+            units = [m] if "container" in m else (m.get("containers") or [])
+            for u in units:
+                net = u.get("network", {})
+                if not isinstance(net, dict):
+                    continue
+                pmap = net.get("ports", {})
+                if not isinstance(pmap, dict):
+                    continue
+                for sect in ("public", "listen", "wireguard", "backnet"):
+                    for entry in pmap.get(sect, []) or []:
+                        if not isinstance(entry, dict):
+                            continue
+                        _add_ports(used, entry.get("port"))
+                        pk = entry.get("port_key")
+                        if isinstance(pk, str) and pk:
+                            _add_ports(used, _opt(cfg, pk))
+
+    return used
+
+
+def period_key(day, period):
+    """Turn a datetime.date into a canonical period identifier."""
+    if period == "weekly":
+        iso_year, iso_week, _ = day.isocalendar()
+        return f"{iso_year:04d}-W{iso_week:02d}"
+    if period == "daily":
+        return day.isoformat()
+    if period == "monthly":
+        return f"{day.year:04d}-{day.month:02d}"
+    raise ValueError(f"unknown period {period!r}: use weekly, daily, or monthly")
+
+
+def build_pool(excluded):
+    """Sorted list of eligible rotating ports."""
+    return [p for p in range(POOL_MIN, POOL_MAX + 1) if p not in excluded]
+
+
+def draw_ports(seed, pkey, pool, count):
+    """Deterministically draw `count` distinct ports from sorted `pool` using SHA-256
+    with rejection sampling (unbiased, stable across Python versions and architectures)."""
+    if not seed or not isinstance(seed, str):
+        raise ValueError("seed must be a non-empty string")
+    if count < 0:
+        raise ValueError("count must be >= 0")
+    if count > len(pool):
+        raise ValueError(f"cannot draw {count} ports from a pool of {len(pool)}")
+    if count == 0:
+        return []
+
+    remaining = list(pool)
+    chosen = []
+    counter = 0
+    prefix = f"vanityhost-tarpit-ports:v1:{seed}:{pkey}:".encode("utf-8")
+
+    while len(chosen) < count:
+        n = len(remaining)
+        limit = (1 << 32) - ((1 << 32) % n)
+        while True:
+            digest = hashlib.sha256(prefix + str(counter).encode("ascii")).digest()
+            counter += 1
+            val = int.from_bytes(digest[:4], "big")
+            if val < limit:
+                idx = val % n
+                break
+        chosen.append(remaining.pop(idx))
+
+    return sorted(chosen)
+
+
+def derive_seed_from_config(cfg):
+    """Derive a stable install seed from config.toml if no explicit seed was supplied."""
+    explicit = _opt(cfg, "roles.tarpit.seed")
+    if isinstance(explicit, str) and explicit.strip():
+        return explicit.strip()
+    gen_seed = _opt(cfg, "generated.seed")
+    if isinstance(gen_seed, str) and gen_seed.strip():
+        return gen_seed.strip()
+    parts = [
+        str(_opt(cfg, "host.hostname", "")),
+        str(_opt(cfg, "site.domain", "")),
+        str(_opt(cfg, "uplink.block", "")),
+        str(_opt(cfg, "roles.tarpit.honeynet_ip", "")),
+    ]
+    if any(parts):
+        return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()
+    return ""
+
+
+def parse_port_list(spec):
+    out = []
+    if not spec:
+        return out
+    for tok in spec.split(","):
+        tok = tok.strip()
+        if not tok:
+            continue
+        p = int(tok)
+        if not 1 <= p <= 65535:
+            raise ValueError(f"port {p} out of range 1..65535")
+        out.append(p)
+    return out
+
+
+def atomic_write(path, text, mode=0o644):
+    parent = os.path.dirname(os.path.abspath(path))
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    tmp = f"{path}.tmp.{os.getpid()}"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def render_nft(payload):
+    fmt = lambda ps: "{ " + ", ".join(str(p) for p in ps) + " }" if ps else "{}"  # noqa: E731
+    lines = [
+        "# Generated by tools/tarpit-ports — do not edit by hand",
+        f"# period={payload['period_key']} date={payload['date']}",
+        f"define TARPIT_FIXED_PORTS = {fmt(payload['fixed_ports'])}",
+        f"define TARPIT_ROTATING_PORTS = {fmt(payload['rotating_ports'])}",
+        f"define TARPIT_ALL_PORTS = {fmt(payload['all_ports'])}",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def compute(seed, day, period=DEFAULT_PERIOD, count=DEFAULT_COUNT, fixed=DEFAULT_FIXED,
+            services_path=DEFAULT_SERVICES, cfg=None, extra_exclude=(), repo_root=None):
+    pkey = period_key(day, period)
+    fixed_sorted = sorted(set(fixed))
+    excluded = set(DB_PORTS) | set(fixed_sorted) | set(extra_exclude)
+    if services_path:
+        excluded |= parse_services(services_path)
+    if cfg is not None:
+        excluded |= ports_from_config(cfg, repo_root=repo_root)
+    pool = build_pool(excluded)
+    rotating = draw_ports(seed, pkey, pool, count)
+    all_ports = sorted(set(fixed_sorted) | set(rotating))
+    return {
+        "schema_version": 1,
+        "period": period,
+        "period_key": pkey,
+        "date": day.isoformat(),
+        "fixed_ports": fixed_sorted,
+        "rotating_ports": rotating,
+        "all_ports": all_ports,
+    }
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Deterministic rotating port selector for the tarpit role.")
+    ap.add_argument("-c", "--config", help="vanityhost config.toml (excludes enabled roles' ports; provides fallback seed)")
+    ap.add_argument("--seed", help="explicit install seed string")
+    ap.add_argument("--seed-file", help="path to a file containing the install seed (one line)")
+    ap.add_argument("--date", help="UTC date YYYY-MM-DD (default: today UTC)")
+    ap.add_argument("--period", choices=("weekly", "daily", "monthly"), default=DEFAULT_PERIOD,
+                    help="rotation period (default: weekly)")
+    ap.add_argument("-n", "--count", type=int, default=DEFAULT_COUNT,
+                    help=f"number of rotating ports to draw (default: {DEFAULT_COUNT})")
+    ap.add_argument("--fixed", default=",".join(str(p) for p in DEFAULT_FIXED),
+                    help="comma-separated fixed tarpit ports (default: 22,2222,22222)")
+    ap.add_argument("--exclude", default="",
+                    help="comma-separated extra ports to exclude from the rotating pool")
+    ap.add_argument("--services", default=DEFAULT_SERVICES,
+                    help=f"path to /etc/services (default: {DEFAULT_SERVICES})")
+    ap.add_argument("-o", "--out", default="-",
+                    help="output JSON path (atomic write; '-' for stdout)")
+    ap.add_argument("--nft-out", help="optional atomic nftables define snippet output path")
+    ap.add_argument("--check", metavar="PATH",
+                    help="verify existing JSON file matches computed ports (exit 0 match, 1 drift)")
+    args = ap.parse_args(argv)
+
+    try:
+        day = datetime.date.fromisoformat(args.date) if args.date else datetime.datetime.now(datetime.timezone.utc).date()
+        fixed = parse_port_list(args.fixed)
+        extra = parse_port_list(args.exclude)
+    except ValueError as e:
+        sys.stderr.write(f"tarpit-ports: {e}\n")
+        return 2
+
+    cfg = None
+    if args.config:
+        try:
+            with open(args.config, "rb") as f:
+                cfg = tomllib.load(f)
+        except (OSError, tomllib.TOMLDecodeError) as e:
+            sys.stderr.write(f"tarpit-ports: config {args.config}: {e}\n")
+            return 2
+
+    seed = args.seed or ""
+    if not seed and args.seed_file:
+        try:
+            with open(args.seed_file, encoding="utf-8") as f:
+                seed = f.read().strip()
+        except OSError as e:
+            sys.stderr.write(f"tarpit-ports: seed-file {args.seed_file}: {e}\n")
+            return 2
+    if not seed and cfg is not None:
+        seed = derive_seed_from_config(cfg)
+    if not seed:
+        sys.stderr.write("tarpit-ports: a seed is required (--seed, --seed-file, or --config)\n")
+        return 2
+
+    try:
+        payload = compute(
+            seed=seed,
+            day=day,
+            period=args.period,
+            count=args.count,
+            fixed=fixed,
+            services_path=args.services,
+            cfg=cfg,
+            extra_exclude=extra,
+        )
+    except (OSError, ValueError) as e:
+        sys.stderr.write(f"tarpit-ports: {e}\n")
+        return 2
+
+    if args.check:
+        try:
+            with open(args.check, encoding="utf-8") as f:
+                existing = json.load(f)
+        except (OSError, json.JSONDecodeError) as e:
+            sys.stderr.write(f"tarpit-ports: check {args.check}: {e}\n")
+            return 1
+        want = (payload["period_key"], payload["fixed_ports"], payload["rotating_ports"], payload["all_ports"])
+        got = (existing.get("period_key"), existing.get("fixed_ports"),
+               existing.get("rotating_ports"), existing.get("all_ports"))
+        if want != got:
+            sys.stderr.write(f"tarpit-ports: drift in {args.check}: period/ports do not match {payload['period_key']}\n")
+            return 1
+        return 0
+
+    rendered = json.dumps(payload, indent=2) + "\n"
+    if args.out == "-":
+        sys.stdout.write(rendered)
+    else:
+        atomic_write(args.out, rendered, mode=0o644)
+
+    if args.nft_out:
+        atomic_write(args.nft_out, render_nft(payload), mode=0o644)
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

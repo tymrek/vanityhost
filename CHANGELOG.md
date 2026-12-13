@@ -6,7 +6,20 @@ repository commits.
 
 ## [Unreleased]
 
-- Optional manifest roles in development: two-container `ircbot` and read-only WireGuard mTLS phone `panel`.
+### Added
+- **`roles/tarpit` & `defcon 0.8.7`** (`2026-12-12`):
+  - Merged `code/tarpit` (`roles/tarpit`, `tools/tarpit-ports`, `tools/build-tarssh.sh` pinned to `tarssh v0.7.6-vh.1` `d7e8fff`, `vh-tarpit-rotate`, `vh-tarpit-spool`, `vh-digest` tarpit facts, `code/r11` honeynet DHCP + `honey` IP reservation).
+  - **`defcon 0.8.7`**: handles `tarssh` lines as DEFCON 5 `tarpit-activity` (source-bound to the tarpit container via `SERVICE_PROGRAMS` / `[program_sources]`, eliminating `unknown-log-program` noise while still raising DEFCON 2 `log-forgery` on forged senders) and watches `tarpit.service` at DEFCON 3 (`service-failed`).
+  - Tarpit security & runtime hardening (`2026-12-12T22:35-05:00`): `roles/tarpit/README.md` security-layer matrix; `MemoryMax=96M`/`TasksMax=32` in `tarpit.service`; real `logmon` rate limiting (`zz-tarpit-no-syslog-bypass.conf` sets `ForwardToSyslog=no` so Debian's `syslog.conf` cannot bypass per-unit `LogRateLimitBurst=100/10s`, `40-tarpit-journal.conf` reads the rate-limited journal via `imjournal` and drops `ACCEPT` lines before `50-forward.conf`); isolated decoy provisioning in `phases/07-roles.sh` (`mrole_provision_net`); firewall rotation idempotency in `phases/03-firewall.sh`; bounded `16 KiB` container read, `sort -u` `comm` fix, and idempotent state write in `vh-tarpit-rotate`; `100,000`-line daily spool cap in `vh-tarpit-spool`; and systemd hardening on `vh-tarpit-rotate.service` and `vh-tarpit-spool.service`.
+- **`[logging.forward]` resume backoff settings (`50-forward.conf`)**: added bounded `resume_interval_s` (default `2`, range `1..300`) and `resume_interval_max_s` (default `30`, range `resume_interval_s..3600`) mapping to rsyslog `action.resumeInterval` and `action.resumeIntervalMax` while keeping `queue_max_disk = "100m"` unchanged.
+- **`defcon 0.8.6`** *(note: `0.8.4` and `0.8.5` are parked builds on `neon/integration` for `panel` and `ircbot` mTLS and are **not** contained in `0.8.6`)*:
+  - SYN-only TCP `FWD-DROP` classification (`internal-blocked` DEFCON 2/3 stays on new `SYN` without `ACK`, `SYN`+ECN, malformed `SYN+FIN`/`SYN+RST`, TCP NULL scans, and non-TCP protocols; late non-SYN TCP packets such as `ACK`/`PSH`/`FIN`/`RST` after Incus snapshot freezes score DEFCON 5 `internal-stale` and escalate to DEFCON 3 `internal-stale-burst` at `[defcon.thresholds].internal_stale_per_ip_5m`, default `100`).
+  - Updated yanked `serde` `1.0.229 -> 1.0.230` in `components/defcon/Cargo.lock` and resolved pre-existing `clippy` warnings in `rules.rs`.
+- **YaLt handover (`v0.2.0`):** `clusterwatch` moved to standalone [tymrek/YaLt](https://github.com/tymrek/YaLt) (`v0.2.0` Linux & Windows SHA-256 pinned in `tools/install-yalt.sh` and `docs/customer.md`); `components/clusterwatch` removed (git history remains in this repo). `tools/security-gate.sh` now audits `components/defcon` and `components/ircbot`.
+- **Per-container anti-spoofing & log-source verification (`tests/active/redteam.sh` `F1b`, `lab/antispoof-vm.py`, `lab/test-antispoof.sh`):** added positive-controlled syslog hostname-forgery (`F1b`, 15 checks) and L2/L3 anti-spoofing (forged IPv4, MAC, ARP, IPv6 across all 5 non-logmon containers including `honey`, 52 checks) supporting Decision 55's dated `v0.1` log-transport exception.
+- **`tools/new-config` `--avoid` `node_id` fix & `--seed`:** fixed `honey.node_id` / `canary.node_id` ignoring `--avoid` (exposed by 1,000-seed sweep: seeds `134`, `183`, `958`; now `0/1,000` failures); added `--seed` / `VH_TEST_SEED` determinism to `tools/test-new-config.py` with fixed regression checks.
+
+- Optional manifest roles in development (parked off core): two-container `ircbot` and read-only WireGuard mTLS phone `panel`.
 - Extending the `zzzz-sandbox.conf` `NoNewPrivileges=yes` drop-in to pre-manifest container services and replacing backnet bridge NAT (`[backnet].nat`).
 
 ## [2026-12-10]

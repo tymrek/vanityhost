@@ -1,0 +1,10 @@
+[Unit]
+Description=vanityhost: tarpit port rotation (daily check; rotates when the period changes)
+
+[Timer]
+OnCalendar=*-*-* 00:05:00 UTC
+Persistent=true
+RandomizedDelaySec=0
+
+[Install]
+WantedBy=timers.target

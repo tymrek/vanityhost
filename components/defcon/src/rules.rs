@@ -49,6 +49,7 @@ pub const HANDLED_PROGRAMS: &[&str] = &[
     "vh-updates", "userdel", "deluser", "named", "znc", "dnscheck", "vh-backup-export",
     "caddy-access", "opencanary", "heartbeat", "audispd", "vh-phase", "vh-aide", "vh-incus", "vh-wg",
     "systemd", "vh-backup-pull", "vh-fix", "chsh", "honey-untrusted", "ircbot", "ircbot-fetch",
+    "tarssh",
 ];
 
 /// Programs only the host runs (0.8.1, source binding): a line under one of these names from
@@ -68,6 +69,8 @@ pub const SERVICE_PROGRAMS: &[(&str, &[&str])] = &[
     ("honey-untrusted", &["honey"]),
     // 0.8.3: roles/ircbot (render binds every manifest program to its containers' names)
     ("ircbot", &["ircbot"]), ("ircbot-fetch", &["ircbot-fetch"]),
+    // 0.8.7: roles/tarpit (tarssh on honeynet; always DEFCON 5, forged sender -> log-forgery)
+    ("tarssh", &["tarpit"]),
 ];
 
 /// systemd units whose stop or failure matters (SR-08, 0.7.0): (unit prefix, DEFCON outside a
@@ -80,7 +83,7 @@ const UNITS_WATCHED: &[(&str, u8)] = &[
     ("ssh.service", 3), ("caddy.service", 3), ("named.service", 3), ("znc.service", 3),
     ("opencanary.service", 3), ("smbd.service", 3), ("incus.service", 3), ("wg-quick@", 3),
     ("vh-diskcheck.timer", 3), ("vh-ct-update.timer", 3), ("vh-backup-export.timer", 3), ("dnscheck.timer", 3),
-    ("ircbot.service", 3), ("ircbot-fetch.service", 3),
+    ("ircbot.service", 3), ("ircbot-fetch.service", 3), ("tarpit.service", 3),
 ];
 
 /// 0.7.1 (SR-33): only logmon's own defcon; "defcon" from any other host is input (and, being
@@ -312,7 +315,7 @@ impl Rules {
         }
     }
 
-    fn from_host(&self, host: &str) -> bool {
+    fn is_from_host(&self, host: &str) -> bool {
         !self.cfg.host_name.is_empty() && host == self.cfg.host_name
     }
 
@@ -320,7 +323,7 @@ impl Rules {
     /// A START opens a change window, the END closes it; DEFCON 5 change-window events keep
     /// the record. A container's forged line is ignored (its records come from its own name).
     fn vh_phase(&mut self, host: &str, msg: &str, push: &mut impl FnMut(u8, &'static str, &str, String)) {
-        if !self.from_host(host) {
+        if !self.is_from_host(host) {
             return;
         }
         let f = |k: &str| msg.split_whitespace().find_map(|w| w.strip_prefix(&format!("{k}=") as &str)).unwrap_or("").to_string();
@@ -355,7 +358,7 @@ impl Rules {
     /// -> audit-locked-change (2); a watch removed (its directory deleted) -> audit-rule-removed
     /// (2, 4 in a window); the daemon's end -> auditd-stopped (3; 2 when it aborted).
     fn audit(&mut self, host: &str, msg: &str, now: u64, push: &mut impl FnMut(u8, &'static str, &str, String)) {
-        if !self.from_host(host) {
+        if !self.is_from_host(host) {
             return;
         }
         let msg = msg.trim_start();
@@ -448,6 +451,7 @@ impl Rules {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn hold(&mut self, now: u64, t: u64, out: (u8, &'static str), inn: (u8, &'static str), key: String, host: &str, text: String) {
         self.win_held.push_back((now, t, out, inn, key, host.to_string(), text));
     }
@@ -469,7 +473,7 @@ impl Rules {
     /// trusted certificate: incus-change (2; 4 in a change window). Instances started or
     /// stopped: incus-instance-state (3; 4). Anything else (snapshots, file pushes, logs): 5.
     fn vh_incus(&mut self, host: &str, msg: &str, now: u64) {
-        if !self.from_host(host) {
+        if !self.is_from_host(host) {
             return;
         }
         let f = |k: &str| msg.split_whitespace().find_map(|w| w.strip_prefix(&format!("{k}=") as &str)).unwrap_or("").to_string();
@@ -532,7 +536,7 @@ impl Rules {
     /// from <backup> (no --confirm)`, ~/cluster_docs/fixes/2026-12-04-*): the change was undone
     /// because nobody confirmed it -> fix-rollback (3). Only from host_name.
     fn vh_fix(&self, host: &str, msg: &str, push: &mut impl FnMut(u8, &'static str, &str, String)) {
-        if !self.from_host(host) {
+        if !self.is_from_host(host) {
             return;
         }
         let mut w = msg.split_whitespace();
@@ -547,7 +551,7 @@ impl Rules {
     /// configured peer's allowed IPs differ) -> wg-peer-changed (2); MISSING -> wg-peer-missing
     /// (3); OK -> 5.
     fn vh_wg(&mut self, host: &str, msg: &str, push: &mut impl FnMut(u8, &'static str, &str, String)) {
-        if !self.from_host(host) {
+        if !self.is_from_host(host) {
             return;
         }
         let f = |k: &str| msg.split_whitespace().find_map(|w| w.strip_prefix(&format!("{k}=") as &str)).unwrap_or("").to_string();
@@ -565,7 +569,7 @@ impl Rules {
     /// accepted>0 from a phase -> aide-accepted (4); FAILED -> aide-failed (3); ACCEPTED, OK
     /// -> aide-ok (5). Any line resets aide-overdue.
     fn vh_aide(&mut self, host: &str, msg: &str, now: u64, push: &mut impl FnMut(u8, &'static str, &str, String)) {
-        if !self.from_host(host) {
+        if !self.is_from_host(host) {
             return;
         }
         self.last_aide = Some(now);
@@ -1041,6 +1045,8 @@ impl Rules {
                 "opencanary" => self.canary(l.host, l.msg, now, &mut push),
                 "ircbot" => self.ircbot(l.host, l.msg, now, &mut push),
                 "ircbot-fetch" => self.ircbot_fetch(l.host, l.msg, now, &mut push),
+                // 0.8.7: roles/tarpit (bound to tarpit via SERVICE_PROGRAMS / [program_sources])
+                "tarssh" => push(5, "tarpit-activity", l.host, sanitize(l.msg)),
                 "heartbeat" => {} // liveness: main tracks it (host-silence)
                 // 0.8.2: logmon's quarantine (10-receive.conf): a line from the honeypot under
                 // any program but opencanary, "[program] message". A container forging a log line
@@ -1133,6 +1139,7 @@ impl Rules {
         }
         let src = kv(msg, "SRC").unwrap_or("").to_string();
         let dst = kv(msg, "DST").unwrap_or("");
+        let spt = kv(msg, "SPT").unwrap_or("-");
         let dpt = kv(msg, "DPT").unwrap_or("-");
         let proto = kv(msg, "PROTO").unwrap_or("?");
         if msg.starts_with("TELESCOPE:") {
@@ -1182,10 +1189,27 @@ impl Rules {
             // veth ports is a container too (root in a container can add a ULA/global address)
             let inn = kv(msg, "IN").unwrap_or("");
             let v6_bridge = src.contains(':') && (inn.starts_with("veth") || self.cfg.bridges.iter().any(|b| b == inn));
-            if (self.containers.contains(&src) || v6_link_local || v6_bridge) && unicast {
-                push(2, "internal-blocked", &src, format!("container {src} blocked going to {dst} {proto}/{dpt}: lateral movement? investigate now"));
-            } else if self.internal.contains(&src) {
-                push(3, "internal-blocked", &src, format!("internal host {src} blocked going to {dst} {proto}/{dpt} (lateral movement?)"));
+            let is_container = (self.containers.contains(&src) || v6_link_local || v6_bridge) && unicast;
+            let is_internal = self.internal.contains(&src);
+            if is_container || is_internal {
+                // 0.8.6 (addendum 10): for TCP, page internal-blocked only on new connections
+                // (SYN without ACK, SYN+ECN, malformed SYN+FIN/SYN+RST, or NULL-scan/missing
+                // flags). Benign non-SYN late packets (ACK/FIN/PSH/RST, e.g. after an Incus
+                // snapshot freeze) score DEFCON 5 `internal-stale`, escalating to DEFCON 3
+                // `internal-stale-burst` on high volume (ACK/FIN stealth scan guard).
+                // UDP, ICMP, and other non-TCP protocols stay unchanged (DEFCON 2 / 3).
+                if proto == "TCP" && classify_tcp_flags(msg) == TcpClass::Stale {
+                    let who = if is_container { "container" } else { "internal host" };
+                    push(5, "internal-stale", &src, format!("{who} {src} stale non-SYN TCP packet to {dst} TCP/{dpt} (SPT={spt})"));
+                    let thr = self.cfg.thresholds.internal_stale_per_ip_5m;
+                    if thr > 0 && self.crosses("internal-stale-burst", &src, now, 300, thr) {
+                        push(3, "internal-stale-burst", &src, format!("{who} {src} sent {thr}+ non-SYN TCP drops in 5 min (latest to {dst} TCP/{dpt}, SPT={spt}): ACK/FIN scan or stuck sessions?"));
+                    }
+                } else if is_container {
+                    push(2, "internal-blocked", &src, format!("container {src} blocked going to {dst} {proto}/{dpt} (SPT={spt}): lateral movement? investigate now"));
+                } else {
+                    push(3, "internal-blocked", &src, format!("internal host {src} blocked going to {dst} {proto}/{dpt} (SPT={spt}, lateral movement?)"));
+                }
             } else {
                 push(5, "fwd-drop", &src, format!("{proto}/{dpt} → {dst}"));
                 if dpt == "53" {
@@ -1263,8 +1287,8 @@ impl Rules {
                 field("serial"), field("primary"), field("behind_min")));
         } else if msg.starts_with("PRIMARY-DOWN") {
             push(2, "dns-primary-down", zone, format!("hidden primary not answering for {zone}: named in ns is down; secondaries keep serving the old zone until SOA expire"));
-        } else if msg.starts_with("XFER-FAIL ") {
-            push(3, "dns-xfer-fail", "", format!("zone transfer/NOTIFY failure: {}", sanitize(&msg[10..])));
+        } else if let Some(rest) = msg.strip_prefix("XFER-FAIL ") {
+            push(3, "dns-xfer-fail", "", format!("zone transfer/NOTIFY failure: {}", sanitize(rest)));
         } else if msg.starts_with("UNREACHABLE") {
             push(4, "dns-secondary-unreachable", server, format!("{server} did not answer an SOA query for {zone}"));
         }
@@ -1361,6 +1385,48 @@ impl Rules {
             push(3, "multi-vector", &ip, format!("{ip} probed the web server AND hit the honeypot ({svc})"));
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TcpClass {
+    /// New connection attempt (SYN without ACK, incl. SYN+ECN), malformed SYN (SYN+FIN or
+    /// SYN+RST even if ACK is set), or TCP NULL-scan / missing flags (fail closed).
+    NewOrSuspicious,
+    /// Benign non-SYN late packet (ACK/FIN/PSH/RST without SYN, or clean ACK+SYN).
+    Stale,
+}
+
+/// Classify a Linux netfilter `PROTO=TCP` log line by its standalone uppercase TCP flag tokens.
+fn classify_tcp_flags(msg: &str) -> TcpClass {
+    let Some(after_proto) = msg.split("PROTO=TCP").nth(1) else {
+        return TcpClass::NewOrSuspicious;
+    };
+    let (mut syn, mut ack, mut fin, mut rst, mut psh, mut urg) =
+        (false, false, false, false, false, false);
+    for tok in after_proto.split_whitespace() {
+        match tok {
+            "SYN" => syn = true,
+            "ACK" => ack = true,
+            "FIN" => fin = true,
+            "RST" => rst = true,
+            "PSH" => psh = true,
+            "URG" => urg = true,
+            _ => {}
+        }
+    }
+    // Fail closed on TCP NULL scans or truncated/flagless kernel lines.
+    if !(syn || ack || fin || rst || psh || urg) {
+        return TcpClass::NewOrSuspicious;
+    }
+    // Malformed SYN combinations (SYN+FIN, SYN+RST, even with ACK) stay DEFCON 2.
+    if syn && (fin || rst) {
+        return TcpClass::NewOrSuspicious;
+    }
+    // SYN without ACK (including SYN+ECN: CWR/ECE) is a new connection attempt -> DEFCON 2.
+    if syn && !ack {
+        return TcpClass::NewOrSuspicious;
+    }
+    TcpClass::Stale
 }
 
 /// A FWD-DROP to a unicast destination: not multicast (224/4), not the limited broadcast,
@@ -1942,11 +2008,16 @@ mod tests {
         let mut h = HOST_PROGRAMS.to_vec();
         r.sort(); h.sort();
         assert_eq!(r, h);
-        // the built-in services by name; a role's programs from its manifest (0.8.3)
+        // the built-in services by name; a role's programs from its manifest (0.8.3+)
         let ircbot = include_str!("../../../roles/ircbot/manifest.toml");
+        let tarpit = include_str!("../../../roles/tarpit/manifest.toml");
         for (p, _) in SERVICE_PROGRAMS {
-            assert!(src.contains(&format!("(\"{p}\", ct(")) || ircbot.contains(&format!("name            = \"{p}\"\nfacility")),
-                    "render binds {p}");
+            assert!(
+                src.contains(&format!("(\"{p}\", ct("))
+                    || ircbot.contains(&format!("name            = \"{p}\"\nfacility"))
+                    || tarpit.contains(&format!("name            = \"{p}\"\nfacility")),
+                "render binds {p}"
+            );
         }
         assert!(src.contains("pr[\"containers\"]"), "render binds manifest programs to their containers");
     }
@@ -2351,6 +2422,124 @@ mod tests {
         assert_eq!(got, vec![(2, "wg-peer-unexpected"), (2, "wg-peer-changed"), (3, "wg-peer-missing"), (5, "wg-ok"),
             (2, "log-forgery"), (2, "clock-set"), (4, "clock-set-expected")]);
         assert!(out[5].text.contains("clock_settime") || out[4].text.contains("syscall 227"), "{}", out[4].text);
+    }
+
+    #[test]
+    fn v086_internal_blocked_syn_only_and_stale_burst() {
+        let cfg = Config { host_name: "irc".into(), ..cfg_lab() };
+
+        // 1. Confirmed production incident (2026-12-10 14:47 UTC): logmon Incus snapshot freeze
+        //    produced 5 TCP ACK+PSH (no SYN) packets from SPT=22 to crash ephemeral ports.
+        let prod_stale = [
+            (1000, "2026-12-10T14:47:01+00:00 irc kernel: FWD-DROP: IN=incusbr0 OUT=wg0 MAC=10:66:6a:00:00:01:10:66:6a:00:00:02:08:00 SRC=10.10.10.224 DST=10.20.0.2 LEN=96 TOS=0x10 PREC=0x00 TTL=63 ID=1001 DF PROTO=TCP SPT=22 DPT=40130 WINDOW=501 RES=0x00 ACK PSH URGP=0"),
+            (1001, "2026-12-10T14:47:02+00:00 irc kernel: FWD-DROP: IN=incusbr0 OUT=wg0 MAC=10:66:6a:00:00:01:10:66:6a:00:00:02:08:00 SRC=10.10.10.224 DST=10.20.0.2 LEN=96 TOS=0x10 PREC=0x00 TTL=63 ID=1002 DF PROTO=TCP SPT=22 DPT=47412 WINDOW=501 RES=0x00 ACK PSH URGP=0"),
+            (1002, "2026-12-10T14:47:03+00:00 irc kernel: FWD-DROP: IN=incusbr0 OUT=wg0 MAC=10:66:6a:00:00:01:10:66:6a:00:00:02:08:00 SRC=10.10.10.224 DST=10.20.0.2 LEN=96 TOS=0x10 PREC=0x00 TTL=63 ID=1003 DF PROTO=TCP SPT=22 DPT=51276 WINDOW=501 RES=0x00 ACK PSH URGP=0"),
+            (1003, "2026-12-10T14:47:04+00:00 irc kernel: FWD-DROP: IN=incusbr0 OUT=wg0 MAC=10:66:6a:00:00:01:10:66:6a:00:00:02:08:00 SRC=10.10.10.224 DST=10.20.0.2 LEN=96 TOS=0x10 PREC=0x00 TTL=63 ID=1004 DF PROTO=TCP SPT=22 DPT=51276 WINDOW=501 RES=0x00 ACK PSH URGP=0"),
+            (1004, "2026-12-10T14:47:05+00:00 irc kernel: FWD-DROP: IN=incusbr0 OUT=wg0 MAC=10:66:6a:00:00:01:10:66:6a:00:00:02:08:00 SRC=10.10.10.224 DST=10.20.0.2 LEN=96 TOS=0x10 PREC=0x00 TTL=63 ID=1005 DF PROTO=TCP SPT=22 DPT=57864 WINDOW=501 RES=0x00 ACK PSH URGP=0"),
+        ];
+        let got = evs(&cfg, &prod_stale);
+        assert_eq!(got.len(), 5, "{got:?}");
+        assert!(got.iter().all(|(r, l, k)| *r == "internal-stale" && *l == 5 && k == "10.10.10.224"), "expected 5x DEFCON 5 internal-stale: {got:?}");
+
+        // 2. Other benign non-SYN flags (ACK, FIN, RST, ACK FIN, ACK RST, clean ACK SYN) -> DEFCON 5 internal-stale
+        for flags in ["ACK", "FIN", "RST", "ACK FIN", "ACK RST", "ACK SYN"] {
+            let line = format!(
+                "2026-12-10T14:48:00+00:00 irc kernel: FWD-DROP: IN=incusbr0 OUT=wg0 MAC=10:66:6a:00:00:01:10:66:6a:00:00:02:08:00 SRC=10.10.10.224 DST=10.20.0.2 LEN=52 PROTO=TCP SPT=22 DPT=40130 WINDOW=501 RES=0x00 {flags} URGP=0"
+            );
+            let e = evs(&cfg, &[(2000, line.as_str())]);
+            assert_eq!(e, vec![("internal-stale", 5, "10.10.10.224".to_string())], "flags '{flags}' should be internal-stale");
+        }
+
+        // 3. New connections & suspicious TCP flags -> DEFCON 2 internal-blocked
+        for flags in ["SYN", "CWR ECE SYN", "ECE SYN", "SYN FIN", "SYN RST", "ACK SYN FIN", "ACK SYN RST", ""] {
+            let line = format!(
+                "2026-12-10T14:49:00+00:00 irc kernel: FWD-DROP: IN=incusbr0 OUT=wg0 MAC=10:66:6a:00:00:01:10:66:6a:00:00:02:08:00 SRC=10.10.10.219 DST=10.20.0.2 LEN=60 PROTO=TCP SPT=54321 DPT=22 WINDOW=64240 RES=0x00 {flags} URGP=0"
+            );
+            let e = evs(&cfg, &[(3000, line.as_str())]);
+            assert_eq!(e, vec![("internal-blocked", 2, "10.10.10.219".to_string())], "flags '{flags}' MUST stay DEFCON 2 internal-blocked");
+        }
+
+        // 4. UDP and ICMP container drops -> unchanged DEFCON 2 internal-blocked
+        let non_tcp = [
+            (3100, "2026-12-10T14:49:10+00:00 irc kernel: FWD-DROP: IN=veth1 OUT=veth2 MAC=10:66:6a:00:00:01:10:66:6a:00:00:02:08:00 SRC=10.10.10.219 DST=10.10.10.221 LEN=60 PROTO=UDP SPT=40000 DPT=53"),
+            (3101, "2026-12-10T14:49:11+00:00 irc kernel: FWD-DROP: IN=veth1 OUT=veth2 MAC=10:66:6a:00:00:01:10:66:6a:00:00:02:08:00 SRC=10.10.10.219 DST=10.10.10.221 LEN=84 PROTO=ICMP TYPE=8 CODE=0"),
+        ];
+        let e = evs(&cfg, &non_tcp);
+        assert_eq!(
+            e,
+            vec![
+                ("internal-blocked", 2, "10.10.10.219".to_string()),
+                ("internal-blocked", 2, "10.10.10.219".to_string()),
+            ],
+            "UDP and ICMP must remain DEFCON 2 internal-blocked"
+        );
+
+        // 5. WireGuard internal source: SYN -> DEFCON 3 internal-blocked; ACK PSH -> DEFCON 5 internal-stale
+        let wg_lines = [
+            (3200, "2026-12-10T14:49:20+00:00 irc kernel: FWD-DROP: IN=wg0 OUT=incusbr0 SRC=10.20.0.2 DST=10.10.10.221 LEN=60 PROTO=TCP SPT=50000 DPT=22 WINDOW=64240 RES=0x00 SYN URGP=0"),
+            (3201, "2026-12-10T14:49:21+00:00 irc kernel: FWD-DROP: IN=wg0 OUT=incusbr0 SRC=10.20.0.2 DST=10.10.10.221 LEN=60 PROTO=TCP SPT=50000 DPT=22 WINDOW=501 RES=0x00 ACK PSH URGP=0"),
+        ];
+        let e = evs(&cfg, &wg_lines);
+        assert_eq!(
+            e,
+            vec![
+                ("internal-blocked", 3, "10.20.0.2".to_string()),
+                ("internal-stale", 5, "10.20.0.2".to_string()),
+            ]
+        );
+
+        // 6. Burst of 100 non-SYN TCP drops from one container within 5 min -> DEFCON 3 internal-stale-burst
+        let burst_line = "2026-12-10T14:50:00+00:00 irc kernel: FWD-DROP: IN=veth1 OUT=veth2 MAC=10:66:6a:00:00:01:10:66:6a:00:00:02:08:00 SRC=10.10.10.219 DST=10.10.10.221 LEN=52 PROTO=TCP SPT=40000 DPT=22 WINDOW=501 RES=0x00 ACK URGP=0";
+        let burst_in: Vec<(u64, &str)> = (0..100).map(|i| (4000 + i, burst_line)).collect();
+        let got = evs(&cfg, &burst_in);
+        assert!(
+            got.iter().any(|(r, l, k)| *r == "internal-stale-burst" && *l == 3 && k == "10.10.10.219"),
+            "100 non-SYN drops in 5m must raise DEFCON 3 internal-stale-burst"
+        );
+        assert!(
+            !got.iter().any(|(r, _, _)| *r == "internal-blocked"),
+            "pure ACK burst must not raise DEFCON 2 internal-blocked"
+        );
+
+        // 7. Forged kernel FWD-DROP lines from a container -> log-forgery (DEFCON 2) ONLY
+        let forged = [
+            (5000, "2026-12-10T14:51:00+00:00 www kernel: FWD-DROP: IN=incusbr0 OUT=wg0 MAC=10:66:6a:00:00:01:10:66:6a:00:00:02:08:00 SRC=10.10.10.224 DST=10.20.0.2 LEN=96 PROTO=TCP SPT=22 DPT=40130 WINDOW=501 RES=0x00 ACK PSH URGP=0"),
+            (5001, "2026-12-10T14:51:01+00:00 www kernel: FWD-DROP: IN=incusbr0 OUT=wg0 MAC=10:66:6a:00:00:01:10:66:6a:00:00:02:08:00 SRC=10.10.10.224 DST=10.20.0.2 LEN=60 PROTO=TCP SPT=54321 DPT=22 WINDOW=64240 RES=0x00 SYN URGP=0"),
+        ];
+        let got = evs(&cfg, &forged);
+        assert_eq!(
+            got,
+            vec![
+                ("log-forgery", 2, "www:kernel".to_string()),
+                ("log-forgery", 2, "www:kernel".to_string()),
+            ],
+            "forged kernel lines must raise log-forgery only: {got:?}"
+        );
+    }
+
+    #[test]
+    fn v087_tarssh_activity_and_forgery() {
+        let cfg = Config { host_name: "irc".into(), ..cfg_lab() };
+        let mut r = Rules::new(&cfg);
+        let mut out = Vec::new();
+        for (now, line) in [
+            (1000, "2026-12-12T12:00:00+00:00 tarpit tarssh: CLOSE host=203.0.113.10 port=40001 laddr=10.10.20.225 lport=22 time=252.400 bytes=800 reason=eof"),
+            (1001, "2026-12-12T12:00:01+00:00 www tarssh: CLOSE host=203.0.113.10 port=40002 laddr=10.10.20.225 lport=22 time=1.000 bytes=10 reason=forged"),
+            (1002, "2026-12-12T12:00:02+00:00 tarpit systemd:  tarpit.service: Failed with result 'exit-code'."),
+        ] {
+            r.process(line, now, &mut out);
+        }
+        r.due(u64::MAX, &mut out);
+        let got: Vec<(&str, u8, &str)> = out.iter().map(|e| (e.rule, e.level, e.key.as_str())).collect();
+        assert_eq!(
+            got,
+            vec![
+                ("tarpit-activity", 5, "tarpit"),
+                ("log-forgery", 2, "www:tarssh"),
+                ("service-failed", 3, "tarpit:tarpit.service"),
+            ],
+            "unexpected tarssh events: {got:?}"
+        );
     }
 
 }

@@ -1,0 +1,12 @@
+[Unit]
+Description=vanityhost: this period's tarpit ports (container listeners, then the firewall's set)
+After=nftables.service incus.service
+Wants=incus.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/vh-tarpit-rotate
+UMask=0027
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes

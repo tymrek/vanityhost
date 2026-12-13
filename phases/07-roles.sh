@@ -890,12 +890,69 @@ mrole_resolver() {
   fi
 }
 
+# C MODE NET IP [VERIFY_UNITS...]: temporary backnet DHCP provisioning for manifest roles
+# that have no apt proxy and no live DNS/egress (e.g., rebuild-only decoys on honeynet),
+# mirroring honey_net(). Only called when at least one required package is missing.
+mrole_provision_net() {
+  local c=$1 mode=$2 net=$3 ip=$4 i u
+  shift 4
+  if [[ $mode == provision ]]; then
+    for u in "$@"; do
+      if ct_x "$c" systemctl is-enabled --quiet "$u" 2>/dev/null; then
+        ct_x "$c" systemctl disable --now --quiet "$u" || true
+      fi
+    done
+    [[ $(ct_state "$c") != RUNNING ]] || incus stop "$c" >/dev/null
+    [[ -n $(incus config device get "$c" eth0 type 2>/dev/null || true) ]] || incus config device override "$c" eth0 >/dev/null
+    incus config device set "$c" eth0 "network=$VH_BACKNET_BRIDGE" "ipv4.address=" "security.mac_filtering=false" "security.ipv4_filtering=false" ||
+      { incus start "$c" >/dev/null 2>&1 || true; fail "$c: could not move eth0 to $VH_BACKNET_BRIDGE for provisioning"; }
+    changed "$c: eth0 on $VH_BACKNET_BRIDGE (DHCP) to install packages"
+    incus start "$c" >/dev/null
+    for ((i = 0; i < 60; i++)); do
+      ct_x "$c" sh -c "ip -4 route | grep -q '^default'" 2>/dev/null && break
+      sleep 1
+    done
+    ct_x "$c" systemctl is-system-running --wait >/dev/null 2>&1 || true
+    # If mrole_resolver already stripped nameservers on a previous run, point at backnet DNS briefly.
+    if ! ct_x "$c" grep -qE '^[[:space:]]*nameserver[[:space:]]' /etc/resolv.conf 2>/dev/null; then
+      local bns
+      bns=$(incus network get "$VH_BACKNET_BRIDGE" ipv4.address 2>/dev/null | cut -d/ -f1)
+      [[ $bns =~ ^[0-9.]+$ ]] && ct_x "$c" sh -c "printf 'nameserver %s\n' \"\$1\" > /etc/resolv.conf" sh "$bns"
+    fi
+  else
+    [[ $(ct_state "$c") != RUNNING ]] || incus stop "$c" >/dev/null
+    incus config device set "$c" eth0 "network=$net" "ipv4.address=$ip" ||
+      fail "$c: could not move eth0 back to $net at $ip (container left stopped)"
+    changed "$c: eth0 back on $net at $ip"
+    ct_nic_filter "$c" eth0
+    incus start "$c" >/dev/null
+    for ((i = 0; i < 60; i++)); do
+      ct_x "$c" sh -c "ip -4 -o addr show dev eth0 | grep -q ' $ip/'" 2>/dev/null && break
+      sleep 1
+    done
+    ct_x "$c" sh -c "ip -4 -o addr show dev eth0 | grep -q ' $ip/'" 2>/dev/null ||
+      fail "$c: no $ip on eth0 after returning to $net"
+    ct_x "$c" systemctl is-system-running --wait >/dev/null 2>&1 || true
+  fi
+}
+
 mrole_unit() { # ROLE UNIT
-  local r=$1 c=$2 k a b d e f g first=1 units=0 rsy=0 path mode net0="" dns=0
-  local -a st
+  local r=$1 c=$2 k a b d e f g first=1 units=0 rsy=0 jrn=0 path mode net0="" ip0="" dns=0 proxy_on=0
+  local -a st mpkgs=() vunits=()
   mapfile -t st < <(MSTEPS unit "$c") || fail "lib/mroles.py: no plan for $c"
   [[ ${#st[@]} -gt 0 ]] || fail "lib/mroles.py: empty plan for $c"
   local img=$VH_INCUS_IMAGE line
+  # Pre-scan resolver/proxy/pkg/verify so isolated roles (no proxy, no live DNS/egress) can
+  # install missing base/role packages via temporary backnet DHCP before common_ct runs.
+  for line in "${st[@]}"; do
+    IFS=$'\t' read -r k a _ <<<"$line"
+    case $k in
+      proxy) proxy_on=$a ;;
+      resolver) dns=$a ;;
+      pkg) local -a _pk; IFS=$'\t' read -r -a _pk <<<"${line#pkg$'\t'}"; mpkgs+=("${_pk[@]}") ;;
+      verify) vunits+=("$a") ;;
+    esac
+  done
   for line in "${st[@]}"; do
     IFS=$'\t' read -r k a b d e f g _ <<<"$line"
     case $k in
@@ -903,7 +960,7 @@ mrole_unit() { # ROLE UNIT
       nic)
         if [[ $first -eq 1 ]]; then
           [[ $a == eth0 ]] || fail "$c: the first NIC must be eth0"
-          VH_INCUS_IMAGE=$img ct_ensure "$c" "$b" "$d"; first=0; net0=$b
+          VH_INCUS_IMAGE=$img ct_ensure "$c" "$b" "$d"; first=0; net0=$b; ip0=$d
         else mrole_nic "$c" "$a" "$b" "$d"; fi ;;
       limit)
         if [[ $(incus config get "$c" "$a" 2>/dev/null || true) == "$b" ]]; then unchanged "$c: $a=$b"
@@ -918,6 +975,17 @@ mrole_unit() { # ROLE UNIT
         # the update path before any package: 52security-only carries Acquire::http::Proxy
         if [[ -f $RENDER/$c/etc/apt/apt.conf.d/52security-only ]]; then
           ct_install_file "$c" "$c" /etc/apt/apt.conf.d/52security-only 0644 || true
+        elif [[ $proxy_on -eq 0 && ( $net0 != "$VH_BACKNET_BRIDGE" || $dns -eq 0 ) ]]; then
+          local p missing=()
+          for p in rsyslog logrotate "${mpkgs[@]}"; do
+            # shellcheck disable=SC2016  # ${Status} is dpkg-query's format
+            ct_x "$c" dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'install ok installed' || missing+=("$p")
+          done
+          if [[ ${#missing[@]} -gt 0 ]]; then
+            mrole_provision_net "$c" provision "$net0" "$ip0" "${vunits[@]}"
+            ct_pkg "$c" "${missing[@]}" || true
+            mrole_provision_net "$c" live "$net0" "$ip0" "${vunits[@]}"
+          fi
         fi
         common_ct "$c" "$c"; rsy=$RSYSLOG_CHANGED
         for t in apt-daily.timer apt-daily-upgrade.timer; do   # the host drives updates (12-updates)
@@ -949,11 +1017,13 @@ mrole_unit() { # ROLE UNIT
     if ct_install_file "$c" "$c" "$path" "$mode"; then
       case $path in
         /etc/systemd/system/*) units=1 ;;
+        /etc/systemd/journald.conf.d/*) jrn=1 ;;
         /etc/rsyslog.d/*) rsy=1 ;;
       esac
     fi
   done 3< "$RENDER/MANIFEST.tsv"
   [[ $units -eq 0 ]] || { ct_x "$c" systemctl daemon-reload; changed "$c: systemd daemon-reload"; }
+  [[ $jrn -eq 0 ]] || { ct_x "$c" systemctl restart systemd-journald; changed "$c: systemd-journald restarted"; }
   [[ $rsy -eq 0 ]] || ct_rsyslog_apply "$c" /etc/rsyslog.d/50-forward.conf
   for line in "${st[@]}"; do
     IFS=$'\t' read -r k a b <<<"$line"

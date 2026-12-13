@@ -92,7 +92,12 @@ public honeypot is for the internet.
 ## internal-blocked
 
 **Fires:** the bridge isolation table dropped a **unicast** packet between containers
-(`FWD-DROP` with a container source): DEFCON 2. Since 0.6.0 also: a container sent the
+(`FWD-DROP` with a container source): DEFCON 2. Since 0.8.6, for TCP this fires only on
+new connection attempts (`SYN` without `ACK`, `SYN`+ECN), malformed `SYN+FIN`/`SYN+RST`,
+or TCP NULL scans (missing flags); non-SYN late packets (`ACK`/`PSH`/`FIN`/`RST`, e.g.
+after an Incus snapshot freeze) score DEFCON 5 [internal-stale](#internal-stale) and
+escalate to DEFCON 3 [internal-stale-burst](#internal-stale-burst) on high volume. UDP,
+ICMP, and other non-TCP protocols stay DEFCON 2. Since 0.6.0 also: a container sent the
 **host itself** something other than DHCP and DNS (the input chain, SR-09), and any IPv6
 link-local source (the bridges have no IPv6, so only a container can send one: SR-18), and
 since 0.7.1 any IPv6 source that came in on a container bridge or one of its veth ports, a
@@ -101,11 +106,15 @@ From a WireGuard source (a peer on a host port other than SSH) it is DEFCON 3.
 Multicast and broadcast never count (dropped unlogged).
 **Means:** a container tried to reach another container (or port) it may not — lateral
 movement, or a misconfiguration (a new service talking to another without a rule).
-**Do:** `scopelog` / logmon's `irc/kernel.log`: source, destination, port. A known new
-dependency between roles: that is a design change (a rule in `bridge isolate`, phase 03),
-✅. Unknown: inspect the source container (`incus exec <c> -- ss -tnp`, its processes, its
-recent package changes). Doctrine: after a few weeks with no false positives this becomes
-DEFCON 1.
+**Do:** Check **SPT, DPT, and TCP flags** in `scopelog` / logmon's `irc/kernel.log`:
+- A container freeze, Incus snapshot, or long stall produces non-SYN drops (`SPT=22`, `ACK PSH`,
+  no `SYN`) — those are now `internal-stale` (DEFCON 5) on defcon ≥ 0.8.6 (and benign on older
+  defcon releases).
+- A genuine `SYN` (without `ACK`), malformed `SYN+FIN`/`SYN+RST`, TCP NULL scan, or UDP/ICMP drop
+  is a new connection attempt: if it is a known new dependency between roles, that is a design
+  change (a rule in `bridge isolate`, phase 03), ✅. Unknown: inspect the source container
+  (`incus exec <c> -- ss -tnp`, its processes, its recent package changes). Doctrine: after a few
+  weeks with no false positives this becomes DEFCON 1.
 
 ## canary-egress
 
@@ -586,7 +595,9 @@ stopped it.
 **Fires:** defcon received **no log line at all** for `silence_minutes` (15).
 **Do:** logmon's rsyslog: `incus exec logmon -- systemctl status rsyslog`, its listener
 (`ss -ltn 'sport = :514'`), disk space in logmon. Everything going quiet at once is either
-logmon's receiver or the network between the bridges.
+logmon's receiver or the network between the bridges. Once `logmon`'s rsyslog is back up,
+senders retry every `resume_interval_s` (default 2 s, capped at `resume_interval_max_s` = 30 s)
+and flush their disk-assisted queue (`queue_max_disk = "100m"`).
 
 ## dns-primary-down
 
@@ -605,6 +616,17 @@ A `defcon: counted DEFCON <level> <rule> key <key> (xN, incident open | suppress
 ---
 
 # DEFCON 3
+
+## internal-stale-burst
+
+**Fires (DEFCON 3, defcon ≥ 0.8.6):** ≥ `internal_stale_per_ip_5m` (default `100`) non-SYN TCP
+`FWD-DROP` packets from a single container or internal source within 5 minutes.
+**Means:** Either a stealth TCP `ACK`/`FIN`/`RST` scan from a compromised container, or a large
+number of stuck/dropped TCP sessions after a prolonged freeze or network disruption.
+**Do:** Inspect `scopelog` / `irc/kernel.log` for the source IP, `SPT`/`DPT` distribution, and TCP
+flags. A handful of server ports (`SPT=22`) sending to a few known workstation ephemeral ports right
+after a snapshot or container pause is benign session teardown; fanning across many destination IPs
+or sequential destination ports (`DPT=1..1024`) is an internal scan — treat as container compromise.
 
 ## telescope-surge
 
@@ -719,6 +741,12 @@ Nothing to do; it's what the honeypot is for.
 # DEFCON 4 and 5
 
 Not paged; in the hourly summaries and the nightly digest. Look only if a trend is odd.
+
+## internal-stale
+Non-SYN TCP `FWD-DROP` packet (`ACK`/`PSH`/`FIN`/`RST` without `SYN`, or clean `ACK SYN`) from a
+container or internal source (DEFCON 5, defcon ≥ 0.8.6): typically a late packet on an already-closed
+session after an Incus snapshot freeze or container pause. Counted in summaries/digest only; high
+volume escalates to [internal-stale-burst](#internal-stale-burst) (DEFCON 3).
 
 ## scanner
 200+ telescope hits from one address in 10 min (DEFCON 4).
@@ -1038,3 +1066,70 @@ sudo only for the six read-only viewers ([sysop.md](sysop.md#the-viewer-user-and
 ## ircbot-activity
 
 **Fires (DEFCON 5):** Hourly `STATS` from `ircbot` and `FETCH-OK` from `ircbot-fetch` (normal activity counters for `vh-digest`).
+
+# Tarpit
+
+*(Last updated: 2026-12-12T22:53:00-05:00.)*
+
+## tarpit-activity
+
+**Event:** `tarssh` `--log-format kv` lines (`START`, `CLOSE`, `STATS`, `SANDBOX`; `ACCEPT` is dropped locally by `40-tarpit-journal.conf`) from the
+`tarpit` container on `honeynet`, forwarded to `logmon` via `imjournal` after per-unit `LogRateLimitBurst=100/10s`.
+
+**Severity:** **DEFCON 5** (normal; never pages and never batches). A tarpit is expected to
+attract unsolicited SSH scanners continuously; its output is summarized once a day by
+`vh-digest` (clients trapped, longest trapped time, and top source prefix/ASN if present).
+A `tarssh` line from any sender other than the `tarpit` container is rejected as a forgery
+(`log-forgery`, **DEFCON 2**, `defcon >= 0.8.7`).
+
+**Do:** nothing. Check the morning digest or `incus exec logmon -- tail -n 50 /var/log/remote/tarpit/*.log`
+only out of curiosity.
+
+## tarpit-flood
+
+**Event:** `tarssh` reaches `max_clients` (default `1024`) under a sustained scanner wave
+(`ACCEPT ... n=1024/1024`), or the host's conntrack table or `logmon` log volume rises
+sharply from tarpit connections.
+
+**Severity:** **DEFCON 5** (no page from tarpit traffic itself; if log volume threatens disk
+space, `13-disk` alerts independently).
+
+**Do:**
+
+1. Confirm the container is bounded and healthy:
+   `incus info tarpit` and `incus exec tarpit -- systemctl status tarpit.service`.
+   `tarssh` refuses connections above `max_clients` and stays inside its `128MiB` / `1 CPU` /
+   `64 processes` container limits, so a flood cannot starve other roles.
+2. Check host conntrack usage (`sysctl net.netfilter.nf_conntrack_count net.netfilter.nf_conntrack_max`),
+   journald rate-limit suppression (`incus exec tarpit -- journalctl -u systemd-journald | grep Suppressed`),
+   and `logmon` disk (`incus exec logmon -- du -sh /var/log/remote/tarpit`). `zz-tarpit-no-syslog-bypass.conf`
+   + `40-tarpit-journal.conf` ensure `LogRateLimitBurst=100/10s` caps `logmon` intake directly while
+   `heartbeat`, `auth`, and `systemd` alerts stay unthrottled.
+3. If a single scanner prefix is saturating `max_clients` or log volume, either leave it
+   capped (the default `max_clients = 1024` is safe) or lower `roles.tarpit.max_clients` in
+   `config.toml` and re-apply `phases/07-roles.sh`. Never disable `honeynet` isolation.
+
+## tarpit-crash-loop
+
+**Event:** `tarpit.service` fails or enters a restart loop (`tarpit.service: Failed with result ...`
+from `systemd` in `tarpit`, hitting `StartLimitBurst=5` in `120s`).
+
+**Severity:** **DEFCON 3** (notable, batched — never a page; the tarpit is non-critical,
+and a crash loop is worth investigating at leisure).
+
+**Do:**
+
+1. Inspect the container journal:
+   `incus exec tarpit -- journalctl -u tarpit.service -n 50 --no-pager`.
+2. Common causes:
+   - Missing or malformed `/etc/tarpit/ports.json` (re-run `tools/tarpit-ports` or
+     `phases/07-roles.sh`).
+   - Binary hash mismatch or missing `/usr/local/bin/tarssh` (`sha256sum` against the pin in
+     `roles/tarpit/manifest.toml`).
+   - Sandbox refusal (`--linux-sandbox strict` Landlock/seccomp): verify the host kernel
+     supports Landlock ABI >= 1 and that `tarpit.service` has
+     `CapabilityBoundingSet=CAP_NET_BIND_SERVICE` and `AmbientCapabilities=CAP_NET_BIND_SERVICE`.
+3. Confirm no egress escape occurred (`scopelog` / `HONEY-OUT:` / `HONEY-IN:`). If `HONEY-OUT`
+   or `HONEY-IN` fired alongside the crash, treat the container as compromised and rebuild it
+   (`kind = "decoy"`, stateless).
+

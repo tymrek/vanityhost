@@ -23,8 +23,8 @@ and [CHANGELOG.md](CHANGELOG.md).
   per-install neutrality (`tools/new-config`) so no two installs share names, ranges, ports, or
   decoy fingerprints.
 - **Monitoring & operations:** `defcon` (DEFCON 1–5 scoring with source-bound rules, persistent
-  tail offsets, and runbook links on every alert), `clusterwatch` (live workstation viewer GUI
-  for Linux and Windows), `vh-digest` (daily summary puller with optional LLM voice styles),
+  tail offsets, and runbook links on every alert), [YaLt](https://github.com/tymrek/YaLt) (formerly `clusterwatch`, live workstation viewer
+  GUI for Linux and Windows), `vh-digest` (daily summary puller with optional LLM voice styles),
   off-box age-sealed backups (`11-backup`, `vh-backup` with pinned `restic` + S3 object lock,
   `phases/restore.sh`), host-driven container security updates (`12-updates`), and growth-aware
   disk alerting (`13-disk`).
@@ -38,7 +38,7 @@ and [CHANGELOG.md](CHANGELOG.md).
 - **Addressing:** a routed public IPv4 block (e.g. a `/29` — examples use `198.51.100.216/29`).
   Single-IP mode is planned ([docs/ROADMAP.md](docs/ROADMAP.md)).
 - **Workstation:** WireGuard, OpenSSH, Python ≥ 3.11 (for `vh-digest` and `vh-backup`), and
-  Rust stable (for building `components/defcon` and `components/clusterwatch`).
+  Rust stable (for building `components/defcon`; YaLt is installed from a pinned release via `tools/install-yalt.sh`).
 
 ---
 
@@ -77,9 +77,9 @@ Full instructions and per-phase reference: [docs/install.md](docs/install.md).
 | [docs/architecture.md](docs/architecture.md) | System diagram, container roles, log/alert flow, install flow |
 | [docs/install.md](docs/install.md) | Fresh install, confirm sequence, phases `01`–`14`, `vh-backup` puller |
 | [docs/security.md](docs/security.md) | Current security posture, trust boundaries, controls, DEFCON doctrine |
-| [docs/sysop.md](docs/sysop.md) | Day-to-day operations: `clusterwatch`, `vh-view`, backup/restore, `auditd`/AIDE |
+| [docs/sysop.md](docs/sysop.md) | Day-to-day operations: `yalt` (formerly `clusterwatch`), `vh-view`, backup/restore, `auditd`/AIDE |
 | [docs/runbook.md](docs/runbook.md) | Alert-by-alert response procedures (linked directly from `defcon` alerts) |
-| [docs/config-reference.md](docs/config-reference.md) | Complete key reference for `config.toml`, `clusterwatch`, `vh-digest`, `vh-backup` |
+| [docs/config-reference.md](docs/config-reference.md) | Complete key reference for `config.toml`, `yalt`/`clusterwatch`, `vh-digest`, `vh-backup` |
 | [docs/cheatsheet.md](docs/cheatsheet.md) | Everyday host, viewer, backup, and test commands |
 | [docs/troubleshooting.md](docs/troubleshooting.md) | Symptom → check → fix table |
 | [docs/migration.md](docs/migration.md) | Moving a customer site (P1 cutover) or migrating a host to new hardware |
@@ -100,7 +100,7 @@ Full instructions and per-phase reference: [docs/install.md](docs/install.md).
 | `lib/` | Config validator (`config.py`), template renderer (`render.py`), role framework (`roles.py`, `mroles.py`), SSH key validator (`sshkeys.py`) |
 | `templates/` | Templates for the host and built-in containers (`common/`, `host/`, `logmon/`, `www/`, `ns/`, `znc/`, `canary/`, `honey/`, `updates/`) |
 | `roles/` | Manifest-driven role skeleton (`_template/`) and roles |
-| `components/` | Rust (`defcon`, `clusterwatch`) and Python (`backup`, `digest`) components |
+| `components/` | Rust (`defcon`; legacy `clusterwatch` pending removal once YaLt is pinned) and Python (`backup`, `digest`) components |
 | `tests/` | Passive self-tests (`tests/passive/`), active red-team checks (`tests/active/`), coverage harness (`tests/coverage/`) |
 | `tools/` | `new-config`, `new-role`, `build-defcon.sh`, `check-private.py`, `security-gate.sh`, `role-rule-samples.py`, test suites |
 | `lab/` | VirtualBox lab VM harness, route guard, and phase integration tests |

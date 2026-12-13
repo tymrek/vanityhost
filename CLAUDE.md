@@ -34,20 +34,16 @@ Read `docs/STATUS.md` first at the start of every session.
     isolation), deadman, host-silence (heartbeats), log-management (caps, DNS flood),
     viewers, clusterwatch.
   - `CHEATSHEET.md` and the reference PDF (file name in `docs/private/`) — operations reference incl. gotchas.
-- Components already written (Rust): defcon 0.8.0 (`components/defcon` in this repo since
+- Components already written (Rust): defcon 0.8.7 (`components/defcon` in this repo since
   2026-12-03; 0.4 added the dnscheck
   rules, 0.4.1 the DEFCON doctrine and no built-in trusted list, 0.4.2 runbook anchors in
-  every alert, 0.4.3 rate-limited `counted` lines for repeats that page nobody, 0.4.4 the backup rules, 0.4.5 Debian 13's `sshd-session` (before it, real logins on Debian 13 raised nothing), 0.5.0 persistent tail positions, expected accounts and disk alerting with self-clearing disk incidents (13-disk), 0.5.1 the container-update rules (12-updates); 0.6.0 the security-review rules (groups, passwords, su, unexpected sudo, vh-view, HONEY-IN, the rename guard `unknown-log-program`); 0.7.0 file integrity and SR-08 (auditd records, change windows, AIDE, systemd/Incus/WireGuard/segfault/clock rules, backup-pull exit status); 0.7.1 the 2026-12-09 verification fixes (vh-view allowlist, su -l, gpasswd -M/-A, privileged GIDs, chsh, host-scoped ignores, IPv6 from a container bridge); 0.8.0 the role framework's rules (`pin-stale` from vh-ct-update's PIN-STALE, `bot-egress` from `BOT-OUT:`) and kernel (firewall) lines accepted only from the host (released 2026-12-10, aba5f35); production still runs 0.4.0 until the canary-defcon fix set (installing 0.6.0 since 2026-12-04) is applied; `fixes/2026-12-04-security` follows it),
-  clusterwatch 0.1.11 (0.1.10: StrictHostKeyChecking=yes and a quoted key path, SR-24; 0.1.11: neon's Windows build (wgpu), reconnect dedupe, Digest tab, the `sha2` crate for the digest hash; Rust >= 1.88)
-  (`components/clusterwatch` in this repo: six tabs incl. DNS, line/text selection to
-  CLIPBOARD and X PRIMARY, no-wrap wide lines, red tabs cleared once viewed, URLs
-  underlined with right-click open/copy, sticky follow and keyboard scrolling; all site
-  values from a config file, real one git-ignored; `--check` (OK/QUIET/FAIL) for tests); Python: `logmon-digest`, `logmon-deadman`; bash viewers incl.
+  every alert, 0.4.3 rate-limited `counted` lines for repeats that page nobody, 0.4.4 the backup rules, 0.4.5 Debian 13's `sshd-session` (before it, real logins on Debian 13 raised nothing), 0.5.0 persistent tail positions, expected accounts and disk alerting with self-clearing disk incidents (13-disk), 0.5.1 the container-update rules (12-updates); 0.6.0 the security-review rules (groups, passwords, su, unexpected sudo, vh-view, HONEY-IN, the rename guard `unknown-log-program`); 0.7.0 file integrity and SR-08 (auditd records, change windows, AIDE, systemd/Incus/WireGuard/segfault/clock rules, backup-pull exit status); 0.7.1 the 2026-12-09 verification fixes (vh-view allowlist, su -l, gpasswd -M/-A, privileged GIDs, chsh, host-scoped ignores, IPv6 from a container bridge); 0.8.0 the role framework's rules (`pin-stale` from vh-ct-update's PIN-STALE, `bot-egress` from `BOT-OUT:`) and kernel (firewall) lines accepted only from the host (released 2026-12-10, aba5f35); 0.8.1–0.8.3 `[program_sources]` sender bindings and `log-forgery` (DEFCON 2); 0.8.6 SYN-only TCP `FWD-DROP` classification (`internal-stale` / `internal-stale-burst`) and `serde` 1.0.230 (0.8.4 and 0.8.5 are parked builds on `neon/integration` not contained in 0.8.6); 0.8.7 `tarssh` source-bound `tarpit-activity` (DEFCON 5) + `tarpit.service` watch (DEFCON 3); production still runs 0.4.0 until the canary-defcon fix set is applied),
+  YaLt (formerly `clusterwatch`, moved to standalone `tymrek/YaLt` v0.2.0 in `tools/install-yalt.sh`, `components/clusterwatch` removed with history kept in git); Python: `logmon-digest`, `logmon-deadman`; bash viewers incl.
   `dnscheck` (`fixes/2026-11-30-*`). Every source tarball is kept in `~/cluster_docs`.
 - `~/Rust/defcon` and `~/Rust/clusterwatch` are local git repositories (no remote), their
   history rebuilt from those tarballs, one tagged commit per release; both are now frozen:
-  the current sources are `components/defcon` and `components/clusterwatch` here (subtree
-  imports with scrubbed history). Build defcon with `tools/build-defcon.sh`
+  the current defcon source is `components/defcon` here (subtree import with scrubbed history),
+  and the viewer client moved to `tymrek/YaLt`. Build defcon with `tools/build-defcon.sh`
   (from a clean commit; pins the sha256 in private.toml). Update scripts must not move or
   delete the source directory: that would take `.git` with it.
 - Snapshots: `clustersnap` on crash writes `~/cluster_docs/configs/<date>/`; use the newest
@@ -138,3 +134,4 @@ config.example.toml  preflight.sh  phases/  templates/  components/  tests/  doc
 - An authoritative-only DNS host open to the world gets used for reflection: firewall it to
   its secondaries, and don't log every query.
 - Prebuilt Rust binaries from newer distros may need a newer glibc than the target has.
+- Uncommitted work in a `/tmp` scratchpad worktree is lost when the worktree goes; commit to a branch before leaving a session (`code/rsyslog-resume`'s `resumeInterval`, lost 2026-12).
