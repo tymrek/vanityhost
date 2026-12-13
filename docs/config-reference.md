@@ -566,6 +566,8 @@ Disabled by default (`[roles.ircbot].enabled = false`).
 
 ## roles-tarpit
 
+*(Last updated: 2026-12-12T22:53:00-05:00.)*
+
 Optional SSH tarpit decoy (`roles/tarpit/manifest.toml`, `kind = "decoy"`). Runs the pinned
 `tarssh` binary (`v0.7.6-vh.1`, built by `tools/build-tarssh.sh`) in a single container on `honeynet` with no NAT, no egress,
 no DNS to the host (`SR-16`), no backup, `rebuild-only` apt strategy, strict systemd

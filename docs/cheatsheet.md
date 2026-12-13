@@ -123,6 +123,8 @@ only these, through vh-view).
 
 ### tarpit
 
+*(Last updated: 2026-12-12T22:53:00-05:00.)*
+
 | Command | What it does |
 |---|---|
 | `python3 -I tools/tarpit-ports -c config.toml --date YYYY-MM-DD` | preview this period's fixed + rotating tarpit ports (JSON) |

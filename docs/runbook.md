@@ -1069,16 +1069,18 @@ sudo only for the six read-only viewers ([sysop.md](sysop.md#the-viewer-user-and
 
 # Tarpit
 
+*(Last updated: 2026-12-12T22:53:00-05:00.)*
+
 ## tarpit-activity
 
-**Event:** `tarssh` `--log-format kv` lines (`START`, `ACCEPT`, `CLOSE`, `STATS`) from the
-`tarpit` container on `honeynet`, forwarded to `logmon`.
+**Event:** `tarssh` `--log-format kv` lines (`START`, `CLOSE`, `STATS`, `SANDBOX`; `ACCEPT` is dropped locally by `40-tarpit-journal.conf`) from the
+`tarpit` container on `honeynet`, forwarded to `logmon` via `imjournal` after per-unit `LogRateLimitBurst=100/10s`.
 
 **Severity:** **DEFCON 5** (normal; never pages and never batches). A tarpit is expected to
 attract unsolicited SSH scanners continuously; its output is summarized once a day by
 `vh-digest` (clients trapped, longest trapped time, and top source prefix/ASN if present).
 A `tarssh` line from any sender other than the `tarpit` container is rejected as a forgery
-(`unknown-log-program`, DEFCON 3).
+(`log-forgery`, **DEFCON 2**, `defcon >= 0.8.7`).
 
 **Do:** nothing. Check the morning digest or `incus exec logmon -- tail -n 50 /var/log/remote/tarpit/*.log`
 only out of curiosity.
@@ -1098,8 +1100,11 @@ space, `13-disk` alerts independently).
    `incus info tarpit` and `incus exec tarpit -- systemctl status tarpit.service`.
    `tarssh` refuses connections above `max_clients` and stays inside its `128MiB` / `1 CPU` /
    `64 processes` container limits, so a flood cannot starve other roles.
-2. Check host conntrack usage (`sysctl net.netfilter.nf_conntrack_count net.netfilter.nf_conntrack_max`)
-   and `logmon` disk (`incus exec logmon -- du -sh /var/log/remote/tarpit`).
+2. Check host conntrack usage (`sysctl net.netfilter.nf_conntrack_count net.netfilter.nf_conntrack_max`),
+   journald rate-limit suppression (`incus exec tarpit -- journalctl -u systemd-journald | grep Suppressed`),
+   and `logmon` disk (`incus exec logmon -- du -sh /var/log/remote/tarpit`). `zz-tarpit-no-syslog-bypass.conf`
+   + `40-tarpit-journal.conf` ensure `LogRateLimitBurst=100/10s` caps `logmon` intake directly while
+   `heartbeat`, `auth`, and `systemd` alerts stay unthrottled.
 3. If a single scanner prefix is saturating `max_clients` or log volume, either leave it
    capped (the default `max_clients = 1024` is safe) or lower `roles.tarpit.max_clients` in
    `config.toml` and re-apply `phases/07-roles.sh`. Never disable `honeynet` isolation.
