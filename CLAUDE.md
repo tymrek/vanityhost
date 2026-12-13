@@ -6,6 +6,23 @@ Owner: see `AUTHORS`. Use standard technical terms; don't simplify.
 Real names, addresses and paths for the production cluster: git-ignored `private.toml` and
 `docs/private/production.md`.
 
+## Where things live (authoritative doc map)
+
+Read `docs/STATUS.md` first at the start of every session.
+
+| File | Authoritative for |
+|---|---|
+| `CLAUDE.md` | Session entry point, safety rules, gotchas, and doc map |
+| `docs/STATUS.md` | Current one-page handoff: state, live branches/worktrees, open items, next steps (update after every change) |
+| `docs/DECISIONS.md` | Append-only decision log (1–50+, `R1`–`R10`); supersede by number, never edit past entries |
+| `docs/HISTORY.md` | Chronological round-by-round narrative of completed work (archive of old `STATUS.md`) |
+| `docs/ROADMAP.md` | Core finish line and milestones (`M0`–`M3`, `P1`–`P2`, release track) |
+| `docs/runbook.md` | Alert-by-alert response procedures (anchor targets for every `defcon` alert and rollback event) |
+| `docs/security.md` · `docs/security-review.md` · `docs/security-review-results.md` | Threat model, security layers, pre-go-live review plan, and verification results (`SR-01`–`SR-37`) |
+| `docs/role-developer-guide.md` | Packaging and hardening single- and multi-container manifest roles (`roles/`) |
+| `docs/install.md` · `docs/sysop.md` · `docs/config-reference.md` · `docs/cheatsheet.md` | Operator install, day-to-day operations, full config schema, and everyday commands |
+| `.prompts/parking-lot.md` | Parked work and out-of-scope ideas (not touched until promoted by the operator) |
+
 ## Reference: the as-built system this generalises
 
 - `~/cluster_docs/` — the source of truth for how things are actually built:
