@@ -12,8 +12,8 @@ the lab VM from a `clean` snapshot, with one config file and no manual steps.
 
 Decided 2026-12-12T18:06-05:00 (tarpit included 2026-12-12T18:11-05:00; `ircbot` and `panel` parked until core is done, `docs/DECISIONS.md` #48–#50):
 
-1. Settle core branches: `code/rsyslog-resume`, `neon/integration`, `defcon 0.8.3`, `code/tarpit` (lab run, then merge).
-2. Close the open items: lost coverage line `3c-gpasswd-A`; `NoNewPrivileges` vs the lxc generator (operator decision pending); `dhcp-range` and `backnet-snat` fix sets (after `nnp`); canary README lab-test rerun; SR-10.
+1. Settle core branches: `code/rsyslog-resume`, `neon/integration`, `defcon 0.8.3`, `code/tarpit` (lab run, then merge). **Done** (`v0.1` `7434ab9`, `2026-12-12`).
+2. Close core step 2 (`neon/core-2`, `2026-12-13`): `NoNewPrivileges` Option B implemented (Decision 59); tarpit provisioning OOM fixed (`12/12` runs, 0 OOMs); `honey`/`www` `imfile` log floods bounded with counted summaries (`defcon 0.8.8`); `attackcheck` + `defcon 0.8.8` SSH refused-then-accepted false alarm fixed; `3c-gpasswd-A` proved late-not-lost (fixed by `70 s` timeout + `2 s` rsyslog resume backoff). `dhcp-range` and `backnet-snat` are already in `v0.1` — only the production fix sets remain (and do not depend on `NoNewPrivileges`); the `canary-defcon` / `2026-12-04-security` fix-set README `labtest/` re-run lives in `~/cluster_docs/fixes`; SR-10 (off-box dead-man) waits for the always-on puller box.
 3. Integrity (AIDE) installer side, after the lab measurements.
 4. Prove recovery: lab case 8 (DEFCON 1 rebuild), YubiKey and paper-key restores, `age-plugin-yubikey` `0.6.x` re-evaluation (after `2026-12-17`).
 5. Final M1 acceptance from `clean` on `v0.1` with all of the above, plus the idempotency second run.

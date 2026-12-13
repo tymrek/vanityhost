@@ -20,8 +20,57 @@ echo "FWD-DROP:  $(journalctl -k --since "$M min ago" -g FWD-DROP  -o cat 2>/dev
 echo "HONEY-OUT: $(journalctl -k --since "$M min ago" -g HONEY-OUT -o cat 2>/dev/null | wc -l)   (should be 0)"
 echo "DNS to ns blocked (non-HE port 53): $(journalctl -k --since "$M min ago" -g 'FWD-DROP.*DPT=53 ' -o cat 2>/dev/null | wc -l)   (logged at most 10/s)"
 echo; echo "--- SSH ---"
-s=$(journalctl -u ssh --since "$M min ago" -o cat 2>/dev/null | grep -cE 'Failed|Invalid')
-echo "failed/invalid logins: $s   (should be 0)"
+s=$(journalctl -u ssh --since "$M min ago" -o short-iso --no-pager 2>/dev/null | python3 -I -c '
+import re, sys
+
+MAX_LINES = 50000
+MAX_KEYS = 10000
+RE_PID = re.compile(r"\bsshd(?:-(?:session|auth))?\[(\d+)\]:\s*(.*)$")
+RE_CONN = re.compile(r"\b(?:from\s+)?(\d{1,3}(?:\.\d{1,3}){3}|[0-9a-fA-F:]+:[0-9a-fA-F:]+)\s+port\s+(\d+)\b")
+
+accepted = set()
+pubkey_failed = set()
+hard_failed = set()
+overflow = 0
+
+def add_bounded(bucket, key):
+    global overflow
+    if key in bucket:
+        return
+    if len(pubkey_failed) + len(hard_failed) < MAX_KEYS:
+        bucket.add(key)
+    else:
+        overflow += 1
+
+for lineno, raw in enumerate(sys.stdin, 1):
+    if lineno > MAX_LINES:
+        overflow += 1
+        break
+    m_pid = RE_PID.search(raw)
+    msg = m_pid.group(2) if m_pid else raw.strip()
+    m_conn = RE_CONN.search(msg)
+    if m_conn:
+        key = ("conn", m_conn.group(1), m_conn.group(2))
+    elif m_pid:
+        key = ("pid", m_pid.group(1))
+    else:
+        key = ("line", lineno)
+    if msg.startswith("Accepted "):
+        if len(accepted) < MAX_KEYS:
+            accepted.add(key)
+    elif (msg.startswith("Invalid user ")
+          or msg.startswith("Failed password ")
+          or (msg.startswith("Failed publickey ") and "invalid user" in msg)
+          or "not allowed because" in msg
+          or "maximum authentication attempts" in msg):
+        add_bounded(hard_failed, key)
+    elif (msg.startswith("Failed ")
+          or "authenticating user" in msg):
+        add_bounded(pubkey_failed, key)
+
+print(len(hard_failed | (pubkey_failed - accepted)) + overflow)
+')
+echo "failed/invalid logins: ${s:-0}   (should be 0)"
 echo; echo "--- Disk ---"
 echo "@@{hostname} /: $(df --output=pcent / | tail -n 1 | tr -d ' ') used    logmon archive: $(incus exec --mode=non-interactive @@{ct_logmon} -- du -sh /var/log/remote 2>/dev/null | cut -f1)"
 echo; echo "--- Bandwidth on $IF (@@{ac_sample}-second sample) ---"
