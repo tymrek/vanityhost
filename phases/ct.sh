@@ -75,6 +75,24 @@ ct_nic_filter() {
   done
 }
 
+# C MEMORY: fail closed if the running container's live cgroup memory.max does not match MEMORY
+ct_verify_memory_limit() {
+  local c=$1 want_str=$2 want_bytes have_bytes cg="/sys/fs/cgroup/lxc.payload.$1/memory.max"
+  [[ $(ct_state "$c") == RUNNING ]] || return 0
+  want_bytes=$(python3 -I -c '
+import re, sys
+m = re.fullmatch(r"(\d+)\s*([KMGTP]i?B|[KMGTP]?B)?", sys.argv[1].strip())
+if not m: sys.exit(1)
+n = int(m.group(1))
+u = {"": 1, "B": 1, "KB": 1000, "MB": 1000**2, "GB": 1000**3, "TB": 1000**4,
+     "KiB": 1024, "MiB": 1024**2, "GiB": 1024**3, "TiB": 1024**4}[m.group(2) or ""]
+print(n * u)
+' "$want_str" 2>/dev/null) || fail "$c: cannot parse limits.memory '$want_str'"
+  have_bytes=$(cat "$cg" 2>/dev/null || true)
+  [[ $have_bytes == "$want_bytes" ]] ||
+    fail "$c: live cgroup $cg is '${have_bytes:-missing}', want $want_bytes ($want_str)"
+}
+
 # C MEMORY CPU PROCESSES: Incus resource limits (SR-29: the decoys run code any internet
 # client can feed; one of them must not take the host's memory, CPU or PIDs). Set live.
 ct_limits() {
@@ -85,6 +103,7 @@ ct_limits() {
     if [[ $cur == "$v" ]]; then unchanged "$c: $k=$v"
     else incus config set "$c" "$k=$v" || fail "$c: incus config set $k=$v"; changed "$c: $k '${cur}' -> '$v'"; fi
   done
+  ct_verify_memory_limit "$c" "$2"
 }
 
 ct_pkg() {

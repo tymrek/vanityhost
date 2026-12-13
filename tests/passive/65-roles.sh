@@ -148,7 +148,22 @@ while IFS=$'\x1f' read -r kind role c a b c_ <&3; do   # fd 3: incus exec reads 
       [[ $(incus exec "$c" -- systemctl is-enabled "$a" 2>/dev/null) == masked ]] && ok "$c: $a masked" || bad "$c: $a not masked (container.mask_units)" ;;
     limit)
       v=$(incus config get "$c" "limits.$a" 2>/dev/null)
-      [[ $v == "$b" ]] && ok "$c: limits.$a = $b" || bad "$c: limits.$a = ${v:-unset}, the manifest says $b" ;;
+      if [[ $a == memory ]]; then
+        cg=$(cat "/sys/fs/cgroup/lxc.payload.$c/memory.max" 2>/dev/null || true)
+        want_b=$(python3 -I -c '
+import re, sys
+m = re.fullmatch(r"(\d+)\s*([KMGTP]i?B|[KMGTP]?B)?", sys.argv[1].strip())
+if not m: sys.exit(1)
+u = {"": 1, "B": 1, "KB": 1000, "MB": 1000**2, "GB": 1000**3, "TB": 1000**4,
+     "KiB": 1024, "MiB": 1024**2, "GiB": 1024**3, "TiB": 1024**4}[m.group(2) or ""]
+print(int(m.group(1)) * u)
+' "$b" 2>/dev/null || true)
+        [[ $v == "$b" && -n $want_b && $cg == "$want_b" ]] &&
+          ok "$c: limits.memory = $b (cgroup memory.max = $cg)" ||
+          bad "$c: limits.memory = ${v:-unset}, cgroup memory.max = ${cg:-missing}, want $b (${want_b:-?})"
+      else
+        [[ $v == "$b" ]] && ok "$c: limits.$a = $b" || bad "$c: limits.$a = ${v:-unset}, the manifest says $b"
+      fi ;;
     account)
       e=$(incus exec "$c" -- getent passwd "$a" 2>/dev/null | cut -d: -f6,7)
       [[ $e == "$b:$c_" ]] && ok "$c: account $a ($b, $c_)" || bad "$c: account $a is '${e:-missing}', the manifest says $b:$c_" ;;

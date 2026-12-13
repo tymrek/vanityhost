@@ -331,7 +331,6 @@ role_honey() {
     changed "container $c created from $VH_INCUS_IMAGE"
     need=1 why="new container"
   fi
-  ct_limits "$c" "${VH_ROLES_HONEY_LIMITS_MEMORY:-512MiB}" "${VH_ROLES_HONEY_LIMITS_CPU:-1}" "${VH_ROLES_HONEY_LIMITS_PROCESSES:-256}"
   if [[ $need -eq 0 ]]; then
     [[ $(ct_state "$c") == RUNNING ]] || { incus start "$c" >/dev/null; changed "container $c started"; }
     local p missing=()
@@ -348,18 +347,27 @@ role_honey() {
   if [[ $need -eq 1 ]]; then
     say "honey: install needed ($why)"
     [[ ! -s $WORK/freeze.diff ]] || sed 's/^/    /' "$WORK/freeze.diff"
+    # Lift tight resource limits while OpenCanary is stopped and packages/venv install;
+    # ct_limits re-applies and verifies them before honey returns to the honeynet.
     honey_net provision
+    for _k in limits.memory limits.processes; do
+      [[ -z $(incus config get "$c" "$_k" 2>/dev/null || true) ]] || incus config unset "$c" "$_k" >/dev/null
+    done
     ct_pkg "$c" "${HONEY_PKGS[@]}" || true
     oc_venv "$c"
     if ! oc_freeze_ok "$c" > "$WORK/freeze.diff"; then
       say "honey: pip freeze after the install differs from $VH_HONEY_CONSTRAINTS:"
       sed 's/^/    /' "$WORK/freeze.diff" >&2
+      ct_limits "$c" "${VH_ROLES_HONEY_LIMITS_MEMORY:-512MiB}" "${VH_ROLES_HONEY_LIMITS_CPU:-1}" "${VH_ROLES_HONEY_LIMITS_PROCESSES:-256}"
       honey_net live
       fail "honey: installed environment doesn't match production's freeze (OpenCanary not started)"
     fi
     say "honey: pip freeze = $VH_HONEY_CONSTRAINTS ($(grep -c '==' "$CONSTRAINTS") packages)"
+    ct_limits "$c" "${VH_ROLES_HONEY_LIMITS_MEMORY:-512MiB}" "${VH_ROLES_HONEY_LIMITS_CPU:-1}" "${VH_ROLES_HONEY_LIMITS_PROCESSES:-256}"
     honey_net live
+    ct_verify_memory_limit "$c" "${VH_ROLES_HONEY_LIMITS_MEMORY:-512MiB}"
   else
+    ct_limits "$c" "${VH_ROLES_HONEY_LIMITS_MEMORY:-512MiB}" "${VH_ROLES_HONEY_LIMITS_CPU:-1}" "${VH_ROLES_HONEY_LIMITS_PROCESSES:-256}"
     unchanged "honey: OpenCanary $VH_HONEY_VERSION venv = $VH_HONEY_CONSTRAINTS (Python 3.13)"
   fi
   no_pip_cache "$c"
@@ -434,7 +442,6 @@ role_canary() {
     changed "container $c created from $VH_INCUS_IMAGE"
     need=1 why="new container"
   fi
-  ct_limits "$c" "${VH_ROLES_CANARY_LIMITS_MEMORY:-512MiB}" "${VH_ROLES_CANARY_LIMITS_CPU:-1}" "${VH_ROLES_CANARY_LIMITS_PROCESSES:-256}"
   if [[ $need -eq 0 ]]; then
     [[ $(ct_state "$c") == RUNNING ]] || { incus start "$c" >/dev/null; changed "container $c started"; }
     local p missing=()
@@ -450,17 +457,26 @@ role_canary() {
   if [[ $need -eq 1 ]]; then
     say "canary: install needed ($why)"
     [[ ! -s $WORK/freeze.diff ]] || sed 's/^/    /' "$WORK/freeze.diff"
+    # Lift tight resource limits while OpenCanary is stopped and packages/venv install;
+    # ct_limits re-applies and verifies them before canary returns to its live address.
     canary_net provision
+    for _k in limits.memory limits.processes; do
+      [[ -z $(incus config get "$c" "$_k" 2>/dev/null || true) ]] || incus config unset "$c" "$_k" >/dev/null
+    done
     ct_pkg "$c" "${CANARY_PKGS[@]}" || true
     oc_venv "$c"
     if ! oc_freeze_ok "$c" > "$WORK/freeze.diff"; then
       sed 's/^/    /' "$WORK/freeze.diff" >&2
+      ct_limits "$c" "${VH_ROLES_CANARY_LIMITS_MEMORY:-512MiB}" "${VH_ROLES_CANARY_LIMITS_CPU:-1}" "${VH_ROLES_CANARY_LIMITS_PROCESSES:-256}"
       canary_net live
       fail "canary: installed environment doesn't match production's freeze (OpenCanary not started)"
     fi
     say "canary: pip freeze = $VH_HONEY_CONSTRAINTS ($(grep -c '==' "$CONSTRAINTS") packages)"
+    ct_limits "$c" "${VH_ROLES_CANARY_LIMITS_MEMORY:-512MiB}" "${VH_ROLES_CANARY_LIMITS_CPU:-1}" "${VH_ROLES_CANARY_LIMITS_PROCESSES:-256}"
     canary_net live
+    ct_verify_memory_limit "$c" "${VH_ROLES_CANARY_LIMITS_MEMORY:-512MiB}"
   else
+    ct_limits "$c" "${VH_ROLES_CANARY_LIMITS_MEMORY:-512MiB}" "${VH_ROLES_CANARY_LIMITS_CPU:-1}" "${VH_ROLES_CANARY_LIMITS_PROCESSES:-256}"
     unchanged "canary: OpenCanary $VH_HONEY_VERSION venv = $VH_HONEY_CONSTRAINTS (Python 3.13)"
   fi
   no_pip_cache "$c"
@@ -938,7 +954,7 @@ mrole_provision_net() {
 
 mrole_unit() { # ROLE UNIT
   local r=$1 c=$2 k a b d e f g first=1 units=0 rsy=0 jrn=0 path mode net0="" ip0="" dns=0 proxy_on=0
-  local -a st mpkgs=() vunits=()
+  local -a st mpkgs=() vunits=() mlimits=()
   mapfile -t st < <(MSTEPS unit "$c") || fail "lib/mroles.py: no plan for $c"
   [[ ${#st[@]} -gt 0 ]] || fail "lib/mroles.py: empty plan for $c"
   local img=$VH_INCUS_IMAGE line
@@ -963,8 +979,10 @@ mrole_unit() { # ROLE UNIT
           VH_INCUS_IMAGE=$img ct_ensure "$c" "$b" "$d"; first=0; net0=$b; ip0=$d
         else mrole_nic "$c" "$a" "$b" "$d"; fi ;;
       limit)
-        if [[ $(incus config get "$c" "$a" 2>/dev/null || true) == "$b" ]]; then unchanged "$c: $a=$b"
-        else incus config set "$c" "$a=$b" || fail "$c: $a=$b"; changed "$c: $a=$b"; fi ;;
+        # Deferred until after package provisioning (avoids OOM/fork-limit kills during apt-get
+        # on tight roles such as tarpit 128MiB/64 procs), then applied and cgroup-verified
+        # strictly before any verify unit is started or exposed.
+        mlimits+=("$a"$'\t'"$b") ;;
       nesting)
         local nv=false cur; [[ $a == 1 ]] && nv=true
         cur=$(incus config get "$c" security.nesting 2>/dev/null || true)
@@ -983,6 +1001,9 @@ mrole_unit() { # ROLE UNIT
           done
           if [[ ${#missing[@]} -gt 0 ]]; then
             mrole_provision_net "$c" provision "$net0" "$ip0" "${vunits[@]}"
+            for _k in limits.memory limits.processes; do
+              [[ -z $(incus config get "$c" "$_k" 2>/dev/null || true) ]] || incus config unset "$c" "$_k" >/dev/null
+            done
             ct_pkg "$c" "${missing[@]}" || true
             mrole_provision_net "$c" live "$net0" "$ip0" "${vunits[@]}"
           fi
@@ -1026,6 +1047,14 @@ mrole_unit() { # ROLE UNIT
   [[ $units -eq 0 ]] || { ct_x "$c" systemctl daemon-reload; changed "$c: systemd daemon-reload"; }
   [[ $jrn -eq 0 ]] || { ct_x "$c" systemctl restart systemd-journald; changed "$c: systemd-journald restarted"; }
   [[ $rsy -eq 0 ]] || ct_rsyslog_apply "$c" /etc/rsyslog.d/50-forward.conf
+  # Enforce container resource limits and verify the live cgroup memory.max strictly before
+  # any role service is started or exposed (verify/hook).
+  for line in "${mlimits[@]}"; do
+    IFS=$'\t' read -r a b <<<"$line"
+    if [[ $(incus config get "$c" "$a" 2>/dev/null || true) == "$b" ]]; then unchanged "$c: $a=$b"
+    else incus config set "$c" "$a=$b" || fail "$c: $a=$b"; changed "$c: $a=$b"; fi
+    [[ $a == limits.memory ]] && ct_verify_memory_limit "$c" "$b"
+  done
   for line in "${st[@]}"; do
     IFS=$'\t' read -r k a b <<<"$line"
     case $k in
