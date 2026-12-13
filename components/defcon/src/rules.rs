@@ -153,6 +153,10 @@ pub struct Rules {
     /// other events scored by change window (vh-incus, systemd), held like the audit events:
     /// (arrival, event time, (level, rule) outside, (level, rule) inside, key, host, text)
     win_held: VecDeque<WinEv>,
+    /// 0.8.8: trusted Failed publickey held briefly per (host, ip, port) so a client offering
+    /// a refused key before its accepted key does not false-alarm as ssh-fail-trusted.
+    /// Bounded to 1024 entries; untrusted IPs never enter this map (alert immediately).
+    ssh_pending: HashMap<(String, String, u16), (u64, String)>,
 }
 
 type WinEv = (u64, u64, (u8, &'static str), (u8, &'static str), String, String, String);
@@ -244,6 +248,7 @@ impl Rules {
             audit_cur: None,
             audit_held: VecDeque::new(),
             win_held: VecDeque::new(),
+            ssh_pending: HashMap::new(),
         }
     }
 
@@ -419,6 +424,7 @@ impl Rules {
     /// The held audit events whose 15 s are up (`now` = u64::MAX: all of them), scored.
     pub fn due(&mut self, now: u64, out: &mut Vec<Ev>) {
         self.due_win(now, out);
+        self.due_ssh(now, out);
         if now == u64::MAX {
             if let Some(c) = self.audit_cur.take() {
                 self.audit_held.push_back((0, c));
@@ -464,6 +470,28 @@ impl Rules {
             let (level, rule) = if win.is_some() { i } else { o };
             let text = match win { Some(w) => format!("{text} (during {})", sanitize(&w)), None => text };
             out.push(Ev { level, rule, key, host, text });
+        }
+    }
+
+    /// 0.8.8: flush held trusted `Failed publickey` entries that did not follow with `Accepted`
+    /// within 10 s (or at replay EOF when `now == u64::MAX`).
+    fn due_ssh(&mut self, now: u64, out: &mut Vec<Ev>) {
+        let mut expired: Vec<(String, String, u16)> = self.ssh_pending.iter()
+            .filter(|(_, (at, _))| now == u64::MAX || at.saturating_add(10) <= now)
+            .map(|(k, _)| k.clone())
+            .collect();
+        expired.sort();
+        for k in expired {
+            if let Some((_, msg)) = self.ssh_pending.remove(&k) {
+                let (host, ip, _) = k;
+                out.push(Ev {
+                    level: 4,
+                    rule: "ssh-fail-trusted",
+                    key: ip.clone(),
+                    host,
+                    text: format!("ssh auth failure from trusted {ip}: {}", sanitize(&msg)),
+                });
+            }
         }
     }
 
@@ -1004,7 +1032,7 @@ impl Rules {
                 "kernel" => self.kernel(l.host, l.msg, now, &mut push),
                 // OpenSSH 10 (Debian 13) logs sessions and authentication as sshd-session (and
                 // sshd-auth), only the listener as sshd: every name is the same sshd here
-                "sshd" | "sshd-session" | "sshd-auth" => self.sshd(l.msg, &mut push),
+                "sshd" | "sshd-session" | "sshd-auth" => self.sshd(l.host, l.msg, now, &mut push),
                 "sudo" => self.sudo(l.host, l.msg, &mut push),
                 "su" => Self::su(l.host, l.msg, &mut push),
                 "vh-view" => self.vh_view(l.host, l.msg, &mut push),
@@ -1222,7 +1250,7 @@ impl Rules {
         }
     }
 
-    fn sshd(&self, msg: &str, push: &mut impl FnMut(u8, &'static str, &str, String)) {
+    fn sshd(&mut self, host: &str, msg: &str, now: u64, push: &mut impl FnMut(u8, &'static str, &str, String)) {
         // the pull user's SSH session ended: recorded only. Since 0.7.0 (SR-11) a pull counts
         // (backup-pull, which resets backup-overdue) only on vh-backup-pull's OK line: rrsync's
         // own exit status, not a clean disconnect after a failed transfer
@@ -1238,12 +1266,41 @@ impl Rules {
         }
         if let Some(c) = self.re_accept.captures(msg) {
             let (method, user, ip) = (&c[1], &c[2], &c[3]);
+            if let Some((pip, port)) = ip_port(msg) {
+                self.ssh_pending.remove(&(host.to_string(), pip, port));
+            }
             if self.trusted.contains(ip) {
                 push(5, "ssh-login", ip, format!("{user} logged in from {ip} ({method})"));
             } else {
                 push(1, "ssh-login-untrusted", ip, format!("SUCCESSFUL SSH login as {} from UNTRUSTED {ip} ({method})", sanitize(user)));
             }
             return;
+        }
+        // 0.8.8: a trusted client offering a refused publickey before its accepted key on the same
+        // (host, ip, port) connection is not a failed login. Hold trusted `Failed publickey` for
+        // valid users until either `Accepted` cancels it, the connection closes/exhausts auth, or
+        // 10 s elapse in due_ssh(). Untrusted IPs NEVER wait: they alert DEFCON 2 immediately.
+        if msg.starts_with("Failed publickey ") && !msg.contains("invalid user") {
+            let ip = first_ipv4(msg).unwrap_or("").to_string();
+            if self.trusted.contains(&ip) {
+                if let Some((pip, port)) = ip_port(msg) {
+                    let key = (host.to_string(), pip, port);
+                    if !self.ssh_pending.contains_key(&key) {
+                        if self.ssh_pending.len() >= 1024 {
+                            if let Some(oldest_k) = self.ssh_pending.iter().min_by_key(|(_, (at, _))| *at).map(|(k, _)| k.clone()) {
+                                if let Some((_, omsg)) = self.ssh_pending.remove(&oldest_k) {
+                                    push(4, "ssh-fail-trusted", &oldest_k.1, format!("ssh auth failure from trusted {}: {}", oldest_k.1, sanitize(&omsg)));
+                                }
+                            }
+                        }
+                        self.ssh_pending.insert(key, (now, msg.to_string()));
+                    }
+                    return;
+                }
+            } else {
+                push(2, "ssh-fail-untrusted", &ip, format!("ssh auth attempt from {ip} reached sshd (firewall should block this): {}", sanitize(msg)));
+                return;
+            }
         }
         let failed = msg.starts_with("Invalid user")
             || msg.starts_with("Failed ")
@@ -1253,6 +1310,9 @@ impl Rules {
         if failed {
             let ip = first_ipv4(msg).unwrap_or("").to_string();
             if self.trusted.contains(&ip) {
+                if let Some((pip, port)) = ip_port(msg) {
+                    self.ssh_pending.remove(&(host.to_string(), pip, port));
+                }
                 push(4, "ssh-fail-trusted", &ip, format!("ssh auth failure from trusted {ip}: {}", sanitize(msg)));
             } else {
                 // Public sshd only admits the home IP; anything else means the firewall is not doing its job.
@@ -1295,6 +1355,10 @@ impl Rules {
     }
 
     fn caddy(&mut self, msg: &str, now: u64, push: &mut impl FnMut(u8, &'static str, &str, String)) {
+        if msg.starts_with("CADDY-RATE-LIMIT ") {
+            push(3, "web-log-throttled", "www", format!("web access-log rate-limiter active on www: {}", sanitize(msg)));
+            return;
+        }
         let Ok(v) = serde_json::from_str::<Value>(msg) else { return };
         let r = &v["request"];
         let ip = r["client_ip"].as_str().or(r["remote_ip"].as_str()).unwrap_or("").to_string();
@@ -1336,6 +1400,10 @@ impl Rules {
     /// OpenCanary events. Host `canary_name` (0.8.2; "canary" before) is the internal canary (nothing legitimate talks to
     /// it: any hit is DEFCON 1); any other host is the public honeypot.
     fn canary(&mut self, host: &str, msg: &str, now: u64, push: &mut impl FnMut(u8, &'static str, &str, String)) {
+        if host != self.cfg.canary_name && msg.starts_with("HONEY-RATE-LIMIT ") {
+            push(3, "honey-log-throttled", host, format!("honeypot log rate-limiter active on {host}: {}", sanitize(msg)));
+            return;
+        }
         let Ok(v) = serde_json::from_str::<Value>(msg) else { return };
         let ip = v["src_host"].as_str().unwrap_or("").to_string();
         let logtype = v["logtype"].as_u64().unwrap_or(0);
@@ -1385,6 +1453,24 @@ impl Rules {
             push(3, "multi-vector", &ip, format!("{ip} probed the web server AND hit the honeypot ({svc})"));
         }
     }
+}
+
+/// Extract `(ipv4, port)` from Debian 13 OpenSSH lines such as:
+///   `... from 10.20.0.2 port 44914 ...`
+///   `Connection closed by authenticating user admin 10.20.0.2 port 44918 [preauth]`
+fn ip_port(msg: &str) -> Option<(String, u16)> {
+    let words: Vec<&str> = msg.split_whitespace().collect();
+    for w in words.windows(3) {
+        if w[1] == "port" {
+            let ip = w[0].trim_matches(|c: char| !c.is_ascii_digit() && c != '.');
+            if ip.parse::<std::net::Ipv4Addr>().is_ok() {
+                if let Ok(port) = w[2].trim_end_matches(|c: char| !c.is_ascii_digit()).parse::<u16>() {
+                    return Some((ip.to_string(), port));
+                }
+            }
+        }
+    }
+    None
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2539,6 +2625,71 @@ mod tests {
                 ("service-failed", 3, "tarpit:tarpit.service"),
             ],
             "unexpected tarssh events: {got:?}"
+        );
+    }
+
+    #[test]
+    fn v088_rate_limit_summaries() {
+        let cfg = Config { host_name: "irc".into(), ..cfg_lab() };
+        let mut r = Rules::new(&cfg);
+        let mut out = Vec::new();
+        for (now, line) in [
+            (1000, "2026-12-13T06:30:00+00:00 honey opencanary: HONEY-RATE-LIMIT status=engaged suppressed=1 limit=600 window_s=60"),
+            (1060, "2026-12-13T06:31:00+00:00 honey opencanary: HONEY-RATE-LIMIT status=summary suppressed=8383 limit=600 window_s=60"),
+            (1061, "2026-12-13T06:31:01+00:00 www caddy-access: CADDY-RATE-LIMIT status=engaged suppressed=1 limit=1200 window_s=60"),
+            (1062, "2026-12-13T06:31:02+00:00 www opencanary: HONEY-RATE-LIMIT status=engaged suppressed=1 limit=600 window_s=60"),
+            (1063, "2026-12-13T06:31:03+00:00 honey caddy-access: CADDY-RATE-LIMIT status=engaged suppressed=1 limit=1200 window_s=60"),
+            // canary is internal and never throttled: HONEY-RATE-LIMIT from canary must not emit honey-log-throttled
+            (1064, "2026-12-13T06:31:04+00:00 canary opencanary: HONEY-RATE-LIMIT status=engaged suppressed=1 limit=600 window_s=60"),
+        ] {
+            r.process(line, now, &mut out);
+        }
+        let got: Vec<(&str, u8, &str)> = out.iter().map(|e| (e.rule, e.level, e.key.as_str())).collect();
+        assert_eq!(
+            got,
+            vec![
+                ("honey-log-throttled", 3, "honey"),
+                ("honey-log-throttled", 3, "honey"),
+                ("web-log-throttled", 3, "www"),
+                ("log-forgery", 2, "www:opencanary"),
+                ("log-forgery", 2, "honey:caddy-access"),
+            ],
+            "unexpected rate-limit events: {got:?}"
+        );
+    }
+
+    #[test]
+    fn v088_ssh_trusted_refused_then_accepted() {
+        let cfg = Config { host_name: "irc".into(), ..cfg_lab() };
+        let mut r = Rules::new(&cfg);
+        let mut out = Vec::new();
+        for (now, line) in [
+            (1000, "2026-12-13T06:29:29+00:00 irc sshd-session:  Failed publickey for admin from 10.20.0.2 port 44914 ssh2: ED25519 SHA256:bad1"),
+            (1000, "2026-12-13T06:29:29+00:00 irc sshd-session:  Failed publickey for admin from 10.20.0.2 port 44918 ssh2: ED25519 SHA256:bad2"),
+            (1000, "2026-12-13T06:29:29+00:00 irc sshd-session:  Failed publickey for admin from 10.20.0.2 port 44922 ssh2: ED25519 SHA256:bad3"),
+            (1001, "2026-12-13T06:29:30+00:00 irc sshd-session:  Accepted publickey for admin from 10.20.0.2 port 44914 ssh2: ED25519 SHA256:good"),
+            (1001, "2026-12-13T06:29:30+00:00 irc sshd-session:  Connection closed by authenticating user admin 10.20.0.2 port 44918 [preauth]"),
+            (1001, "2026-12-13T06:29:30+00:00 irc sshd-session:  Invalid user nosuchuser99 from 10.20.0.2 port 44920"),
+            (1001, "2026-12-13T06:29:30+00:00 irc sshd-session:  Failed publickey for admin from 203.0.113.99 port 50001 ssh2: ED25519 SHA256:badu"),
+            (1002, "2026-12-13T06:29:31+00:00 irc sshd-session:  Accepted publickey for admin from 203.0.113.99 port 50001 ssh2: ED25519 SHA256:goodu"),
+        ] {
+            r.process(line, now, &mut out);
+        }
+        r.due(1005, &mut out);
+        assert_eq!(out.iter().filter(|e| e.rule == "ssh-fail-trusted").count(), 2, "only 44918 + 44920 so far: {out:?}");
+        r.due(1010, &mut out);
+        let got: Vec<(&str, u8, &str)> = out.iter().map(|e| (e.rule, e.level, e.key.as_str())).collect();
+        assert_eq!(
+            got,
+            vec![
+                ("ssh-login", 5, "10.20.0.2"),
+                ("ssh-fail-trusted", 4, "10.20.0.2"),
+                ("ssh-fail-trusted", 4, "10.20.0.2"),
+                ("ssh-fail-untrusted", 2, "203.0.113.99"),
+                ("ssh-login-untrusted", 1, "203.0.113.99"),
+                ("ssh-fail-trusted", 4, "10.20.0.2"),
+            ],
+            "unexpected correlated SSH events: {got:?}"
         );
     }
 

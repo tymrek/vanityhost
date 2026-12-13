@@ -1168,4 +1168,49 @@ or `vh-tarpit-spool.service` missing `PrivateNetwork=yes`).
    `/etc/systemd/system/vh-tarpit-spool.service.d/zzzz-sandbox.conf` exists (`NoNewPrivileges=yes`
    and `PrivateNetwork=yes`) and re-run `phases/08-defcon.sh` + `systemctl daemon-reload`.
 
+## honey-log-throttled
+
+*(Added 2026-12-13T01:32-05:00 — `defcon >= 0.8.8`.)*
+
+**Event:** `honey`'s `rsyslog` rate-limiter (`40-opencanary.conf`) exceeded 600 OpenCanary lines
+in one minute and emitted `HONEY-RATE-LIMIT status=engaged` (immediately on line 601) and/or
+`HONEY-RATE-LIMIT status=summary suppressed=N` (at minute rollover or next heartbeat).
+
+**Severity:** **DEFCON 3** (notable, batched — alerts the operator that a flood is suppressing
+forwarded honeypot events rather than dropping them silently).
+
+**Do:**
+
+1. Inspect the full local rolling log on `honey` (`honeylog -n 100` or
+   `incus exec honey -- tail -n 100 /var/log/opencanary.log`), which is locally capped by
+   `RotatingFileHandler` (4 × 50 MiB) and retains events dropped from forwarding.
+2. Confirm no egress escape or lateral movement occurred (`scopelog` for `HONEY-OUT:` /
+   `HONEY-IN:` / `FWD-DROP:`; these come from the host kernel independently of `honey`'s
+   rate-limiter) and check `logmon` disk (`incus exec logmon -- du -sh /var/log/remote/honey`).
+3. If an external scanner is flooding a single decoy port, this is bounded by design (`<= 600`
+   lines/min and `<= 2 MiB/min` to `logmon`); no action is required unless `honey`'s container
+   limits or host bandwidth are affected.
+
+## web-log-throttled
+
+*(Added 2026-12-13T01:32-05:00 — `defcon >= 0.8.8`.)*
+
+**Event:** `www`'s `rsyslog` rate-limiter (`40-caddy.conf`) exceeded 1,200 Caddy access-log lines
+in one minute and emitted `CADDY-RATE-LIMIT status=engaged` (immediately on line 1,201) and/or
+`CADDY-RATE-LIMIT status=summary suppressed=N` (at minute rollover or next heartbeat).
+
+**Severity:** **DEFCON 3** (notable, batched — alerts the operator to a web traffic spike or HTTP
+flood that is being bounded before `logmon`).
+
+**Do:**
+
+1. Check `attackcheck` and `weblog -n 100` (which read `/var/log/caddy/access.log` directly on
+   `www`, locally capped by Caddy's `roll_size 50MiB roll_keep 10`) to distinguish a legitimate
+   traffic spike from an HTTP/404 flood or vulnerability scanner.
+2. Confirm `logmon` disk and `defcon` health (`incus exec logmon -- du -sh /var/log/remote/www`
+   and `defconlog -N -n 30`). Forwarding is bounded to `<= 1,200` lines/min and `<= 4 MiB/min`.
+3. Check for correlated `web-probe-burst`, `web-4xx-burst`, or `web-5xx-burst` alerts; if the
+   site is returning 5xx under load, inspect `incus exec www -- journalctl -u caddy.service -n 50`.
+
+
 
