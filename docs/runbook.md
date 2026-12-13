@@ -1133,3 +1133,39 @@ and a crash loop is worth investigating at leisure).
    or `HONEY-IN` fired alongside the crash, treat the container as compromised and rebuild it
    (`kind = "decoy"`, stateless).
 
+## nonewprivileges-selftest
+
+*(Added 2026-12-13T01:12-05:00 — Decision 59, Option B.)*
+
+**Event:** `tests/passive/30-containers.sh` fails the Option B global `NoNewPrivileges=yes`
+proof check (missing `/etc/systemd/system/service.d/zzzz-nnp.conf`, a failed systemd service unit,
+a running service whose `/proc/<pid>/status` reports `NoNewPrivs: 0`, an unreadable `/proc` entry,
+or `vh-tarpit-spool.service` missing `PrivateNetwork=yes`).
+
+**Severity:** Self-test **FAIL** (deployment/upgrade blocker; not a live `defcon` alert).
+
+**Do:**
+
+1. Verify the global drop-in is present and intact inside the failing container:
+   `incus exec <ct> -- cat /etc/systemd/system/service.d/zzzz-nnp.conf` (must contain
+   `NoNewPrivileges=yes`). If missing or modified, re-run `phases/06-logmon.sh` (for `logmon`) or
+   `phases/07-roles.sh` (for role containers).
+2. Check whether the service simply started before `zzzz-nnp.conf` was installed (or before
+   `systemctl daemon-reload`):
+   `incus exec <ct> -- systemctl show -p NoNewPrivileges -p MainPID <unit>` and
+   `incus exec <ct> -- grep ^NoNewPrivs: /proc/<pid>/status`.
+   If `NoNewPrivileges=yes` in systemd but `NoNewPrivs: 0` in `/proc`, restart the unit (or
+   `incus restart <ct>` for early-boot services).
+3. Check for a competing drop-in sorting lexically after `zzzz-nnp.conf` (e.g. a new image
+   generator file in `/run/systemd/system/service.d/` or `/etc/systemd/system/service.d/`):
+   `incus exec <ct> -- systemd-analyze cat-config systemd/system/service.d`.
+4. If a newly added service legitimately failed to start because it requires a setuid/file-cap
+   helper under `NoNewPrivileges=yes`, **do not** silently add it to an allowlist: investigate why
+   the service needs privilege elevation, check whether a capability can be granted via systemd
+   (`AmbientCapabilities=`) instead, and record an explicit operator decision in `docs/DECISIONS.md`
+   before changing the empty allowlist.
+5. For `vh-tarpit-spool.service` on `logmon`, verify
+   `/etc/systemd/system/vh-tarpit-spool.service.d/zzzz-sandbox.conf` exists (`NoNewPrivileges=yes`
+   and `PrivateNetwork=yes`) and re-run `phases/08-defcon.sh` + `systemctl daemon-reload`.
+
+

@@ -71,6 +71,7 @@ only these, through vh-view).
 | `sudo phases/10-selftest.sh -c config.toml apply` | the passive self-test (safe anywhere): `N passed, 0 failed` |
 | `sudo phases/10-selftest.sh -c config.toml apply --report-only` | health check: the passive self-test, writes nothing (safe on production) |
 | `sudo phases/10-selftest.sh -c config.toml status` | the last self-test results (`/run/vanityhost-selftest.txt`) |
+| `incus exec <c> -- systemd-analyze cat-config systemd/system/service.d` | verify global Option B `service.d/zzzz-nnp.conf` (`NoNewPrivileges=yes`) sorts after `zzz-lxc-service.conf` (Decision 59) |
 | `sudo phases/10-selftest.sh -c config.toml redteam` | the red-team round: **raises real alerts**; refused unless defcon is in `--dry-run` or `VH_SELFTEST_PAGES_OK=1` |
 | `incus exec <logmon> -- runuser -u defcon -- /usr/local/bin/defcon --config /etc/defcon/defcon.toml --replay /dev/null` | verify `defcon.toml` loads (or `--replay LOGFILE` to score a log without sending alerts) |
 | `incus exec <logmon> -- cat /var/lib/defcon/offsets.json` | (defcon ≥ 0.5.0) where defcon is in every log; a restart resumes there. Deleting it: the next start skips to the end of every log |

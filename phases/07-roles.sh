@@ -1011,6 +1011,7 @@ mrole_unit() { # ROLE UNIT
     [[ $k == "$c" ]] || continue
     case $path in
       /etc/apt/apt.conf.d/52security-only|/etc/systemd/resolved.conf.d/50-local.conf) continue ;;
+      /etc/systemd/system/service.d/zzzz-nnp.conf) continue ;;                # ct_baseline
       /etc/systemd/system/rsyslog.service.d/zzzz-sandbox.conf) continue ;;   # common_ct
     esac
     [[ " ${COMMON[*]} " == *" $path "* ]] && continue

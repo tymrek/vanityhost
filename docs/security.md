@@ -42,7 +42,7 @@ external dead-man checks, and off-box age-sealed backups for a clean rebuild.
 | **WireGuard-only admin & viewer access** | Host `01-base`, `04-wireguard`, `09-viewers` (`sshd` `AllowUsers`, `vh-view` forced command, `lib/sshkeys.py` rejecting weak RSA keys) | `tests/passive/20-access.sh`, `lab/test-04-wireguard.sh`, `lab/test-09-viewers.sh`, `tools/test-sshkeys.py` |
 | **Unprivileged Incus containers & limits** | Host `05-incus` (`root:1000000:1000000000`, `incus-user.*` masked, default profile never nests), `07-roles` (`limits.memory`/CPU/processes) | `tests/passive/30-containers.sh`, `tests/passive/65-roles.sh`, `lab/test-05-incus.sh` |
 | **Default-deny manifest role egress & DB socket invariant** | `lib/roles.py`, `lib/mroles.py`, `03-firewall`, `07-roles` (`egress.mode = "none"` default; no NAT on private bridges; no DB TCP port beyond loopback) | `tools/test-roles.py`, `tests/passive/65-roles.sh`, `lab/test-roles-pair.sh`, `lab/test-role-updates.sh` |
-| **`NoNewPrivileges` in containers** ([details](#nonewprivileges-in-containers)) | `lib/render.py` (`zzzz-sandbox.conf` drop-in sorting after `zzz-lxc-service.conf`): manifest roles' strict units, defcon, znc, and since 2026-12-11 caddy, named and rsyslog in every container; `06-logmon`, `07-roles` restart the unit so it takes effect | `tests/passive/65-roles.sh`, `tests/passive/30-containers.sh` (live `/proc/<pid>/status` `NoNewPrivs: 1`) |
+| **`NoNewPrivileges` in containers** (2026-12-13, Decision 59; [details](#nonewprivileges-in-containers)) | `lib/render.py` + `phases/ct.sh` (`ct_baseline`): global `/etc/systemd/system/service.d/zzzz-nnp.conf` (`NoNewPrivileges=yes`, sorting after `zzz-lxc-service.conf`) in every container with a one-time container restart on install, plus per-unit `vh-tarpit-spool.service.d/zzzz-sandbox.conf` (`PrivateNetwork=yes`) and existing per-unit `zzzz-sandbox.conf` drop-ins | `tests/passive/30-containers.sh` (fail-closed proof check: every running service in every running container at `/proc/<pid>/status` `NoNewPrivs: 1`, empty allowlist; `vh-tarpit-spool` `PrivateNetwork=yes`), `tests/passive/60-services.sh`, `tests/passive/65-roles.sh` |
 | **No resolver in manifest role containers** (2026-12-11; [details](#role-container-resolver)) | `07-roles` (`mrole_resolver`: `systemd-resolved` and its sockets masked, a static `/etc/resolv.conf`: eth0's bridge `dnsmasq` only with `egress.allow_dns_host`, otherwise no nameserver) | `tests/passive/65-roles.sh` (`resolver`: masked, inactive, a plain file, the expected nameserver, no `:53` listener) |
 | **Anti-spoofing on every container NIC** (2026-12-11; [details](#anti-spoofing)) | `phases/ct.sh` `ct_nic_filter` from `ct_ensure`, `07-roles` (`mrole_nic`, honey, canary): Incus `security.mac_filtering`, `ipv4_filtering`; `03-firewall` `bridge isolate` drops all IPv6 between containers | `tests/passive/30-containers.sh` (every NIC), `lab/test-antispoof.sh` (forged IPv4, MAC, ARP and IPv6 from the canary: arrive with the filters off, dropped with them on) |
 | **Secrets handling & `0600` defaults** | `lib/roles.py` (default `0600` service-owned, world bits always refused), `tools/check-private.py`, `.githooks/*`, `tools/golden-diff.py` secret masking | `tools/security-gate.sh`, `tools/test-golden-diff-mask.py`, `tools/test-roles.py` |
@@ -57,21 +57,29 @@ external dead-man checks, and off-box age-sealed backups for a clean rebuild.
 <a id="nonewprivileges-in-containers"></a>
 ### NoNewPrivileges in containers
 
+*(Updated 2026-12-13T01:12-05:00 — Decision 59, Option B.)*
+
 The Debian container image's lxc generator writes `/run/systemd/system/service.d/zzz-lxc-service.conf`
-at every boot, setting `NoNewPrivileges=no` for **every** service, whatever its unit asks for.
-vanityhost puts it back with a drop-in named to sort after it, `zzzz-sandbox.conf`
-(`NoNewPrivileges=yes`), for:
+at every boot, setting `NoNewPrivileges=no` (and `PrivateNetwork=no`, `ProtectControlGroups=no`,
+`ProtectKernelTunables=no`, `ProcSubset=all`) for **every** service, whatever its unit asks for.
 
-- manifest roles' `strict` units, logmon's `defcon.service` and `znc.service` (2026-12-10);
-- since 2026-12-11 (operator decision), `rsyslog.service` in every container (Debian's own
-  unit asks for it), `caddy.service` in www and `named.service` in ns (Debian's units don't ask,
-  and none of the three needs to gain privileges through exec: caddy's bind capability is
-  given by systemd before the exec, and named drops to `bind` itself).
+vanityhost adopts **Option B** (Decision 59, 2026-12-13):
 
-A compromised daemon can then no longer gain privileges through a setuid or file-capability
-binary inside the container. The setting only takes effect at a start, so the phases restart the
-unit when they install the drop-in. The self-test reads each process's own `NoNewPrivs:` line in
-`/proc/<pid>/status`, not just systemd's view.
+- Every container receives `/etc/systemd/system/service.d/zzzz-nnp.conf` (`NoNewPrivileges=yes`),
+  rendered by `lib/render.py` and installed by `ct_baseline` (`phases/ct.sh`), sorting after
+  `zzz-lxc-service.conf`. On initial install (or change), `ct_baseline` restarts the container
+  once so early-boot services (`dbus`, `systemd-journald`, `systemd-networkd`, `systemd-resolved`,
+  `systemd-logind`, `systemd-udevd`, `console-getty`, etc.) as well as role daemons (`defcon`,
+  `rsyslog`, `caddy`, `named`, `znc`, `opencanary`, `smbd`, `sshd`, manifest roles) all inherit
+  `NoNewPrivs: 1` from PID 1.
+- `vh-tarpit-spool.service` on `logmon` (when `tarpit` is enabled) additionally carries
+  `/etc/systemd/system/vh-tarpit-spool.service.d/zzzz-sandbox.conf` restoring `PrivateNetwork=yes`
+  alongside `NoNewPrivileges=yes`.
+- A compromised daemon can no longer gain privileges through a setuid or file-capability binary
+  inside the container. The fail-closed proof check in `tests/passive/30-containers.sh` reads every
+  running service's `/proc/<pid>/status` `NoNewPrivs:` line in every running container with an
+  **empty allowlist** (zero exceptions), verifies zero failed systemd service units, and points
+  failures to [runbook.md#nonewprivileges-selftest](runbook.md#nonewprivileges-selftest).
 
 <a id="anti-spoofing"></a>
 ### Anti-spoofing on container NICs
@@ -161,18 +169,15 @@ tail offsets across restarts (`offsets.json`). Every alert carries its runbook a
 
 ## Known open items
 
+*(Updated 2026-12-13T01:12-05:00.)*
+
 Tracked in [STATUS.md](STATUS.md) (authoritative list of open items and fix-set status):
 
-- **`NoNewPrivileges` on pre-manifest services:** The Debian Incus image's LXC systemd
-  generator (`zzz-lxc-service.conf`) overrides `NoNewPrivileges=no` for every container
-  service. Manifest roles already ship the `zzzz-sandbox.conf` drop-in and live `NoNewPrivs`
-  check in `65-roles`; extending the drop-in and check to the pre-manifest services (`defcon`,
-  `znc`, etc.) is in progress.
-- **Backnet bridge NAT (`[backnet].nat = false` in `v0.1`, pending on production):** `v0.1`
-  (`config.example.toml` and `lib/render.py`) now defaults to `[backnet].nat = false` with
-  per-address uplink-only SNAT in `ip edge_nat` (and `[updates].apt_proxy` for restricted
-  containers), matching manifest roles. Production remains on bridge NAT until the
-  `backnet-snat` fix set is applied.
+- **Production fix sets pending (already in `v0.1`):** `[backnet].nat = false` with uplink-only
+  SNAT (`backnet-snat`), bounded DHCP ranges (`dhcp-range`), container anti-spoofing, and Option B
+  global `NoNewPrivileges=yes` are implemented in `v0.1` / `neon/core-2`. Only applying the
+  standalone fix sets to production remains (and `dhcp-range` / `backnet-snat` do not depend on
+  `NoNewPrivileges`).
 - **Remaining security-review items:** SR-10 (moving the external dead-man switch onto the
   always-on home puller box), SR-08 extra rules (OOM/module/AppArmor), SR-30 filed PyPI
   advisories in OpenCanary's isolated venv (`pyasn1`, `setuptools`, `urllib3`), and `MaxAuthTries`

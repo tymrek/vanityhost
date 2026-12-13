@@ -906,6 +906,9 @@ def manifest(cfg, ctx, roles):
         if t != "host":   # containers: no LLMNR/mDNS probes between them (FWD-DROP noise)
             add(t, "/etc/systemd/resolved.conf.d/50-local.conf",
                 "common/etc/systemd/resolved.conf.d/50-local.conf")
+            # Decision 59 (2026-12-13, Option B): global drop-in sorting after zzz-lxc-service.conf
+            add(t, "/etc/systemd/system/service.d/zzzz-nnp.conf",
+                "common/etc/systemd/system/service.d/zzzz-nnp.conf")
         add(t, "/etc/logrotate.d/rsyslog", "common/etc/logrotate.d/rsyslog")
         if t != "host":   # Debian's rsyslog.service sets NoNewPrivileges; the lxc generator undoes it (2026-12-11)
             add(t, "/etc/systemd/system/rsyslog.service.d/zzzz-sandbox.conf", "common/etc/systemd/system/sandbox.d/zzzz-sandbox.conf")
@@ -1044,6 +1047,8 @@ def manifest(cfg, ctx, roles):
         # the tarpit's lines for vh-digest (addendum 8 §1, neon's §3.4)
         add(lm, "/usr/local/bin/vh-tarpit-spool", "logmon/usr/local/bin/vh-tarpit-spool", "0755")
         add(lm, "/etc/systemd/system/vh-tarpit-spool.service", "logmon/etc/systemd/system/vh-tarpit-spool.service")
+        add(lm, "/etc/systemd/system/vh-tarpit-spool.service.d/zzzz-sandbox.conf",
+            "logmon/etc/systemd/system/vh-tarpit-spool.service.d/zzzz-sandbox.conf")
         add(lm, "/etc/systemd/system/vh-tarpit-spool.timer", "logmon/etc/systemd/system/vh-tarpit-spool.timer")
     add(lm, "/etc/systemd/system/defcon-heartbeat.service", "logmon/etc/systemd/system/defcon-heartbeat.service")
     add(lm, "/etc/systemd/system/defcon-heartbeat.timer", "logmon/etc/systemd/system/defcon-heartbeat.timer")

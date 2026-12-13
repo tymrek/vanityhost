@@ -17,10 +17,12 @@
 #                               the same from a prepared local file (e.g. one with a secret
 #                               filled in; its content is never printed)
 #   ct_restore NAME PATH        put back what ct_install_file/ct_install_src replaced
-#   ct_baseline NAME TARGET     what every container gets whatever its role: the resolved
-#                               drop-in (LLMNR=no, MulticastDNS=no; a neutral file name, the
-#                               old vanityhost.conf is removed). Restarts systemd-resolved
-#                               only when the drop-in changed.
+#   ct_baseline NAME TARGET     what every container gets whatever its role: global
+#                               service.d/zzzz-nnp.conf (NoNewPrivileges=yes for every
+#                               service, restarting the container once on change) and the
+#                               resolved drop-in (LLMNR=no, MulticastDNS=no; a neutral
+#                               file name, the old vanityhost.conf is removed). Restarts
+#                               systemd-resolved only when the drop-in changed.
 #   ct_unit_enable_now NAME UNIT
 #   ct_x NAME CMD...            incus exec NAME -- CMD...
 
@@ -149,6 +151,23 @@ ct_unit_enable_now() {
 
 ct_baseline() {
   local c=$1 t=$2 ch=0
+  # Decision 59 (2026-12-13, Option B): global service.d/zzzz-nnp.conf sorting after
+  # /run/systemd/system/service.d/zzz-lxc-service.conf restores NoNewPrivileges=yes for
+  # every systemd service in every container. Restart the container once on change so
+  # early-boot daemons (dbus, networkd, resolved, journald, logind, polkit, udevd,
+  # console-getty) inherit NoNewPrivs=1 from PID 1.
+  if ct_install_file "$c" "$t" /etc/systemd/system/service.d/zzzz-nnp.conf; then
+    incus restart "$c" >/dev/null || fail "$c: restart after installing service.d/zzzz-nnp.conf"
+    local i
+    for ((i = 0; i < 60; i++)); do
+      ct_x "$c" sh -c "ip -4 -o addr show dev eth0 | grep -q 'inet '" 2>/dev/null && break
+      sleep 1
+    done
+    ct_x "$c" sh -c "ip -4 -o addr show dev eth0 | grep -q 'inet '" 2>/dev/null ||
+      fail "$c: eth0 has no IPv4 address 60 s after Option B restart"
+    ct_x "$c" systemctl is-system-running --wait >/dev/null 2>&1 || true
+    changed "$c: restarted (global NoNewPrivileges=yes active)"
+  fi
   ct_install_file "$c" "$t" /etc/systemd/resolved.conf.d/50-local.conf && ch=1
   if ct_x "$c" test -e /etc/systemd/resolved.conf.d/vanityhost.conf; then
     ct_x "$c" rm -f /etc/systemd/resolved.conf.d/vanityhost.conf

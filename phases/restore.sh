@@ -226,13 +226,13 @@ restore_alerts() {
 restore_defcon_out() {
   local c=$VH_CT_LOGMON out=$VH_DEFCON_OUT_DIR f n=0
   [[ -d $FROM/defcon/out ]] || { say "no defcon/out in the backup"; return 0; }
-  while IFS= read -r -d '' f; do
+  while IFS= read -r -d '' f <&3; do   # fd 3: incus exec consumes stdin
     [[ $f == heartbeat ]] && continue   # defcon's own, current one
-    ct_x "$c" test -e "$out/$f" && continue
-    incus file push -q --create-dirs --uid "$(ct_x "$c" id -u defcon)" --gid "$(ct_x "$c" id -g defcon)" --mode 0640 \
-      "$FROM/defcon/out/$f" "$c$out/$f" || fail "logmon: push $out/$f"
+    ct_x "$c" test -e "$out/$f" </dev/null && continue
+    incus file push -q --create-dirs --uid "$(ct_x "$c" id -u defcon </dev/null)" --gid "$(ct_x "$c" id -g defcon </dev/null)" --mode 0640 \
+      "$FROM/defcon/out/$f" "$c$out/$f" </dev/null || fail "logmon: push $out/$f"
     n=$((n + 1))
-  done < <(cd "$FROM/defcon/out" && find . -type f -printf '%P\0' | sort -z)
+  done 3< <(cd "$FROM/defcon/out" && find . -type f -printf '%P\0' | sort -z)
   if [[ $n -gt 0 ]]; then changed "$c:$out: $n summary file(s) from the backup"
   else unchanged "$c:$out (every summary of the backup present)"; fi
 }

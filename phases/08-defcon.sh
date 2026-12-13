@@ -192,6 +192,7 @@ chown root:defcon '$SECRETS'; chmod 0640 '$SECRETS'"
     tps=1
     ct_install_file "$C" logmon /usr/local/bin/vh-tarpit-spool 0755 || true
     ct_install_file "$C" logmon /etc/systemd/system/vh-tarpit-spool.service && units=1
+    ct_install_file "$C" logmon /etc/systemd/system/vh-tarpit-spool.service.d/zzzz-sandbox.conf && units=1
     ct_install_file "$C" logmon /etc/systemd/system/vh-tarpit-spool.timer && units=1
   fi
 

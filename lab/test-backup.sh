@@ -215,13 +215,13 @@ case2() {
   # a file a Debian package ships, verified unmodified (dpkg -V), holds no secret of this host:
   # age-keygen carries upstream's example key. Anything else found is a FAIL.
   local f pkg left=""
-  while IFS= read -r f; do
+  while IFS= read -r f <&3; do
     [[ -n $f && $f != *vh-marker ]] || continue
-    pkg=$(run dpkg -S "$f" 2>/dev/null | cut -d: -f1 | head -n 1) || pkg=""
-    if [[ -n $pkg ]] && run sh -c "dpkg -V '$pkg' | grep -qF ' $f' && exit 1 || exit 0"; then
+    pkg=$(run dpkg -S "$f" </dev/null 2>/dev/null | cut -d: -f1 | head -n 1) || pkg=""
+    if [[ -n $pkg ]] && run sh -c "dpkg -V '$pkg' | grep -qF ' $f' && exit 1 || exit 0" </dev/null; then
       echo "    $f: shipped unmodified by the Debian package $pkg (dpkg -V): upstream's constant, not a secret"
     else left+=" $f"; fi
-  done <<<"$found"
+  done 3<<<"$found"
   [[ -z $left ]] && ok "no age secret key, YubiKey identity or restic password anywhere on the VM" || bad "found on the VM:$left"
   expect 3 "case 2"
 }
