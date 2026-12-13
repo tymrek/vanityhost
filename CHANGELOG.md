@@ -7,6 +7,11 @@ repository commits.
 ## [Unreleased]
 
 ### Added
+- **Core step 2 — `NoNewPrivileges` Option B, `defcon 0.8.8`, and release-blocker fixes** (`2026-12-13`):
+  - **Global `NoNewPrivileges=yes` in containers (Decision 59, Option B):** every container installs `/etc/systemd/system/service.d/zzzz-nnp.conf` (`phases/ct.sh` `ct_baseline`, one-time container restart on change) sorting after the Debian Incus image's `zzz-lxc-service.conf`, plus per-unit `vh-tarpit-spool.service.d/zzzz-sandbox.conf` restoring `PrivateNetwork=yes` on `logmon`. `tests/passive/30-containers.sh` enforces a fail-closed empty-allowlist proof check (`docs/runbook.md#nonewprivileges-selftest`).
+  - **Bounded `honey` and `www` `imfile` log forwarding (`defcon 0.8.8`):** caps OpenCanary forwarding at `600 lines/min` + `2 MiB/min` (plus local `RotatingFileHandler` `4 × 50 MiB`) and Caddy access-log forwarding at `1,200 lines/min` + `4 MiB/min`, emitting neutral counted `RATE-LIMIT status=engaged/summary suppressed=N` summaries that raise DEFCON 3 `honey-log-throttled` and `web-log-throttled` (`docs/runbook.md#honey-log-throttled`, `docs/runbook.md#web-log-throttled`) without weakening `logmon`'s quarantine.
+  - **Correlated SSH failure counting (`attackcheck` and `defcon 0.8.8`):** correlates per connection (`(ip, port)` / PID) on verbatim Debian 13 `sshd-session` lines so a trusted client offering a refused public key before its accepted key does not false-alarm (`tools/test-attackcheck-ssh.py`, `defcon` `rules.rs`). Untrusted IPs continue to alert DEFCON 2 immediately.
+  - **Public-repo PR policy (Decision 60):** documented verbatim in `CONTRIBUTING.md` and `docs/DECISIONS.md` (no PRs accepted `"until we are into creating containers"`).
 - **`roles/tarpit` & `defcon 0.8.7`** (`2026-12-12`):
   - Merged `code/tarpit` (`roles/tarpit`, `tools/tarpit-ports`, `tools/build-tarssh.sh` pinned to `tarssh v0.7.6-vh.1` `d7e8fff`, `vh-tarpit-rotate`, `vh-tarpit-spool`, `vh-digest` tarpit facts, `code/r11` honeynet DHCP + `honey` IP reservation).
   - **`defcon 0.8.7`**: handles `tarssh` lines as DEFCON 5 `tarpit-activity` (source-bound to the tarpit container via `SERVICE_PROGRAMS` / `[program_sources]`, eliminating `unknown-log-program` noise while still raising DEFCON 2 `log-forgery` on forged senders) and watches `tarpit.service` at DEFCON 3 (`service-failed`).
@@ -20,7 +25,10 @@ repository commits.
 - **`tools/new-config` `--avoid` `node_id` fix & `--seed`:** fixed `honey.node_id` / `canary.node_id` ignoring `--avoid` (exposed by 1,000-seed sweep: seeds `134`, `183`, `958`; now `0/1,000` failures); added `--seed` / `VH_TEST_SEED` determinism to `tools/test-new-config.py` with fixed regression checks.
 
 - Optional manifest roles in development (parked off core): two-container `ircbot` and read-only WireGuard mTLS phone `panel`.
-- Extending the `zzzz-sandbox.conf` `NoNewPrivileges=yes` drop-in to pre-manifest container services and replacing backnet bridge NAT (`[backnet].nat`).
+
+### Fixed
+- **Tarpit provisioning OOM & container resource-limit ordering (`phases/07-roles.sh`, `phases/ct.sh`, `tests/passive/65-roles.sh`, `2026-12-13`):** deferred container `limits.memory`/`limits.processes` until after package/venv provisioning in `mrole_unit`, `role_honey`, and `role_canary`, enforcing and verifying the live cgroup `/sys/fs/cgroup/lxc.payload.<ct>/memory.max` strictly before any service starts or is exposed (`0/12` OOM kills and `0/12` fork rejections on fresh `128MiB`/`64`-proc tarpit provisioning).
+- **Stdin-swallowing `while read` loops (`2026-12-13`):** fixed `incus`/`ssh` commands inside `while read` loops consuming remaining loop items in `tests/passive/30-containers.sh`, `lab/test-backup.sh`, and `phases/restore.sh`.
 
 ## [2026-12-10]
 

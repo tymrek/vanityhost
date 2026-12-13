@@ -1,28 +1,31 @@
 # vanityhost — status
 
-Last updated: 2026-12-12T23:20:00-05:00.
+Last updated: 2026-12-13T02:20:00-05:00.
 Entry point & doc map: `CLAUDE.md`. Append-only decisions: `docs/DECISIONS.md`. Round-by-round log: `docs/HISTORY.md`. Milestones: `docs/ROADMAP.md`. Reference snapshot: `~/cluster_docs/` (`configs/2026-11-29`, `STATE.txt` 2026-11-30T03:33Z).
 
 ## Current state
 
-- **Core step 1: DONE** (`2026-12-12T23:19:25-05:00`, Decision 58).
-- **`v0.1` (local, unpushed; merge `1ba8903` + this docs commit):** Merged `neon/tarpit` (`f1439db`, containing `neon/core-1` `0d80190`) into `v0.1` (`79a7503` → `1ba8903`) with operator go-ahead (`2026-12-12T23:18-05:00`). `git diff --stat f1439db 1ba8903` is empty (byte-identical to the lab-verified tree); `origin/v0.1` remains at `8fe31a6`. Carries: rsyslog resume settings (`2 s` / max `30 s`), `defcon 0.8.7` (`59/59` tests, SYN-only `FWD-DROP` split, source-bound `tarssh` + `tarpit.service` watch), strict `65-roles` resolver check (live verified on `tarpit`), YaLt `v0.2.0` handover, `tools/new-config` `--avoid` `node_id` fix + `--seed` (0/1,000 failures), per-container anti-spoofing & syslog hostname-forgery proof (`test-antispoof.sh` **52/52**, redteam **36/0/1**), and hardened `roles/tarpit` (`tarpit-lab` **24/24**, M1 with tarpit **ACCEPTED 6/6**, idempotent, flood test verified with `ForwardToSyslog=no` + `imjournal` rate limit). `ircbot` stays dormant (off by default, Decision 54).
-- **Decisions settled (`2026-12-12`, Decisions 53–58):**
-  1. `neon/status-split` merged into `v0.1` (`79a7503`, Decision 53).
-  2. `ircbot` stays dormant in `v0.1` until core is done (Decision 54).
-  3. Log transport Option C: dated `v0.1` exception (plaintext TCP + anti-spoofed source IP; Part 4 anti-spoofing checks passed `52/52` + `36/0/1`; mTLS for logs deferred to `v0.2` behind Role CA gate, Decision 55).
-  4. In-depth independent `logmon` security review is the **closing task before `v0.1` is pushed** (Decision 56).
-  5. `defcon 0.8.7` pinned for source-bound `tarssh` handling and `tarpit.service` watch (Decision 57).
-  6. Core step 1 (`neon/core-1` + `neon/tarpit`) merged into local `v0.1` (`1ba8903`, Decision 58).
-- **Review history (2026-12-12):** `neon/integration` `fb6ea69` was neon's self-review; the first independent review is Claude's report (`.prompts/reports/claude-2026-12-12-role-ca-review.md`, findings 1–5 parked).
+- **Core step 1: DONE & PUSHED** (`v0.1` == `origin/v0.1` == `7434ab9`, operator pushed `2026-12-13T01:05-05:00`, Decision 62).
+- **Core step 2: COMPLETE on `neon/core-2` (unmerged, unpushed; ready for operator review/merge go-ahead):**
+  - **Decisions 59–62 recorded** (`docs/DECISIONS.md`, `CONTRIBUTING.md`): Option B global `NoNewPrivileges=yes`, repo public since `2026-12-10` with no PRs accepted `"until we are into creating containers"`, step 4 recovery proofs wait for the operator's YubiKey (in the mail), and Decision 62 amending Decision 56 (in-depth `logmon` review closes the `v0.1` **release**, no longer blocking pushes).
+  - **NoNewPrivileges Option B implemented:** global `/etc/systemd/system/service.d/zzzz-nnp.conf` (`NoNewPrivileges=yes`) in every container with one-time `ct_baseline` restart, per-unit `vh-tarpit-spool.service.d/zzzz-sandbox.conf` (`PrivateNetwork=yes`), fail-closed empty-allowlist proof check in `tests/passive/30-containers.sh` (`66/66` services on default 6 containers, `75/75` services on tarpit 7 containers), 3 `while read`/`incus exec`/`ssh` stdin-swallowing fixes (`30-containers.sh`, `lab/test-backup.sh`, `phases/restore.sh`), and updated `docs/security.md`, `docs/runbook.md#nonewprivileges-selftest`, `docs/cheatsheet.md`.
+  - **Tarpit provisioning OOM fixed (release blocker):** reproduced `1/12` OOM-kills (`rc=137`, `Memory cgroup out of memory: Killed process ... (apt-get)`) and `12/12` pids fork rejections under `128MiB`/`64` (`apt-get` peaks at `~240 MiB`); fixed `mrole_unit`, `role_honey`, and `role_canary` in `phases/07-roles.sh` + `ct_verify_memory_limit` in `phases/ct.sh` + live cgroup `memory.max` check in `tests/passive/65-roles.sh` so limits apply strictly after provisioning and before any service starts/exposes (`12/12` fresh runs with `0` OOMs, `0` fork rejects, `memory.max = 134217728`).
+  - **`honey` & `www` log-flood bypass fixed (`defcon 0.8.8`):** both used unbounded `imfile` bypassing `journald`/`imuxsock` (measured `898 lines/s` / `3.31 MiB` in 10 s on `honey`, `9,163 lines/s` / `61.6 MiB` in 10 s on `www`). Bounded with pure rsyslog RainerScript (`600 lines/min` + `2 MiB/min` on `honey`, `1,200 lines/min` + `4 MiB/min` on `www`), local `RotatingFileHandler` (`4 × 50 MiB`) on `honey`, and neutral counted `RATE-LIMIT status=engaged/summary suppressed=N` summaries alerting `defcon 0.8.8` (`DEFCON 3` `honey-log-throttled`, `web-log-throttled`, runbook anchors added, `0` quarantine lines).
+  - **`attackcheck` & `defcon 0.8.8` SSH refused-then-accepted false alarm fixed:** both now correlate per connection (`(ip, port)` / PID) so a trusted client offering a refused key before an accepted key yields `0` failures (`attackcheck` offline `7/7` + live lab `0` vs `1` positive control; `defcon 0.8.8` `61/61` unit tests + `cargo audit` clean, SHA-256 `c00b0bf26c4b175916cc4880dbccdb9ae7eff82c41881d7350d2c2afafb41e1d`). Untrusted IPs still alert `DEFCON 2` immediately.
+  - **`3c-gpasswd-A` proved late, not lost:** 5 steady-state lab trials delivered in `212–1,306 ms` + post-`logmon`-`rsyslog`-restart trial delivered in `201 ms` (`0/6` lost; `coverage.sh`'s `70 s` timeout + `resume_interval_s = 2` hold).
+  - **End-to-end verification of `neon/core-2` from `clean`:**
+    - Default `lab/lab.toml`: M1 **ACCEPTED (6/6)**, passive `172/0/3`, red-team `36/0/1`, idempotent (`0 changed`), Option B `66/66`, `test-antispoof.sh` **52/52**.
+    - Tarpit-enabled config: M1 **ACCEPTED (6/6)**, passive `195/0/2`, red-team `36/0/1`, idempotent (`0 changed`), Option B `75/75` + `vh-tarpit-spool` `PrivateNetwork=yes`, `tarpit` `memory.max=134217728` + `0` OOMs, `test-antispoof.sh` **62/62**.
 - **Production (`irc`):** untouched by lab runs. Still runs `defcon 0.4.0` + canary-defcon parts 1–3.
 
 ## Live branches & worktrees
 
 | Worktree / Branch | Commit | Base / Ancestry | State | Notes |
 |---|---|---|---|---|
-| `~/vanityhost` (`v0.1`) | *(HEAD)* | ahead of `origin/v0.1` (`8fe31a6`) | local merge (`1ba8903` + docs), unpushed | Core step 1 merged (go-ahead 2026-12-12T23:18-05:00) |
-| `main` | `b41f445` | `origin/main` | behind `v0.1`, untouched | Fast-forward after final core acceptance & push |
+| `~/vanityhost` (`neon/core-2`) | *(HEAD)* | off `v0.1` (`7434ab9`) | lab-verified, unmerged, unpushed | Core step 2: Option B NNP, tarpit OOM fix, honey/www log-flood bounds, `defcon 0.8.8`, `attackcheck` SSH fix |
+| `v0.1` / `origin/v0.1` | `7434ab9` | pushed `2026-12-13` | public, unchanged | Core step 1 merged & pushed (Decision 62) |
+| `main` | `b41f445` | `origin/main` | behind `v0.1`, untouched | Fast-forward after final core acceptance & release |
+| `neon/nnp-options` | `1a6b531` | off `7434ab9` | superseded by `neon/core-2` | Option A/B/C prototype record (Decision 59 accepted Option B) |
 | `neon/tarpit` | `f1439db` | merged into `v0.1` (`1ba8903`) | **merged** | Retained (do not delete); core + tarpit + `defcon 0.8.7` |
 | `neon/core-1` | `0d80190` | merged into `v0.1` via `neon/tarpit` (`1ba8903`) | **merged** | Retained (do not delete); core-only step 1 |
 | `neon/status-split` | `a47f485` | merged into `v0.1` (`79a7503`) | **merged** | Retained (do not delete) |
@@ -34,18 +37,20 @@ Entry point & doc map: `CLAUDE.md`. Append-only decisions: `docs/DECISIONS.md`. 
 
 ## Open items (core)
 
-- **Honeypot (and other internet-driven containers) log-flood check:** same class as tarpit Finding 2 (`ForwardToSyslog=yes` bypassing journald `LogRateLimitBurst`); mechanism may differ (`opencanary` may not log via journald). Not yet checked.
-- **`tarssh v0.7.6-vh.2` (`--version` mismatch):** `v0.7.6-vh.1` prints `0.7.5-vh.1` on `--version`; push the fork tag and re-pin (needs operator go-ahead).
-- **`NoNewPrivileges` vs LXC generator decision:** pending operator decision (blocks `dhcp-range` and `backnet-snat` fix sets).
-- **Remaining core work:** lost coverage line `3c-gpasswd-A`; `dhcp-range` and `backnet-snat` fix sets; canary README lab rerun; SR-10; AIDE installer side; recovery proofs (`age-plugin-yubikey` re-evaluation after `2026-12-17`).
-- **Closing task before `v0.1` push (Decision 56):** in-depth independent `logmon` security review (`.prompts/parking-lot.md`).
+- **Merge `neon/core-2` into `v0.1`:** waiting for operator review and explicit go-ahead.
+- **Step 3 — Integrity (AIDE) installer side:** after lab measurements.
+- **Step 4 — Recovery proofs (waits for YubiKey, Decision 61):** DEFCON 1 rebuild (case 8), YubiKey & paper-key restores, and `age-plugin-yubikey` `0.6.x` re-evaluation (after `2026-12-17`).
+- **Production fix sets (already in `v0.1` / `neon/core-2`, only live rollout remains):** `dhcp-range` and `backnet-snat` (do not depend on `NoNewPrivileges`), `2026-12-10-nnp`, and the `canary-defcon` / `2026-12-04-security` README `labtest/` re-run in `~/cluster_docs/fixes/`.
+- **SR-10 (off-box dead-man on puller box):** open, design only (`docs/security-review.md:850`); requires always-on puller hardware + independent off-box ntfy/Discord credentials (not lab-only).
+- **`tarssh v0.7.6-vh.2` (`--version` mismatch):** `v0.7.6-vh.1` prints `0.7.5-vh.1` on `--version`; push fork tag and re-pin (needs operator go-ahead).
+- **Closing task before `v0.1` release (Decision 62, amending Decision 56):** in-depth independent `logmon` security review (`.prompts/parking-lot.md`).
 - **Open roadmap decisions (`R4`–`R10`):** tracked in `docs/DECISIONS.md`.
 
 ## Next (in order)
 
-1. **Core step 2:** lost `3c-gpasswd-A` line; `NoNewPrivileges` vs LXC generator decision (**operator, pending**); `dhcp-range` and `backnet-snat` fix sets after it; canary README lab rerun; SR-10.
+1. **Review & merge `neon/core-2` into `v0.1`** *(needs explicit operator go-ahead)*.
 2. **Step 3:** AIDE installer side.
-3. **Step 4:** Recovery proofs (`age-plugin-yubikey` re-evaluation after `2026-12-17`).
+3. **Step 4:** Recovery proofs *(waits for the operator's YubiKey, Decision 61; `age-plugin-yubikey` re-evaluation after `2026-12-17`)*.
 4. **Step 5:** Final M1 acceptance from `clean` (plus idempotency second run).
-5. **Closing:** In-depth independent `logmon` security review (Decision 56).
-6. **Push:** Push `v0.1` *(needs explicit operator go-ahead)*.
+5. **Closing:** In-depth independent `logmon` security review (Decision 62).
+6. **Push & release:** Push final `v0.1` / fast-forward `main`, tag, and announce `v0.1` *(needs explicit operator go-ahead)*.
