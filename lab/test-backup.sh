@@ -411,10 +411,10 @@ case7() {
   hr "7. restore end to end (VM to snapshot clean, install.sh, restore.sh)"
   mark
   # the state to come back
-  run incus exec www -- sh -c "mkdir -p $WEB/sub && for i in 0 1 2 3 4 5 6 7 8 9; do echo \"<p>restore test \$i</p>\" > $WEB/p\$i.html; done; echo nested > $WEB/sub/n.html; chmod 0640 $WEB/sub/n.html"
+  run incus exec www -- sh -c "mkdir -p $WEB/sub && for i in 0 1 2 3 4 5 6 7 8 9; do echo \"<p>restore test \$i</p>\" > $WEB/p\$i.html; done; echo nested > $WEB/sub/n.html; chmod 0640 $WEB/sub/n.html; ln -sfn p0.html $WEB/l0.html; ln -sfn ../p1.html $WEB/sub/up.html"
   run incus exec znc -- sh -c "systemctl stop znc && sed -i '1i // vh-test $(date +%s)' /var/lib/znc/configs/znc.conf && systemctl start znc"
   local site0 serial0 znc0 wgpub0 ca0 sums0
-  site0=$(run incus exec www -- sh -c "cd $WEB && find . -printf '%P %U %G %m %y\n' | LC_ALL=C sort; find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum" | sha)
+  site0=$(run incus exec www -- sh -c "cd $WEB && find . -printf '%P %U %G %m %y %l\n' | LC_ALL=C sort; find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum" | sha)
   serial0=$(run dig +short @"$NSIP" "$DOMAIN" SOA | awk '{print $3}')
   znc0=$(run incus exec znc -- sha256sum /var/lib/znc/configs/znc.conf | cut -d' ' -f1)
   wgpub0=$(run wg show "$WGIF" public-key)
@@ -422,6 +422,14 @@ case7() {
   sums0=$(run incus exec logmon -- sh -c "ls /var/spool/logmon/defcon | grep -c '^defcon-.*jsonl$'")
   run systemctl start vh-backup-export.service >/dev/null 2>&1 && vhb main run >/dev/null 2>&1 &&
     ok "export and pull of the state to restore (serial $serial0, $sums0 summary file(s))" || { bad "export + pull failed"; expect 1 "case 7"; return; }
+  # 2026-12-16 (finding 4): the site's symlinks travel as site-links.tsv (vh-untar never makes
+  # them on the host), and the export holds no symlink at all
+  local links nl
+  links=$(run cat "$OUTBOX/current/site-links.tsv" 2>/dev/null | LC_ALL=C sort)
+  nl=$(run find "$OUTBOX/current" -type l 2>/dev/null | wc -l)
+  [[ $links == $'l0.html\tp0.html\nsub/up.html\t../p1.html' && $nl -eq 0 ]] &&
+    ok "site-links.tsv lists the 2 site symlinks with their targets; the export holds no symlink" ||
+    bad "site-links.tsv: '${links//$'\t'/ -> }', symlinks in the export: $nl"
   rm -rf "$T/r7"
   vhb main restore --to "$T/r7" --secrets "$IDP" 2>&1 | indent
   [[ -f $T/r7/secrets/host/etc/wireguard/host.key ]] && ok "vh-backup restore --secrets (the paper identity): secrets decrypted" || bad "no decrypted secrets"
@@ -450,8 +458,8 @@ case7() {
   out=$(run phases/10-selftest.sh -c "$CFG" apply 2>&1) && rc=0 || rc=$?
   printf '%s\n' "$out" | tail -n 2 | indent
   [[ $rc -eq 0 ]] && ok "10-selftest passes after the restore" || bad "10-selftest failed after the restore"
-  [[ $(run incus exec www -- sh -c "cd $WEB && find . -printf '%P %U %G %m %y\n' | LC_ALL=C sort; find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum" | sha) == "$site0" ]] &&
-    ok "web_root: the same files, owners and modes" || bad "web_root differs from the original"
+  [[ $(run incus exec www -- sh -c "cd $WEB && find . -printf '%P %U %G %m %y %l\n' | LC_ALL=C sort; find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum" | sha) == "$site0" ]] &&
+    ok "web_root: the same files, owners, modes and symlinks (with their targets)" || bad "web_root differs from the original"
   local s1; s1=$(run dig +short @"$NSIP" "$DOMAIN" SOA | awk '{print $3}')
   [[ -n $s1 && $s1 -gt $serial0 ]] && ok "the zone serves serial $s1 > the backup's $serial0" || bad "zone serial ${s1:-none} not above $serial0"
   [[ $(run incus exec znc -- sha256sum /var/lib/znc/configs/znc.conf | cut -d' ' -f1) == "$znc0" ]] && ok "ZNC's live config is the backup's" || bad "ZNC config differs"
@@ -465,7 +473,7 @@ case7() {
     { grep '  changed  ' <<<"$out" | indent; bad "the second restore.sh changed something (rc $rc)"; }
   run rm -rf /root/restore
   rm -rf "$T/r7"
-  expect 14 "case 7"
+  expect 15 "case 7"
 }
 
 case9() {
