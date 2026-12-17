@@ -1,6 +1,6 @@
 # vanityhost — status
 
-Last updated: 2026-12-16T21:15-05:00.
+Last updated: 2026-12-16T21:37-05:00.
 Entry point & doc map: `CLAUDE.md`. Append-only decisions: `docs/DECISIONS.md`. Round-by-round log: `docs/HISTORY.md`. Milestones: `docs/ROADMAP.md`. Reference snapshot: `~/cluster_docs/` (`configs/2026-11-29`, `STATE.txt` 2026-11-30T03:33Z).
 
 ## Current state
@@ -45,7 +45,9 @@ Entry point & doc map: `CLAUDE.md`. Append-only decisions: `docs/DECISIONS.md`. 
 ## Open items (core)
 
 - **Lab-verify `code/core-2-fixes`** (needs the operator: `sudo lab/vbox-lab.sh nat-up` and `sudo lab/wg-lab.sh up`): both configs from `clean`, M1, passive, red team (F4 on tarpit), antispoof, idempotency, `lab/test-backup.sh` incl. case 7 restore.
-- **Open question (operator):** a security advisory or a CHANGELOG security note for the public `v0.1` (`7434ab9` ships findings 1 and 4) once the fix is pushed?
+- **`v0.1` advisory (Decision 65, operator 2026-12-16T21:22-05:00):** yes, a GitHub security advisory + the CHANGELOG `### Security` entry once the fix is pushed. Draft: `.prompts/reports/advisory-draft-2026-12-16-v0.1-backup.md` (untracked). **Publishing needs a separate go-ahead.**
+- **Preseed rewrite (Decision 66):** rewrite `lab/vbox/debian13-preseed.cfg` from Debian's sources only (no lines from VirtualBox's GPLv3 template), in the **pre-release docs sweep**.
+- **`pip-audit` for the security gate (approved 2026-12-16T21:28-05:00, `pipx install pip-audit`): blocked:** `pipx` isn't installed on crash; installing pipx or `pip install --user` needs the operator's OK. The gate stays 9 pass / 1 fail (pip-audit missing).
 - **Merge `neon/core-2` (+ `code/core-2-fixes`) into `v0.1`:** waiting for the lab run, operator review and explicit go-ahead.
 - **Step 3 — Integrity (AIDE) installer side:** after lab measurements.
 - **Step 4 — Recovery proofs (waits for YubiKey, Decision 61):** DEFCON 1 rebuild (case 8), YubiKey & paper-key restores, and `age-plugin-yubikey` `0.6.x` re-evaluation (after `2026-12-17`).
