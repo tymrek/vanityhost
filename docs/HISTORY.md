@@ -143,6 +143,14 @@ Rules and authoritative doc map: `CLAUDE.md`.
   the "only the branch flakes" rule. SR-30: pyasn1 and urllib3 are loaded in opencanaryd but not
   reached by any enabled decoy (lab trace).
 
+- **Core step 2 merged locally into `v0.1`** (`2026-12-17T00:58-05:00`, Decisions 68–71): the operator
+  attributed the anti-spoof flake to the installs, not the branch (the rule that had pinned it on the
+  branch compared code versions instead; Claude's error), made harness reliability a release blocker, and
+  approved a local fast-forward of `v0.1` to `code/core-2-fixes` (22 commits over `7434ab9`, no merge
+  commit). Offline suites and the security gate (10/0) pass on `v0.1`. The push and the `v0.1` advisory wait
+  for the operator. The 2026-12-16 handoff (schedule, hands-on docs sweep) went into STATUS, ROADMAP and
+  Decision 71.
+
 
 ## Not settings (by design)
 

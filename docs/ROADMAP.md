@@ -18,6 +18,29 @@ Decided 2026-12-12T18:06-05:00 (tarpit included 2026-12-12T18:11-05:00; `ircbot`
 4. Prove recovery: lab case 8 (DEFCON 1 rebuild), YubiKey and paper-key restores, `age-plugin-yubikey` `0.6.x` re-evaluation (after `2026-12-17`).
 5. Final M1 acceptance from `clean` on `v0.1` with all of the above, plus the idempotency second run.
 
+*Update 2026-12-17T00:58-05:00:* step 2 now includes the pre-merge security fixes of neon's 2026-12-13 review
+(`code/core-2-fixes`, Decisions 63–70), lab-verified on both configs and fast-forwarded into `v0.1` **locally**
+(`7022d94`); the push and the `v0.1` advisory (Decision 65) wait for the operator's go-ahead.
+
+### v0.1 release gates (added 2026-12-17T00:58-05:00)
+
+Release, not merge, blockers; each needs its own task:
+
+- **Independent logmon security review** (Decisions 56, 62): neon, Saturday 2026-12-19 evening; scope = the
+  parking-lot row of 2026-12-12T20:28-05:00; the task file is written before then.
+- **Recovery proofs, step 4** (Decision 61): YubiKey due Tuesday 2026-12-22; Wednesday 2026-12-23: lab case 8
+  (DEFCON 1 rebuild), YubiKey and paper-key restores, `age-plugin-yubikey` 0.6.x re-evaluation.
+- **Anti-spoofing harness reliability** (Decision 69): `lab/antispoof-vm.py` captures the NIC state (link, veth
+  on the bridge, fdb) between `set_filters(False)` and the send, waits for the re-plug instead of a fixed 2 s,
+  and shows N consecutive clean runs. The log-transport mTLS deferral to v0.2 rests on this test.
+- **Docs sweep, hands-on** (Decision 71): the operator and Claude install vanityhost **by hand** on a VM or
+  rented hardware, following only the docs, and fix the user interface as they go. Goal: someone less technical
+  than the operator can install **and operate** it. Operating is the harder part: trigger real alerts on the test
+  install (a honeypot touch, a failed backup, a stopped container) and walk each through `docs/runbook.md` as a
+  newcomer would, with clear yes/no steps. Folded in: neon's docs audit
+  (`.prompts/reports/neon-docs-2026-12-13-2217-report.md`, local), the preseed rewrite from Debian's sources
+  only (Decision 66), the runbook anchors, and SR-30's wording ("loaded, not reached", 2026-12-17 lab trace).
+
 ---
 
 ## M0 — Workstation platform (operator task, not repo work)

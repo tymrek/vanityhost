@@ -295,3 +295,9 @@ Extracted from `docs/HISTORY.md` (the round-by-round notes) and `CLAUDE.md`. Dat
 ### 70 — Merge `code/core-2-fixes` into `v0.1` locally; the push waits (2026-12-17T00:45-05:00)
 - **Decision (operator):** fast-forward `v0.1` to `code/core-2-fixes` (which contains `neon/core-2`) locally. **Push deferred:** "no one is downloading this code yet"; publishing the fix and the advisory (Decision 65) needs a separate go-ahead.
 - **Alternatives rejected:** pushing with the merge (nothing is waiting on it; the advisory and the push go together later).
+
+### 71 — The docs sweep is a hands-on install-and-operate test for a less technical operator (2026-12-16T22:28-05:00)
+- **Decision (operator, stated 2026-12-16T22:28-05:00; recorded 2026-12-17T00:58-05:00):** the pre-release docs sweep is done hands-on: the operator and Claude install vanityhost by hand on a VM or rented hardware, following only the docs, and fix the user interface as they go. **Goal:** someone less technical than the operator can install **and operate** vanityhost. Folded in: neon's docs audit, the preseed rewrite (Decision 66), the runbook anchors.
+- **Claude's note (adopted into the sweep's scope):** operating is the harder part (reading a DEFCON alert at 3 a.m. and following the runbook correctly). The sweep triggers real alerts on the test install (a honeypot touch, a failed backup, a stopped container) and walks each through `docs/runbook.md` as a newcomer would. The "labyrinthine to an attacker" stance (2026-12-11) and this goal are compatible only if the complexity stays inside the installer and the alerts and the operator sees clear yes/no steps.
+- **Alternatives rejected:** a desk review of the docs only (doesn't test whether a newcomer can follow them, or operate the system).
+- Source: `.prompts/handoff-2026-12-16.md` (local).

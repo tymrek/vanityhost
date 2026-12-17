@@ -1,12 +1,13 @@
 # vanityhost — status
 
-Last updated: 2026-12-17T00:35-05:00.
+Last updated: 2026-12-17T00:58-05:00.
 Entry point & doc map: `CLAUDE.md`. Append-only decisions: `docs/DECISIONS.md`. Round-by-round log: `docs/HISTORY.md`. Milestones: `docs/ROADMAP.md`. Reference snapshot: `~/cluster_docs/` (`configs/2026-11-29`, `STATE.txt` 2026-11-30T03:33Z).
 
 ## Current state
 
-- **Core step 1: DONE & PUSHED** (`v0.1` == `origin/v0.1` == `7434ab9`, operator pushed `2026-12-13T01:05-05:00`, Decision 62).
-- **Core step 2: COMPLETE on `neon/core-2` (unmerged, unpushed; ready for operator review/merge go-ahead):**
+- **`v0.1` local (fast-forwarded to `7022d94`, then this docs commit on top): core step 2 + the pre-merge security fixes MERGED LOCALLY, READY TO PUSH (operator go-ahead)** (`2026-12-17T00:58-05:00`, Decisions 68–70, report `.prompts/reports/code-2026-12-17-merge.md`, local). Fast-forward of `code/core-2-fixes` (22 commits over `7434ab9`: `neon/core-2`'s 7 and the fixes' 15, no merge commits). On `v0.1`: every offline suite passes (render-variants 54, backup-untar 78, test-roles 109, …), shellcheck 92 scripts clean, security gate **10/0**; no lab rerun (product code identical to the lab-verified `54a69a0`; only DECISIONS/HISTORY/STATUS differ). **`origin/v0.1` is still `7434ab9`: nothing pushed.** The push and the `v0.1` advisory (Decision 65) go together, on the operator's word.
+- **Core step 1: DONE & PUSHED** (`origin/v0.1` == `7434ab9`, operator pushed `2026-12-13T01:05-05:00`, Decision 62).
+- **Core step 2: COMPLETE, merged locally into `v0.1` on 2026-12-17 (see above):**
   - **Decisions 59–62 recorded** (`docs/DECISIONS.md`, `CONTRIBUTING.md`): Option B global `NoNewPrivileges=yes`, repo public since `2026-12-10` with no PRs accepted `"until we are into creating containers"`, step 4 recovery proofs wait for the operator's YubiKey (in the mail), and Decision 62 amending Decision 56 (in-depth `logmon` review closes the `v0.1` **release**, no longer blocking pushes).
   - **NoNewPrivileges Option B implemented:** global `/etc/systemd/system/service.d/zzzz-nnp.conf` (`NoNewPrivileges=yes`) in every container with one-time `ct_baseline` restart, per-unit `vh-tarpit-spool.service.d/zzzz-sandbox.conf` (`PrivateNetwork=yes`), fail-closed empty-allowlist proof check in `tests/passive/30-containers.sh` (`66/66` services on default 6 containers, `75/75` services on tarpit 7 containers), 3 `while read`/`incus exec`/`ssh` stdin-swallowing fixes (`30-containers.sh`, `lab/test-backup.sh`, `phases/restore.sh`), and updated `docs/security.md`, `docs/runbook.md#nonewprivileges-selftest`, `docs/cheatsheet.md`.
   - **Tarpit provisioning OOM fixed (release blocker):** reproduced `1/12` OOM-kills (`rc=137`, `Memory cgroup out of memory: Killed process ... (apt-get)`) and `12/12` pids fork rejections under `128MiB`/`64` (`apt-get` peaks at `~240 MiB`); fixed `mrole_unit`, `role_honey`, and `role_canary` in `phases/07-roles.sh` + `ct_verify_memory_limit` in `phases/ct.sh` + live cgroup `memory.max` check in `tests/passive/65-roles.sh` so limits apply strictly after provisioning and before any service starts/exposes (`12/12` fresh runs with `0` OOMs, `0` fork rejects, `memory.max = 134217728`).
@@ -40,9 +41,10 @@ Entry point & doc map: `CLAUDE.md`. Append-only decisions: `docs/DECISIONS.md`. 
 
 | Worktree / Branch | Commit | Base / Ancestry | State | Notes |
 |---|---|---|---|---|
-| `~/vanityhost` (`code/core-2-fixes`) | `884bbfc`+docs | off `neon/core-2` (`a84dc9d`) | code done, offline-tested, **lab pending**, unmerged, unpushed | Neon review findings 1, 3, 4, 6 + license hygiene (Decision 63) |
-| `neon/core-2` | `a84dc9d` | off `v0.1` (`7434ab9`) | lab-verified, unmerged, unpushed | Core step 2: Option B NNP, tarpit OOM fix, honey/www log-flood bounds, `defcon 0.8.8`, `attackcheck` SSH fix |
-| `v0.1` / `origin/v0.1` | `7434ab9` | pushed `2026-12-13` | public, unchanged | Core step 1 merged & pushed (Decision 62) |
+| `~/vanityhost` (`v0.1`, local) | ff to `7022d94` + the merge-docs commit | ff of `code/core-2-fixes` over `7434ab9` | **ready to push (operator go-ahead)** | Core step 1 + step 2 + pre-merge fixes (Decisions 63–70) |
+| `origin/v0.1` | `7434ab9` | pushed `2026-12-13` | public, unchanged | Core step 1 (Decision 62); the fix isn't public yet |
+| `code/core-2-fixes` | `7022d94` | off `neon/core-2` | **merged** into `v0.1` (local, 2026-12-17T00:58-05:00) | Retained (do not delete) |
+| `neon/core-2` | `a84dc9d` | off `7434ab9` | **merged** into `v0.1` (local, 2026-12-17T00:58-05:00) | Retained (do not delete) |
 | `main` | `b41f445` | `origin/main` | behind `v0.1`, untouched | Fast-forward after final core acceptance & release |
 | `neon/nnp-options` | `1a6b531` | off `7434ab9` | superseded by `neon/core-2` | Option A/B/C prototype record (Decision 59 accepted Option B) |
 | `neon/tarpit` | `f1439db` | merged into `v0.1` (`1ba8903`) | **merged** | Retained (do not delete); core + tarpit + `defcon 0.8.7` |
@@ -56,13 +58,14 @@ Entry point & doc map: `CLAUDE.md`. Append-only decisions: `docs/DECISIONS.md`. 
 
 ## Open items (core)
 
-- **Before merging `code/core-2-fixes`:** the operator's decision on the anti-spoof flake (above). Everything else is lab-verified on both configs. Preseed install waits for the Decision 66 rewrite.
+- **Push `v0.1` + publish the advisory (Decisions 65, 70):** needs the operator's go-ahead; draft `.prompts/reports/advisory-draft-2026-12-16-v0.1-backup.md` (untracked; fill in the patched commit when pushing).
+- **RELEASE BLOCKER: anti-spoofing harness reliability (Decision 69):** instrument `lab/antispoof-vm.py` (NIC state between `set_filters(False)` and the send; wait for the re-plug, not a fixed 2 s), then N consecutive clean runs. The log-transport mTLS deferral rests on it. (Moved from the parking-lot row of 2026-12-16T22:25-05:00.)
+- **RELEASE GATE: docs sweep, hands-on install and operate (Decision 71, ROADMAP "v0.1 release gates"):** includes neon's docs audit, the preseed rewrite (Decision 66) and the runbook walk-through with real alerts.
 - **`v0.1` advisory (Decision 65, operator 2026-12-16T21:22-05:00):** yes, a GitHub security advisory + the CHANGELOG `### Security` entry once the fix is pushed. Draft: `.prompts/reports/advisory-draft-2026-12-16-v0.1-backup.md` (untracked). **Publishing needs a separate go-ahead.**
 - **Preseed rewrite (Decision 66):** rewrite `lab/vbox/debian13-preseed.cfg` from Debian's sources only (no lines from VirtualBox's GPLv3 template), in the **pre-release docs sweep**.
 - **`pip-audit`:** installed by the operator (2026-12-16T22:38-05:00); security gate 10/0.
-- **Anti-spoof flake (operator decision):** see the 2026-12-17 entry above; parking-lot row 2026-12-16T22:25-05:00.
+- **Anti-spoof flake:** not attributed to the branch (Decision 68); its fix is the release blocker above.
 - **SR-30 wording:** "loaded, not reached" with the 2026-12-17 lab evidence, at the next SR-30 change.
-- **Merge `neon/core-2` (+ `code/core-2-fixes`) into `v0.1`:** waiting for the lab run, operator review and explicit go-ahead.
 - **Step 3 — Integrity (AIDE) installer side:** after lab measurements.
 - **Step 4 — Recovery proofs (waits for YubiKey, Decision 61):** DEFCON 1 rebuild (case 8), YubiKey & paper-key restores, and `age-plugin-yubikey` `0.6.x` re-evaluation (after `2026-12-17`).
 - **Production fix sets (already in `v0.1` / `neon/core-2`, only live rollout remains):** `dhcp-range` and `backnet-snat` (do not depend on `NoNewPrivileges`), `2026-12-10-nnp`, and the `canary-defcon` / `2026-12-04-security` README `labtest/` re-run in `~/cluster_docs/fixes/`.
@@ -71,9 +74,16 @@ Entry point & doc map: `CLAUDE.md`. Append-only decisions: `docs/DECISIONS.md`. 
 - **Closing task before `v0.1` release (Decision 62, amending Decision 56):** in-depth independent `logmon` security review (`.prompts/parking-lot.md`).
 - **Open roadmap decisions (`R4`–`R10`):** tracked in `docs/DECISIONS.md`.
 
+## Schedule (operator, 2026-12-16T22:28-05:00)
+
+- **Saturday 2026-12-19, evening:** neon's independent **logmon security review** (Decisions 56, 62); Claude writes its task file before then (scope: the parking-lot row of 2026-12-12T20:28-05:00).
+- **Tuesday 2026-12-22:** the YubiKey should arrive.
+- **Wednesday 2026-12-23:** YubiKey setup → **step 4**, the recovery proofs (Decision 61); reminder in the chat for 20:10 EST.
+- **Docs sweep:** after core; hands-on (Decision 71).
+
 ## Next (in order)
 
-1. **Review & merge `neon/core-2` into `v0.1`** *(needs explicit operator go-ahead)*.
+1. **Push `v0.1` and publish the advisory** *(needs explicit operator go-ahead; Decisions 65, 70)*.
 2. **Step 3:** AIDE installer side.
 3. **Step 4:** Recovery proofs *(waits for the operator's YubiKey, Decision 61; `age-plugin-yubikey` re-evaluation after `2026-12-17`)*.
 4. **Step 5:** Final M1 acceptance from `clean` (plus idempotency second run).
