@@ -108,7 +108,7 @@ on, none does. Its IPv6 frame raises the IPv6 rule's counter and never reaches l
 <a id="bridge-isolation"></a>
 ### Bridge isolation: default deny between containers on every bridge
 
-*(Added 2026-12-16T21:45-05:00 — Decision 63, neon's review finding 3.)*
+*(Added 2026-12-16T21:01-05:00 — Decision 63, neon's review finding 3.)*
 
 Same-bridge traffic between two containers never reaches the `inet` forward chain; only the
 `bridge isolate` table (`templates/host/etc/nftables-isolate.nft`, 03-firewall) sees it. Each

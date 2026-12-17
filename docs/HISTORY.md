@@ -126,6 +126,15 @@ Rules and authoritative doc map: `CLAUDE.md`.
   - Rendered scripts pass `bash -n` and shellcheck; example, lab and a honey/znc-off
     variant all render.
 
+- **Core step 2 pre-merge security fixes** (`2026-12-16T21:15-05:00`, `code/core-2-fixes`,
+  Decision 63): neon's 2026-12-13 review of `neon/core-2` found that host-root backup tools
+  trusted tar streams from containers (finding 1, CRITICAL: an absolute member name wrote
+  outside the destination; finding 4, HIGH: unbounded streams, FIFOs in the manifest, prefix
+  matching of container names) and that the honeynet bridge accepted all traffic between
+  honey and the tarpit (finding 3, HIGH). Fixed with the shared bounded extractor `vh-untar`,
+  default-deny bridge isolation, and the apex 301's security headers (finding 6). Offline
+  tests reproduce findings 1 and 4 on the old code and pass on the new; lab run pending.
+
 
 ## Not settings (by design)
 

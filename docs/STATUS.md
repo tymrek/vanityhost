@@ -1,6 +1,6 @@
 # vanityhost — status
 
-Last updated: 2026-12-13T02:20:00-05:00.
+Last updated: 2026-12-16T21:15-05:00.
 Entry point & doc map: `CLAUDE.md`. Append-only decisions: `docs/DECISIONS.md`. Round-by-round log: `docs/HISTORY.md`. Milestones: `docs/ROADMAP.md`. Reference snapshot: `~/cluster_docs/` (`configs/2026-11-29`, `STATE.txt` 2026-11-30T03:33Z).
 
 ## Current state
@@ -16,13 +16,20 @@ Entry point & doc map: `CLAUDE.md`. Append-only decisions: `docs/DECISIONS.md`. 
   - **End-to-end verification of `neon/core-2` from `clean`:**
     - Default `lab/lab.toml`: M1 **ACCEPTED (6/6)**, passive `172/0/3`, red-team `36/0/1`, idempotent (`0 changed`), Option B `66/66`, `test-antispoof.sh` **52/52**.
     - Tarpit-enabled config: M1 **ACCEPTED (6/6)**, passive `195/0/2`, red-team `36/0/1`, idempotent (`0 changed`), Option B `75/75` + `vh-tarpit-spool` `PrivateNetwork=yes`, `tarpit` `memory.max=134217728` + `0` OOMs, `test-antispoof.sh` **62/62**.
+- **Core step 2 pre-merge fixes: CODE DONE on `code/core-2-fixes` (off `neon/core-2` `a84dc9d`; unmerged, unpushed), LAB NOT YET RUN** (`2026-12-16T21:15-05:00`, Decision 63, neon's 2026-12-13 review):
+  - Finding 1 (CRITICAL) + 4 (HIGH), `7817436`: new `vh-untar` (bounded, validated tar extraction from a container: byte cap, member names, no host symlinks, `O_NOFOLLOW|O_EXCL` under `dir_fd`, hardlinks/devices/FIFOs skipped and counted); `vh-backup-roles` and `vh-backup-export` use it; every container stream capped (`[backup].max_stream_mib`, default 1024); manifest hashes regular files only; exact-name `incus list` everywhere (7 call sites); `phases/restore.sh` refuses symlinks in sealed parts. Offline `tools/test-backup-untar.py` 78/78 (31/78 on `a84dc9d`: reproduces findings 1 and 4).
+  - Finding 3 (HIGH) + 6 (MEDIUM), `3a047d8`: `bridge isolate` default deny on every non-backnet bridge (honeynet: ARP only, rest `FWD-DROP`); apex 301 imports `(security_headers)`. `884bbfc`: red-team F4 (honey ↔ tarpit, expect 15).
+  - License hygiene, `22ddf9f`: SPDX on 5 tarpit scripts; preseed header.
+  - Offline: every suite in CONTRIBUTING passes (render-variants 54, backup-untar 78, test_backup 29, digest 44, test-roles 109, …); shellcheck 92 scripts clean; security-gate 9/1 (the 1 = `pip-audit` not installed on crash, unchanged).
+  - **Expected lab deltas vs the core-2 baseline:** passive +3 in both configs (80-backup +2, 60-services apex +1) → `175/0/3` and `198/0/2`; red-team default `36/0/2` (F4 skip), tarpit `51/0/1` (F4 +15). Report: `.prompts/reports/code-2026-12-16-core2-fixes.md` (local).
 - **Production (`irc`):** untouched by lab runs. Still runs `defcon 0.4.0` + canary-defcon parts 1–3.
 
 ## Live branches & worktrees
 
 | Worktree / Branch | Commit | Base / Ancestry | State | Notes |
 |---|---|---|---|---|
-| `~/vanityhost` (`neon/core-2`) | *(HEAD)* | off `v0.1` (`7434ab9`) | lab-verified, unmerged, unpushed | Core step 2: Option B NNP, tarpit OOM fix, honey/www log-flood bounds, `defcon 0.8.8`, `attackcheck` SSH fix |
+| `~/vanityhost` (`code/core-2-fixes`) | `884bbfc`+docs | off `neon/core-2` (`a84dc9d`) | code done, offline-tested, **lab pending**, unmerged, unpushed | Neon review findings 1, 3, 4, 6 + license hygiene (Decision 63) |
+| `neon/core-2` | `a84dc9d` | off `v0.1` (`7434ab9`) | lab-verified, unmerged, unpushed | Core step 2: Option B NNP, tarpit OOM fix, honey/www log-flood bounds, `defcon 0.8.8`, `attackcheck` SSH fix |
 | `v0.1` / `origin/v0.1` | `7434ab9` | pushed `2026-12-13` | public, unchanged | Core step 1 merged & pushed (Decision 62) |
 | `main` | `b41f445` | `origin/main` | behind `v0.1`, untouched | Fast-forward after final core acceptance & release |
 | `neon/nnp-options` | `1a6b531` | off `7434ab9` | superseded by `neon/core-2` | Option A/B/C prototype record (Decision 59 accepted Option B) |
@@ -37,7 +44,9 @@ Entry point & doc map: `CLAUDE.md`. Append-only decisions: `docs/DECISIONS.md`. 
 
 ## Open items (core)
 
-- **Merge `neon/core-2` into `v0.1`:** waiting for operator review and explicit go-ahead.
+- **Lab-verify `code/core-2-fixes`** (needs the operator: `sudo lab/vbox-lab.sh nat-up` and `sudo lab/wg-lab.sh up`): both configs from `clean`, M1, passive, red team (F4 on tarpit), antispoof, idempotency, `lab/test-backup.sh` incl. case 7 restore.
+- **Open question (operator):** a security advisory or a CHANGELOG security note for the public `v0.1` (`7434ab9` ships findings 1 and 4) once the fix is pushed?
+- **Merge `neon/core-2` (+ `code/core-2-fixes`) into `v0.1`:** waiting for the lab run, operator review and explicit go-ahead.
 - **Step 3 — Integrity (AIDE) installer side:** after lab measurements.
 - **Step 4 — Recovery proofs (waits for YubiKey, Decision 61):** DEFCON 1 rebuild (case 8), YubiKey & paper-key restores, and `age-plugin-yubikey` `0.6.x` re-evaluation (after `2026-12-17`).
 - **Production fix sets (already in `v0.1` / `neon/core-2`, only live rollout remains):** `dhcp-range` and `backnet-snat` (do not depend on `NoNewPrivileges`), `2026-12-10-nnp`, and the `canary-defcon` / `2026-12-04-security` README `labtest/` re-run in `~/cluster_docs/fixes/`.
