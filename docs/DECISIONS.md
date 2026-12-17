@@ -278,3 +278,20 @@ Extracted from `docs/HISTORY.md` (the round-by-round notes) and `CLAUDE.md`. Dat
 - **Decision:** the git-ignored `private.toml` pins defcon 0.8.8 (`binary_sha256 = "c00b0bf…"`, the core-2 build), matching what core-2 had put only into the generated `lab/lab.toml`. The previous 0.8.7 pin is kept there as a comment. Claude made this edit during the 2026-12-16 lab run (`lab/mkconfig.py` had reverted `lab/lab.toml` to 0.8.7 and 08-defcon refused the binary); accepted after the fact by the chat review, **pending the operator**, and reported to him.
 - **Rule going forward:** no agent edits `private.toml` without asking the operator first: it is the operator's real-values file.
 - **Alternatives rejected:** leaving the drift (every `mkconfig.py` run, e.g. `lab/test-backup.sh`, breaks the lab's 08-defcon); editing `lab/lab.toml` only (the drift that caused it).
+
+## Decisions (2026-12-17)
+
+### 68 — The anti-spoofing flake is not attributed to `code/core-2-fixes` (2026-12-17T00:45-05:00)
+- **Decision (operator):** the two anti-spoofing failures of 2026-12-16 (install A, tarpit config: 61/62 and 58/62) are not attributed to `code/core-2-fixes`.
+- **Evidence** (`.prompts/reports/code-2026-12-16-core2-lab.md`, § Finish): install A ran the same product code as installs B, D and E (`git diff 884bbfc 54a69a0` touches only docs and test scripts), and those passed 12 of 12, including D, which repeated A's prior red-team history. With 2 failures in 21 runs, the chance that both fall in the branch group of 15 by luck alone is C(15,2)/C(21,2) = 105/210 = 0.5: the data gives no evidence against the branch. Only filters-off positive controls failed; no filters-on check failed in 18 runs. Suspected cause, in the harness and unproven: `set_filters` re-plugs the NIC and waits a fixed 2 s.
+- **Correction recorded:** the Part 3 rule of 2026-12-16T22:50-05:00 ("only the branch flakes → caused by the branch") compared code versions when the variable was installs. Claude's error (the rule's author), not the run's.
+- **Alternatives rejected:** keeping the flake attributed to the branch until the harness is instrumented (blocks a merge on no evidence).
+
+### 69 — Anti-spoofing harness reliability is a v0.1 release blocker, not a merge blocker (2026-12-17T00:45-05:00)
+- **Decision (operator):** before v0.1 is released, `lab/antispoof-vm.py` must be made reliable: capture the NIC state (link, veth on the bridge, fdb) between `set_filters(False)` and the send; wait for the re-plug instead of a fixed 2 s; then show N consecutive clean runs (N set in that task).
+- **Rationale:** the v0.1 exception that defers mTLS for log transport to v0.2 (parking lot, 2026-12-12T20:28-05:00) holds only while anti-spoofing toward logmon is proven on every container NIC; a flaky positive control weakens that proof whatever the cause.
+- The parking-lot row of 2026-12-16T22:25-05:00 moves into STATUS and ROADMAP as this blocker.
+
+### 70 — Merge `code/core-2-fixes` into `v0.1` locally; the push waits (2026-12-17T00:45-05:00)
+- **Decision (operator):** fast-forward `v0.1` to `code/core-2-fixes` (which contains `neon/core-2`) locally. **Push deferred:** "no one is downloading this code yet"; publishing the fix and the advisory (Decision 65) needs a separate go-ahead.
+- **Alternatives rejected:** pushing with the merge (nothing is waiting on it; the advisory and the push go together later).
