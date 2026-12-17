@@ -136,7 +136,12 @@ Rules and authoritative doc map: `CLAUDE.md`.
   tests reproduce findings 1 and 4 on the old code and pass on the new. Lab (2026-12-16T22:28-05:00):
   both configs accepted from `clean` with every expected count; the lab exposed an F4 alert check
   that any `internal-blocked` alert satisfied (keyed per source since `6082ee9`) and a flaky
-  anti-spoof positive control (parked).
+  anti-spoof positive control (parked). Finish (2026-12-17T00:35-05:00): the tarpit config from
+  `clean` at the head and a control at `a84dc9d` both accepted; 18 more anti-spoof runs (6 on the
+  control, 12 on the branch, fresh and after red-team rounds, with per-run network state) were all
+  clean, so the two 2026-12-16 failures stayed unreproduced; stopped for the operator's decision under
+  the "only the branch flakes" rule. SR-30: pyasn1 and urllib3 are loaded in opencanaryd but not
+  reached by any enabled decoy (lab trace).
 
 
 ## Not settings (by design)

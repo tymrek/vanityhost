@@ -1,6 +1,6 @@
 # vanityhost — status
 
-Last updated: 2026-12-16T22:50-05:00.
+Last updated: 2026-12-17T00:35-05:00.
 Entry point & doc map: `CLAUDE.md`. Append-only decisions: `docs/DECISIONS.md`. Round-by-round log: `docs/HISTORY.md`. Milestones: `docs/ROADMAP.md`. Reference snapshot: `~/cluster_docs/` (`configs/2026-11-29`, `STATE.txt` 2026-11-30T03:33Z).
 
 ## Current state
@@ -16,7 +16,14 @@ Entry point & doc map: `CLAUDE.md`. Append-only decisions: `docs/DECISIONS.md`. 
   - **End-to-end verification of `neon/core-2` from `clean`:**
     - Default `lab/lab.toml`: M1 **ACCEPTED (6/6)**, passive `172/0/3`, red-team `36/0/1`, idempotent (`0 changed`), Option B `66/66`, `test-antispoof.sh` **52/52**.
     - Tarpit-enabled config: M1 **ACCEPTED (6/6)**, passive `195/0/2`, red-team `36/0/1`, idempotent (`0 changed`), Option B `75/75` + `vh-tarpit-spool` `PrivateNetwork=yes`, `tarpit` `memory.max=134217728` + `0` OOMs, `test-antispoof.sh` **62/62**.
-- **Core step 2 pre-merge fixes: LAB VERIFIED with two gaps (`2026-12-16T22:50-05:00`, report `.prompts/reports/code-2026-12-16-core2-lab.md`, local)** on `code/core-2-fixes` (HEAD after this entry; unmerged, unpushed). **Stopped and reported** on an anti-spoof harness flake (out of scope):
+- **Core step 2 pre-merge fixes, finish (`2026-12-17T00:35-05:00`, report `.prompts/reports/code-2026-12-16-core2-lab.md` § Finish): STOPPED on the anti-spoof flake rule** (Part 3 "only the branch flakes"):
+  - Tarpit from `clean` at head: M1 ACCEPTED, passive 198/0/2, red team **52/0/1** (keyed F4), idempotent; antispoof 62/62 ×3.
+  - Control `a84dc9d` (scratch worktree, removed): M1 ACCEPTED, 36/0/1, 195/0/2; antispoof **6/6 clean** (3 fresh, 3 after 2 red-team rounds).
+  - Branch after 2 red-team rounds: **3/3 clean** with F4, **3/3 clean** with F4 skipped (VM copy only; re-push verified, `redteam.sh` sha256 `c58319b1…` = committed). Branch total 15 runs, 2 failed, both on the one 2026-12-16 install; that install ran the **same product code** as the passing ones. Per-run state (conntrack, neigh, fdb, isolate counters) captured before runs 7–18: nothing unusual.
+  - **Operator decision needed:** accept the harness diagnosis (then: v0.1 **release blocker**, harness reliability, since the log-transport mTLS exception rests on it) or instrument `lab/antispoof-vm.py` to catch the flake with its state.
+  - Security gate **10/0** (pip-audit installed by the operator): 8 advisories in the OpenCanary pins, all the filed SR-30 set. **SR-30 reachability (lab, import + call trace of the real opencanaryd, one real client per enabled decoy):** pyasn1 is **loaded** (via `service_identity`) and urllib3 (via `requests`), **neither reached** (0 calls after startup). Proposed SR-30 wording: "loaded, not reached"; no severity change.
+  - Decision 67: `private.toml` pins defcon 0.8.8; agents ask before editing `private.toml`.
+- **Earlier entry: core step 2 pre-merge fixes, LAB VERIFIED with two gaps (`2026-12-16T22:28-05:00`, report `.prompts/reports/code-2026-12-16-core2-lab.md`, local)** on `code/core-2-fixes` (HEAD after this entry; unmerged, unpushed). **Stopped and reported** on an anti-spoof harness flake (out of scope):
   - Default `lab/lab.toml` from `clean`: M1 **ACCEPTED (6)**, passive **175/0/3**, red team **36/0/2**, idempotent (0 changed), antispoof **52/52**, `lab/test-backup.sh all` **57/57** (case 7 restore incl. the site's symlinks via `site-links.tsv`, `25fb967`); apex 301 carries HSTS, nosniff, Referrer-Policy, no Server (live `curl -sI`).
   - Tarpit config from `clean` (F4 at `884bbfc`): M1 **ACCEPTED (6)**, passive **198/0/2**, red team **51/0/1**, idempotent. F4's alert check was satisfied by an unrelated www alert (my mistake); fixed in `6082ee9` (keyed per source, expect 16) and rerun on the same install: **52/0/1**, DEFCON 2 `internal-blocked` for honey and for the tarpit. Antispoof **61/62, 58/62, 62/62** (3 runs): only filters-off positive controls failed, no filters-on failure, no harness frame dropped by the new rules (kernel log) → parked as a harness flake.
   - Lab fix: `private.toml` pinned defcon 0.8.7 while core-2's `lab/lab.toml` had 0.8.8; `mkconfig.py` reverted it. `private.toml` now pins 0.8.8 (`c00b0bf…`), old pin kept as a comment.
@@ -49,10 +56,12 @@ Entry point & doc map: `CLAUDE.md`. Append-only decisions: `docs/DECISIONS.md`. 
 
 ## Open items (core)
 
-- **Before merging `code/core-2-fixes` (Claude's view; operator's call):** (1) tarpit config from `clean` at the final commit (~40 min); (2) operator decision on the anti-spoof harness flake: accept as parked, or run the `a84dc9d` control first (~1 h). Preseed install waits for the Decision 66 rewrite.
+- **Before merging `code/core-2-fixes`:** the operator's decision on the anti-spoof flake (above). Everything else is lab-verified on both configs. Preseed install waits for the Decision 66 rewrite.
 - **`v0.1` advisory (Decision 65, operator 2026-12-16T21:22-05:00):** yes, a GitHub security advisory + the CHANGELOG `### Security` entry once the fix is pushed. Draft: `.prompts/reports/advisory-draft-2026-12-16-v0.1-backup.md` (untracked). **Publishing needs a separate go-ahead.**
 - **Preseed rewrite (Decision 66):** rewrite `lab/vbox/debian13-preseed.cfg` from Debian's sources only (no lines from VirtualBox's GPLv3 template), in the **pre-release docs sweep**.
-- **`pip-audit` for the security gate (approved 2026-12-16T21:28-05:00, `pipx install pip-audit`): blocked:** `pipx` isn't installed on crash; installing pipx or `pip install --user` needs the operator's OK. The gate stays 9 pass / 1 fail (pip-audit missing).
+- **`pip-audit`:** installed by the operator (2026-12-16T22:38-05:00); security gate 10/0.
+- **Anti-spoof flake (operator decision):** see the 2026-12-17 entry above; parking-lot row 2026-12-16T22:25-05:00.
+- **SR-30 wording:** "loaded, not reached" with the 2026-12-17 lab evidence, at the next SR-30 change.
 - **Merge `neon/core-2` (+ `code/core-2-fixes`) into `v0.1`:** waiting for the lab run, operator review and explicit go-ahead.
 - **Step 3 — Integrity (AIDE) installer side:** after lab measurements.
 - **Step 4 — Recovery proofs (waits for YubiKey, Decision 61):** DEFCON 1 rebuild (case 8), YubiKey & paper-key restores, and `age-plugin-yubikey` `0.6.x` re-evaluation (after `2026-12-17`).
