@@ -262,3 +262,14 @@ Extracted from `docs/HISTORY.md` (the round-by-round notes) and `CLAUDE.md`. Dat
 - **Rationale:** it is the same trust boundary as finding 1 (container-controlled backup content handled by host-root tools); splitting it out would leave restore exploitable on its own. The "stop and report a HIGH outside scope" rule exists so scope doesn't grow unseen; the change was reported, so the rule did its job.
 - **Alternatives rejected:** a separate commit or finding for the guard (restore would stay exploitable between the two).
 - **Still open (no operator answer yet):** an advisory or CHANGELOG security note for the public `v0.1`; the preseed provenance wording; `pip-audit` on crash for the security gate.
+
+### 65 — A GitHub security advisory for the public `v0.1` once the core-2 fixes are pushed (2026-12-16T21:22-05:00)
+- **Decision (operator, 2026-12-16T21:22-05:00):** once `code/core-2-fixes` is pushed, publish a short GitHub security advisory for the public `v0.1` (`7434ab9`, findings 1 and 4 of neon's 2026-12-13 review: the host-root backup tools trusted tar streams and names from containers), together with the CHANGELOG `### Security` entries already written. The draft lives untracked in `.prompts/reports/`. **Publishing needs a separate operator go-ahead**; nothing is published by this decision.
+- **Rationale:** the repository is public and anyone who ran `v0.1`'s backup (11-backup) is exposed to a root-level file write from a compromised container; production does not run it (Decision 63).
+- **Alternatives rejected:** a CHANGELOG note only (easy to miss for anyone running the tagged `v0.1`); no notice.
+- Also confirmed at 2026-12-16T21:28-05:00: deviation 4 (Decision 64).
+
+### 66 — Rewrite the lab preseed from Debian's sources only, in the pre-release docs sweep (2026-12-16T21:28-05:00)
+- **Decision (operator, 2026-12-16T21:28-05:00):** `lab/vbox/debian13-preseed.cfg` is rewritten independently from Debian's `example-preseed.txt` and the installer documentation, so that no line copied from VirtualBox's GPLv3 template (`debian_preseed.cfg`) remains (R3: no GPL code in the repository). VirtualBox's `--script-template` placeholder tokens are used only as its interface. **Timing:** the pre-release docs sweep, not the core-2 fixes, unless the lab's VirtualBox install fails on the current file.
+- **Context:** 26 of the file's 44 directive lines are textually identical to VirtualBox 7.0's template (measured 2026-12-16); the 2026-12-16 header reword (`22ddf9f`) kept a provenance note rather than hiding it.
+- **Alternatives rejected:** keeping the file with the provenance note (leaves possibly GPL-derived lines in an MIT/Apache repository); dropping the attribution without rewriting (misstates the file's origin).
