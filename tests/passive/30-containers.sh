@@ -6,7 +6,8 @@
 . "$(dirname "$0")/../lib.sh"
 mark
 for c in $(containers); do
-  [[ $(incus list "$(ctname "$c")" -f csv -c s 2>/dev/null) == RUNNING ]] && ok "$c running" || bad "$c not running"
+  # exact name (not `incus list NAME`, a prefix match: www would pass on a running www2)
+  [[ $(incus list -f csv -c ns 2>/dev/null | awk -F, -v n="$(ctname "$c")" '$1 == n {print $2}') == RUNNING ]] && ok "$c running" || bad "$c not running"
 done
 expect "$(wc -w <<<"$VH_ROLES")" "containers running ([roles] enabled)"
 [[ $(incus network get "$VH_BACKNET_BRIDGE" ipv6.address) == none ]] && ok "$VH_BACKNET_BRIDGE: no IPv6" || bad "$VH_BACKNET_BRIDGE has IPv6"

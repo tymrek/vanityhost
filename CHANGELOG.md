@@ -6,6 +6,9 @@ repository commits.
 
 ## [Unreleased]
 
+### Security
+- **Backup: containers are untrusted input to the host-root export and restore** (`2026-12-16`, Decision 63, neon's 2026-12-13 review findings 1 and 4; affects the public `v0.1` `7434ab9`): new `vh-untar` streams every container's output through a hard cap (`[backup].max_stream_mib`, default 1024), validates every tar member name before it touches the disk, never creates a container's symlink, device or FIFO on the host, and writes no-follow; `vh-backup-roles` (manifest roles) and `vh-backup-export` (www's site, logmon's summaries, the sealed parts, the zone) use only it. Restore re-checks `meta.tsv` and reads no-follow, recreates symlinks inside the container (they now round-trip; before, a role's symlinks weren't restored), and refuses a symlink in a sealed part. The manifest hashes regular files only; `vh-backup-export.service` times out after 4 h; container checks in `vh-backup-export`, `vh-tarpit-rotate`, `06-logmon`, `30-containers` and three lab tests match exact names. `docs/security.md#backup-trust-boundary`; tests: `tools/test-backup-untar.py` (78 checks), `tests/passive/80-backup.sh` (+2).
+
 ### Added
 - **Core step 2 — `NoNewPrivileges` Option B, `defcon 0.8.8`, and release-blocker fixes** (`2026-12-13`):
   - **Global `NoNewPrivileges=yes` in containers (Decision 59, Option B):** every container installs `/etc/systemd/system/service.d/zzzz-nnp.conf` (`phases/ct.sh` `ct_baseline`, one-time container restart on change) sorting after the Debian Incus image's `zzz-lxc-service.conf`, plus per-unit `vh-tarpit-spool.service.d/zzzz-sandbox.conf` restoring `PrivateNetwork=yes` on `logmon`. `tests/passive/30-containers.sh` enforces a fail-closed empty-allowlist proof check (`docs/runbook.md#nonewprivileges-selftest`).

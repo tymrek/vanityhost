@@ -601,6 +601,9 @@ def check(cfg):
         oh = opt(cfg, "backup.overdue_hours", 36)
         if not isinstance(oh, (int, float)) or isinstance(oh, bool) or oh <= 0:
             bad.append(f"backup.overdue_hours {oh!r}: a positive number of hours")
+        ms = opt(cfg, "backup.max_stream_mib", 1024)
+        if not isinstance(ms, int) or isinstance(ms, bool) or not 16 <= ms <= 1048576:
+            bad.append(f"backup.max_stream_mib {ms!r}: an integer, 16 to 1048576 (MiB)")
         if bad:
             row("FAIL", "config.backup", "; ".join(bad))
         else:

@@ -7,12 +7,18 @@
 #
 #   manifest.json     every file with size and sha256, versions, parts, export time
 #   config/           the host config and the non-secret files around it
-#   site/ site-meta.tsv   www's web_root, and each path's owner, group and mode
+#   site/ site-meta.tsv site-links.tsv   www's web_root, each path's owner, group, mode and
+#                     type, and each symlink's target (recreated in www by restore, never on here)
 #   dns/              ns's installed zone
 #   defcon/           logmon's hourly summaries, heartbeat, current level
 #   roles/            the manifest roles' plain backup paths and dumps (vh-backup-roles)
 #   secrets-*.age     host and container secrets, `tar | age -R recipients`: no plaintext
 #                     secret is ever written here, and no key that decrypts it is on the host
+#
+# Every container is untrusted here (docs/security.md#backup-trust-boundary): what one sends
+# goes through vh-untar, capped at MAX_STREAM_BYTES per stream ([backup].max_stream_mib):
+# tar streams validated member by member (no absolute or '..' names, no symlink created on the
+# host, no device or FIFO), everything else (sealed tars, the zone) only capped.
 #
 # Logs to syslog local6 (forwarded to logmon) as vh-backup-export: "ok <bytes> bytes, ..."
 # or "FAILED <part>: <reason>" (defcon backup-export-failed, docs/runbook.md#backup-export-failed).
@@ -23,6 +29,9 @@ ENV=/etc/vanityhost/backup.env
 # shellcheck source=/dev/null
 . "$ENV"
 : "${OUTBOX:?}" "${GROUP:?}" "${RECIPIENTS:?}" "${HOSTNAME_:?}"
+MAX_STREAM_BYTES=${MAX_STREAM_BYTES:-1073741824}   # backup.env; 1 GiB if an older one lacks it
+[[ $MAX_STREAM_BYTES =~ ^[1-9][0-9]*$ ]] || { echo "vh-backup-export: MAX_STREAM_BYTES '$MAX_STREAM_BYTES' is not a byte count" >&2; exit 1; }
+UNTAR=/usr/local/sbin/vh-untar
 
 PART=setup
 LOGGED=0
@@ -41,7 +50,10 @@ trap cleanup EXIT
 command -v age >/dev/null || die "age not installed"
 mkdir -m 0750 -- "$NEW"
 
-ct_running() { [[ $(incus list "$1" -f csv -c s 2>/dev/null) == RUNNING ]]; }
+# exact name: `incus list NAME` matches every instance whose name starts with NAME (phases/ct.sh)
+ct_running() { [[ $(incus list -f csv -c ns 2>/dev/null | awk -F, -v n="$1" '$1 == n {print $2}') == RUNNING ]]; }
+# capped CT CMD...: CMD's stdout from the container, at most MAX_STREAM_BYTES (else it fails)
+capped() { local c=$1; shift; "$UNTAR" cap --max-bytes "$MAX_STREAM_BYTES" -- incus exec "$c" -- "$@"; }
 need_ct() { [[ -z $1 ]] || ct_running "$1" || die "container $1 is not running"; }
 # seal NAME: stdin (a tar stream) -> NEW/secrets-NAME.age, encrypted to every recipient
 seal() {
@@ -62,13 +74,14 @@ done
 if [[ -n ${CT_WWW:-} ]]; then
   PART=site
   need_ct "$CT_WWW"
-  mkdir -m 0750 "$NEW/site"
-  incus exec "$CT_WWW" -- tar -C "$WEB_ROOT" --numeric-owner -cf - . |
-    tar -C "$NEW/site" --no-same-owner --no-same-permissions -xf - || die "copying $WEB_ROOT from $CT_WWW failed"
-  incus exec "$CT_WWW" -- find "$WEB_ROOT" -mindepth 1 -printf '%P\t%U\t%G\t%m\t%y\n' > "$NEW/site-meta.tsv" ||
-    die "listing $WEB_ROOT in $CT_WWW failed"
+  # one stream gives the files and the listing (owner, group, mode, type: what find -printf
+  # '%P\t%U\t%G\t%m\t%y' prints, restore.sh compares it so); symlinks only listed
+  r=$("$UNTAR" extract "$NEW/site" --max-bytes "$MAX_STREAM_BYTES" --meta "$NEW/site-meta.tsv" \
+        --links "$NEW/site-links.tsv" -- incus exec "$CT_WWW" -- tar -C "$WEB_ROOT" --numeric-owner -cf - . 2>&1) ||
+    die "copying $WEB_ROOT from $CT_WWW: $(tail -n 1 <<<"$r")"
+  log "site: ${r#vh-untar: }"
   PART=secrets-www
-  incus exec "$CT_WWW" -- sh -c "test -d '$CADDY_DATA' || exit 0; tar -C / --numeric-owner -cf - '${CADDY_DATA#/}'" |
+  capped "$CT_WWW" sh -c "test -d '$CADDY_DATA' || exit 0; tar -C / --numeric-owner -cf - '${CADDY_DATA#/}'" |
     seal www
 fi
 
@@ -77,25 +90,26 @@ if [[ -n ${CT_NS:-} ]]; then
   PART=dns
   need_ct "$CT_NS"
   mkdir -m 0750 "$NEW/dns"
-  incus exec "$CT_NS" -- cat "$ZONE_FILE" > "$NEW/dns/$(basename "$ZONE_FILE")" || die "reading $ZONE_FILE in $CT_NS failed"
+  capped "$CT_NS" cat "$ZONE_FILE" > "$NEW/dns/$(basename "$ZONE_FILE")" || die "reading $ZONE_FILE in $CT_NS failed"
   [[ -s $NEW/dns/$(basename "$ZONE_FILE") ]] || die "$ZONE_FILE in $CT_NS is empty"
 fi
 
 # ---- defcon: summaries, heartbeat, level; the alert secrets sealed
 PART=defcon
 need_ct "$CT_LOGMON"
-mkdir -m 0750 "$NEW/defcon" "$NEW/defcon/out"
-incus exec "$CT_LOGMON" -- tar -C "$DEFCON_OUT" -cf - . | tar -C "$NEW/defcon/out" --no-same-owner --no-same-permissions -xf - ||
-  die "copying $DEFCON_OUT from $CT_LOGMON failed"
-incus exec "$CT_LOGMON" -- sh -c "cat '$DEFCON_STATE/level' 2>/dev/null || true" > "$NEW/defcon/level"
+mkdir -m 0750 "$NEW/defcon"
+r=$("$UNTAR" extract "$NEW/defcon/out" --max-bytes "$MAX_STREAM_BYTES" -- incus exec "$CT_LOGMON" -- tar -C "$DEFCON_OUT" -cf - . 2>&1) ||
+  die "copying $DEFCON_OUT from $CT_LOGMON: $(tail -n 1 <<<"$r")"
+capped "$CT_LOGMON" sh -c "cat '$DEFCON_STATE/level' 2>/dev/null || true" > "$NEW/defcon/level" ||
+  die "reading $DEFCON_STATE/level in $CT_LOGMON failed"
 PART=secrets-logmon
-incus exec "$CT_LOGMON" -- tar -C / --numeric-owner -cf - "${ALERTS_FILE#/}" | seal logmon
+capped "$CT_LOGMON" tar -C / --numeric-owner -cf - "${ALERTS_FILE#/}" | seal logmon
 
 # ---- znc: its live config and certificate (sealed)
 if [[ -n ${CT_ZNC:-} ]]; then
   PART=secrets-znc
   need_ct "$CT_ZNC"
-  incus exec "$CT_ZNC" -- sh -c "cd / && tar --numeric-owner -cf - \$(for f in '${ZNC_DATADIR#/}/configs/znc.conf' '${ZNC_DATADIR#/}/znc.pem'; do [ -e \"\$f\" ] && echo \"\$f\"; done)" |
+  capped "$CT_ZNC" sh -c "cd / && tar --numeric-owner -cf - \$(for f in '${ZNC_DATADIR#/}/configs/znc.conf' '${ZNC_DATADIR#/}/znc.pem'; do [ -e \"\$f\" ] && echo \"\$f\"; done)" |
     seal znc
 fi
 
@@ -103,7 +117,7 @@ fi
 # database dump, plain under roles/<role>/ or sealed in secrets-<role>.age (vh-backup-roles)
 PART=roles
 if [[ -f /etc/vanityhost/backup-roles.json ]]; then
-  r=$(/usr/local/sbin/vh-backup-roles export "$NEW" "$RECIPIENTS" 2>&1) || die "$(tail -n 1 <<<"$r")"
+  r=$(MAX_STREAM_BYTES=$MAX_STREAM_BYTES /usr/local/sbin/vh-backup-roles export "$NEW" "$RECIPIENTS" 2>&1) || die "$(tail -n 1 <<<"$r")"
   log "$(tail -n 1 <<<"$r")"
 fi
 
@@ -116,23 +130,31 @@ tar -C / --numeric-owner -cf - "${have[@]}" | seal host
 
 # ---- manifest: every file, its size and sha256
 PART=manifest
+# Regular files are hashed, symlinks listed; anything else (a FIFO would block open()) fails.
 python3 -I - "$NEW" "$HOSTNAME_" "${VERSION:-?}" "${DEFCON_VERSION:-?}" "${DEFCON_SHA256:-?}" <<'PY' || die "writing manifest.json failed"
-import hashlib, json, os, sys, time
+import hashlib, json, os, re, stat, sys, time
 root, host, version, dv, dsha = sys.argv[1:6]
 files = {}
 for d, dirs, names in os.walk(root):
     dirs.sort()
     for n in sorted(names):
         p = os.path.join(d, n)
+        rel = os.path.relpath(p, root)
         if os.path.islink(p):
-            files[os.path.relpath(p, root)] = {"link": os.readlink(p)}
+            files[rel] = {"link": os.readlink(p)}
             continue
+        if not stat.S_ISREG(os.lstat(p).st_mode):
+            sys.exit(f"{rel}: not a regular file")
         h = hashlib.sha256()
-        with open(p, "rb") as f:
+        with os.fdopen(os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as f:
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                sys.exit(f"{rel}: not a regular file")
+            size = 0
             for b in iter(lambda: f.read(1 << 20), b""):
                 h.update(b)
-        files[os.path.relpath(p, root)] = {"size": os.path.getsize(p), "sha256": h.hexdigest()}
-parts = sorted({k.split("/")[0].split(".")[0].removesuffix("-meta") for k in files})
+                size += len(b)
+        files[rel] = {"size": size, "sha256": h.hexdigest()}
+parts = sorted({re.sub(r"-(meta|links)$", "", k.split("/")[0].split(".")[0]) for k in files})
 m = {"format": 1, "host": host, "exported": int(time.time()), "vanityhost": version,
      "defcon": {"version": dv, "sha256": dsha}, "parts": parts,
      "bytes": sum(v.get("size", 0) for v in files.values()), "files": files}

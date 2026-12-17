@@ -110,7 +110,7 @@ img=$(incus config get www volatile.base_image)
 incus launch -q "$img" "$N" || { say bad "incus launch $img $N failed"; exit 0; }
 ip=""
 for _ in $(seq 60); do
-  ip=$(incus list "$N" -c 4 -f csv | grep -oE '^[0-9.]+' | head -1); [[ -n $ip ]] && break; sleep 2
+  ip=$(incus list "^$N\$" -c 4 -f csv | grep -oE '^[0-9.]+' | head -1); [[ -n $ip ]] && break; sleep 2   # anchored: exact name
 done
 [[ -n $ip ]] || { say bad "$N got no IPv4 address on $BR"; exit 0; }
 # what network.egress.mode = "none" renders: nothing routed out of the container

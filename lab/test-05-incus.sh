@@ -49,7 +49,7 @@ in_net() { python3 -I -c 'import ipaddress,sys; sys.exit(ipaddress.ip_address(sy
 # NAME [NETWORK]: launch a container and wait for its IPv4 address (prints it)
 launch() {
   run bash -c "incus launch '$IMAGE' '$1' ${2:+--network '$2'} >/dev/null &&
-    for i in \$(seq 60); do a=\$(incus list '$1' -f csv -c 4 | awk '{print \$1}'); [ -n \"\$a\" ] && { echo \"\$a\"; exit 0; }; sleep 2; done; exit 1"
+    for i in \$(seq 60); do a=\$(incus list '^$1\$' -f csv -c 4 | awk '{print \$1}'); [ -n \"\$a\" ] && { echo \"\$a\"; exit 0; }; sleep 2; done; exit 1"
 }
 
 case1() {
@@ -124,8 +124,8 @@ case3() {
   if wait_ssh; then ok "SSH back after the reboot"; else bad "no SSH after the reboot"; return; fi
   sleep 10
   out=$(run bash -c '
-    echo "state: $(incus list vh-smoke-boot -f csv -c s)"
-    echo "addr: $(incus list vh-smoke-boot -f csv -c 4 | awk "{print \$1}")"
+    echo "state: $(incus list "^vh-smoke-boot\$" -f csv -c s)"
+    echo "addr: $(incus list "^vh-smoke-boot\$" -f csv -c 4 | awk "{print \$1}")"
     for n in incusbr0 honeynet; do echo "$n: $(ip -o -4 addr show dev $n | awk "{print \$4}")"; done
     echo "tables: $(nft list tables | wc -l)"' 2>&1) || true
   printf '%s\n' "$out" | indent

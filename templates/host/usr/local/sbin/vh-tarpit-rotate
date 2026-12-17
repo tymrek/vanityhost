@@ -29,7 +29,8 @@ if [[ ! -s $SEED ]]; then
   (umask 077; od -An -N32 -tx1 /dev/urandom | tr -d ' \n' > "$SEED.new" && mv -f "$SEED.new" "$SEED")
   echo "changed    $SEED: a new random install seed (0600)"
 fi
-[[ $(incus list "$CT" -f csv -c s 2>/dev/null) == RUNNING ]] || { echo "unchanged  no running $CT container yet: nothing rotated"; exit 0; }
+# exact name: `incus list NAME` matches every instance whose name starts with NAME
+[[ $(incus list -f csv -c ns 2>/dev/null | awk -F, -v n="$CT" '$1 == n {print $2}') == RUNNING ]] || { echo "unchanged  no running $CT container yet: nothing rotated"; exit 0; }
 W=$(mktemp -d); trap 'rm -rf -- "$W"' EXIT
 args=(--seed-file "$SEED" --period "$PERIOD" -n "$COUNT" --fixed "$FIXED")
 [[ -z ${EXCLUDE:-} ]] || args+=(--exclude "$EXCLUDE")

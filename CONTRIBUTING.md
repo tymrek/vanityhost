@@ -80,6 +80,7 @@ python3 -I -B tools/test-render-variants.py
 python3 -I -B tools/test-new-config.py
 python3 -I -B tools/test-sshkeys.py
 python3 -I -B tools/test-golden-diff-mask.py
+python3 -I -B tools/test-backup-untar.py      # needs bubblewrap (bwrap): the fake container
 python3 -I -B components/backup/test_backup.py
 python3 -I -B components/digest/test_digest.py
 VH_TEST_DEFCON_TOML=/tmp/vh-render/logmon/etc/defcon/defcon.toml python3 -I -B tools/test-roles.py

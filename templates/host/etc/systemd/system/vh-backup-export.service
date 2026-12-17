@@ -9,5 +9,8 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 ExecStart=/usr/local/sbin/vh-backup-export
+# a container that stalls its stream can't hang the export forever: it fails (FAILED ...:
+# exit 143, defcon backup-export-failed) and the next timer run tries again
+TimeoutStartSec=4h
 Nice=10
 IOSchedulingClass=idle

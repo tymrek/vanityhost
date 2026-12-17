@@ -16,8 +16,9 @@
 #             unless --force. The pinned defcon binary is not in the backup: copy it from
 #             ~/cluster_docs (or build it) to [defcon].binary_file.
 #   apply     AFTER install.sh (every phase ok), into the containers:
-#               site/ -> www's web_root, owners and modes from site-meta.tsv (refused if
-#                 web_root holds something else, unless --force: then replaced);
+#               site/ -> www's web_root, owners and modes from site-meta.tsv, symlinks from
+#                 site-links.tsv recreated inside www (refused if web_root holds something
+#                 else, unless --force: then replaced);
 #               secrets/www -> Caddy's data (ACME account, certificates, local CA): caddy
 #                 restarted;
 #               dns/ -> ns's zone, its serial raised to max(backup + 1, today's YYYYMMDD01,
@@ -32,6 +33,9 @@
 #             Without secrets/ (a DEFCON 1 rebuild with new keys) the secret parts are skipped
 #             and said so.
 #   --force   overwrite what the checks above refuse
+# What a container sent is never resolved on this host (docs/security.md#backup-trust-boundary):
+# a symlink under secrets/www, secrets/znc or secrets/logmon (a container's own tar, sealed as
+# it came) fails the restore of that part, --force or not.
 # Idempotent: a second run with the same DIR changes nothing. Run 10-selftest afterwards.
 # Exit: 0 ok · 1 failed or refused · 2 usage or config error.
 
@@ -54,6 +58,14 @@ phase_init "${ARGS[@]}"
 FROM=$(cd -- "$FROM" && pwd)
 SEC=$FROM/secrets
 has_role() { [[ " $VH_ROLES " == *" $1 "* ]]; }
+# no_links DIR: fail if DIR holds a symlink. secrets/<part> is a container's own tar (sealed as
+# it came, extracted by vh-backup restore): a link there could make this host read and push its
+# own files (a link to /etc/shadow) into the container.
+no_links() {
+  local l
+  l=$(find "$1" -type l -print -quit 2>/dev/null) || fail "$1: can't be searched"
+  [[ -z $l ]] || fail "$l: a symlink in the backup's ${1#"$FROM"/} (the container chose it): refusing to read through it"
+}
 
 verify_manifest() {
   python3 -I - "$FROM" <<'PY' || fail "$FROM doesn't match its manifest: not used"
@@ -121,6 +133,14 @@ restore_site() {
   # --no-overwrite-dir: web_root itself keeps the owner and mode 07-roles gave it (the
   # staging copy is 0750, the outbox's; site-meta.tsv has no entry for the root)
   tar -C "$FROM/site" --numeric-owner -cf - . | ct_x "$c" tar -C "$root" --no-same-owner --no-overwrite-dir -xf - || fail "copying site/ into $c failed"
+  # symlinks: recorded by the export (vh-untar never creates them on the host), made inside www
+  if [[ -s $FROM/site-links.tsv ]]; then
+    # shellcheck disable=SC2016
+    ct_x "$c" sh -c 'cd "$1" && while IFS="	" read -r p t; do
+        [ -n "$p" ] || continue
+        ln -sfn -- "$t" "$p" || exit 1
+      done' sh "$root" < "$FROM/site-links.tsv" || fail "symlinks in $c:$root"
+  fi
   # shellcheck disable=SC2016
   ct_x "$c" sh -c 'cd "$1" && while IFS="	" read -r p u g m t; do
       [ -n "$p" ] || continue
@@ -131,6 +151,7 @@ restore_site() {
 
 restore_caddy() {
   local c=$VH_CT_WWW d=var/lib/caddy/.local/share/caddy want have
+  [[ -d $SEC/www ]] && no_links "$SEC/www"
   [[ -d $SEC/www/$d ]] || { say "no Caddy data in $SEC/www: Caddy keeps its own (new certificates)"; return 0; }
   # compared: the CA (pki/) and the ACME accounts (acme/), what makes Caddy's identity. Its
   # certificates/ it renews by itself (the lab's internal ones every few hours): not compared
@@ -191,6 +212,7 @@ PY
 
 restore_znc() {
   local c=$VH_CT_ZNC dir=${VH_ROLES_ZNC_DATADIR#/} f ch=0 uid gid
+  [[ -d $SEC/znc ]] && no_links "$SEC/znc"
   [[ -d $SEC/znc/$dir ]] || { say "no ZNC data in $SEC/znc: ZNC keeps the config 07 installed"; return 0; }
   uid=$(ct_x "$c" id -u znc) gid=$(ct_x "$c" id -g znc)
   for f in configs/znc.conf znc.pem; do
@@ -212,6 +234,7 @@ restore_znc() {
 
 restore_alerts() {
   local c=$VH_CT_LOGMON f=${VH_SECRETS_ALERTS_FILE#/}
+  [[ -d $SEC/logmon ]] && no_links "$SEC/logmon"
   [[ -f $SEC/logmon/$f ]] || { say "no alerts file in $SEC/logmon: defcon keeps the one in logmon"; return 0; }
   if [[ $(ct_x "$c" sh -c "sha256sum < '/$f' 2>/dev/null" | cut -d' ' -f1) == "$(sha256sum < "$SEC/logmon/$f" | cut -d' ' -f1)" ]]; then
     unchanged "$c:/$f (the backup's)"

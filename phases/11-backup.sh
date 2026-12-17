@@ -128,6 +128,8 @@ env_file() {
     q OUTBOX "$OUTBOX"; q GROUP "$PU"; q RECIPIENTS "$RCP"; q HOSTNAME_ "$VH_HOST_HOSTNAME"
     q VERSION "$ver"; q DEFCON_VERSION "${defv#defcon-}"; q DEFCON_SHA256 "${VH_DEFCON_BINARY_SHA256:-}"
     q CONFIG_COPY "$CONFIG_COPY"
+    # every stream a container sends (vh-untar): [backup].max_stream_mib
+    q MAX_STREAM_BYTES "$(( ${VH_BACKUP_MAX_STREAM_MIB:-1024} * 1048576 ))"
     q CONFIG_FILES "$CONFIG_COPY /etc/wireguard/$VH_WIREGUARD_INTERFACE.conf ${VH_VIEWERS_AUTHORIZED_KEYS_FILE:-} ${VH_DEFCON_PULL_AUTHORIZED_KEYS_FILE:-} $PKEYS $RCP"
     # plus the manifest roles' [[secrets]] host files (backup-roles.json: host_secrets)
     q HOST_SECRETS "$VH_WIREGUARD_PRIVATE_KEY_FILE ${VH_SECRETS_ZNC_CONFIG_FILE:-} ${VH_SECRETS_HONEY_CREDS_FILE:-} $(python3 -I -c 'import json, sys
@@ -174,6 +176,7 @@ do_apply() {
   install_file host /usr/local/sbin/vh-backup-export 0755 || true
   install_file host /usr/local/sbin/vh-backup-serve 0755 || true
   install_file host /usr/local/sbin/vh-backup-roles 0755 || true
+  install_file host /usr/local/sbin/vh-untar 0755 || true
   install_file host /etc/vanityhost/backup-roles.json 0644 || true
   for f in "${UNITS[@]}"; do install_file host "/etc/systemd/system/$f" 0644 && u=1; done
   [[ $u -eq 0 ]] || { systemctl daemon-reload; changed "systemd daemon-reload (vh-backup-export)"; }

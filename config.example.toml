@@ -572,6 +572,10 @@ recipients_file = "/etc/vanityhost/backup_recipients"
 pull_user = "vhbackup"              # forced `rrsync -ro outbox_dir`, WireGuard only
 pull_authorized_keys_file = "/etc/vanityhost/backup_authorized_keys"
 overdue_hours = 36                  # defcon backup-overdue: DEFCON 3 after this, DEFCON 2 after 2x
+# The most one container may send in one stream (www's web_root, a role's backup path, a
+# database dump, a sealed part): past it the export FAILS (vh-untar; security.md#backup-trust-boundary).
+# Bounds the host disk (and, for a database dump, RAM) a compromised container can take.
+max_stream_mib = 1024
 # A YubiKey recipient (age1yubikey1...) needs age-plugin-yubikey on the host to ENCRYPT (not
 # the YubiKey itself). Place the release binary for the host's architecture here; 11 refuses
 # any other sha256 (install.md#backup lists the pinned ones).

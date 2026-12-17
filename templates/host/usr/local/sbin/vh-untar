@@ -1,0 +1,455 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT OR Apache-2.0
+"""vh-untar: a container's tar stream onto the host, bounded and validated (11-backup;
+docs/security.md#backup-trust-boundary). Used by vh-backup-export (as a command) and
+vh-backup-roles (imported).
+
+The container that produces the stream is untrusted: it may be root-compromised and controls
+every byte of its stdout and stderr, every member name and link target, and its exit status.
+This runs as root on the host and holds to:
+  bytes    at most --max-bytes of the producer's stdout are read, as it streams (nothing is
+           buffered whole); past that the producer is killed and the run fails. Of its stderr
+           only the first 4 KiB are kept (the rest is read and dropped). A non-zero exit fails.
+  names    every member name is relative, without an empty, '.' or '..' component, without a
+           control character (NUL, tab, newline: the .tsv files are tab-separated) and valid
+           UTF-8; each name appears once; nothing is placed under a symlink or a file member;
+           with --under PATH every member is PATH or below it.
+  links    a container's symlink is NEVER created on the host: it is recorded (--meta, --links)
+           and restore recreates it inside the container. A target that is absolute or climbs
+           out of the tree (--under, else DEST) fails the run.
+  files    created with O_CREAT|O_EXCL|O_NOFOLLOW, walking down from DEST with dir_fd and
+           O_DIRECTORY|O_NOFOLLOW for every directory, then checked to be inside DEST.
+  skipped  hardlinks, devices, FIFOs and sockets: never created, counted in the summary.
+  members  at most MAX_MEMBERS (200,000) per stream.
+
+usage: vh-untar extract DEST --max-bytes N [--under PATH] [--meta FILE] [--links FILE] -- CMD...
+         CMD's stdout (a tar) into DEST (created if missing; must be empty). --meta FILE: one
+         line per member, "name<TAB>uid<TAB>gid<TAB>mode<TAB>type" (find -printf
+         '%P\\t%U\\t%G\\t%m\\t%y', type f, d or l). --links FILE: "name<TAB>target" per symlink.
+       vh-untar cap --max-bytes N -- CMD...
+         CMD's stdout to stdout, at most N bytes.
+Prints "vh-untar: ..." (the summary, or the reason it failed) on stderr.
+Exit: 0 ok · 1 refused or failed (nothing outside DEST touched) · 2 usage.
+"""
+import os
+import stat
+import subprocess
+import sys
+import tarfile
+import threading
+
+CHUNK = 1 << 16
+STDERR_KEEP = 4096
+# members per stream: the name table (and tarfile's own list, cleared as we go) grows with
+# them; 512-byte headers would allow ~2M in a 1 GiB stream. A role's backup paths or a vanity
+# site are far below this.
+MAX_MEMBERS = 200_000
+DIR_MODE, FILE_MODE = 0o750, 0o640
+
+
+class Refused(Exception):
+    """the stream, a member or the producer broke a rule: the run fails, named"""
+
+
+# ---------------------------------------------------------------------------- the producer
+class Producer:
+    """CMD with its stdout read through a hard cap and its stderr drained in a thread (first
+    STDERR_KEEP bytes kept): the container can neither fill the host's memory nor block it by
+    filling a pipe nobody reads. Use as a context manager; finish() checks the cap and exit."""
+
+    def __init__(self, argv, max_bytes, stdin=None):
+        self.argv, self.max, self.n, self.over = argv, max_bytes, 0, False
+        self.p = subprocess.Popen(argv, stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.err = bytearray()
+        self._t = threading.Thread(target=self._drain_err, daemon=True)
+        self._t.start()
+        self._w = None
+        if stdin is not None:
+            self._w = threading.Thread(target=self._feed, args=(stdin,), daemon=True)
+            self._w.start()
+
+    def _drain_err(self):
+        for b in iter(lambda: self.p.stderr.read(CHUNK), b""):
+            if len(self.err) < STDERR_KEEP:
+                self.err += b[:STDERR_KEEP - len(self.err)]
+
+    def _feed(self, data):
+        try:
+            self.p.stdin.write(data)
+        except (BrokenPipeError, OSError):
+            pass
+        finally:
+            try:
+                self.p.stdin.close()
+            except OSError:
+                pass
+
+    def read(self, size=-1):
+        if self.over:
+            raise Refused(self._cap_msg())
+        want = CHUNK if size is None or size < 0 else size
+        # one byte past what's allowed is enough to know the stream is too big
+        want = min(want, self.max - self.n + 1)
+        b = self.p.stdout.read(want) if want > 0 else b""
+        self.n += len(b)
+        if self.n > self.max:
+            self.over = True
+            self.kill()
+            raise Refused(self._cap_msg())
+        return b
+
+    def _cap_msg(self):
+        return f"{self._what()}: output exceeds the cap of {self.max} bytes: refused (producer killed)"
+
+    def _what(self):
+        return " ".join(self.argv)[:80]
+
+    def read_all(self):
+        out = bytearray()
+        for b in iter(lambda: self.read(CHUNK), b""):
+            out += b
+        return bytes(out)
+
+    def kill(self):
+        if self.p.poll() is None:
+            self.p.kill()
+
+    def finish(self, check=True):
+        """read what's left (still capped: trailing bytes count), wait, check the exit"""
+        while self.read(CHUNK):
+            pass
+        rc = self.p.wait()
+        self._t.join(5)
+        if self._w:
+            self._w.join(5)
+        if check and rc != 0:
+            raise Refused(f"{self._what()}: exit {rc}: {self.stderr_text()}")
+        return rc
+
+    def stderr_text(self):
+        return bytes(self.err).decode(errors="replace").strip()[:200]
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.kill()
+        for f in (self.p.stdout, self.p.stderr):
+            try:
+                f.close()
+            except OSError:
+                pass
+        self.p.wait()
+        return False
+
+
+def run_capped(argv, max_bytes, stdin=None):
+    """(exit status, stdout, first bytes of stderr) of argv, stdout capped (Refused past it)"""
+    with Producer(argv, max_bytes, stdin) as p:
+        out = p.read_all()
+        rc = p.finish(check=False)
+        return rc, out, p.stderr_text()
+
+
+# ---------------------------------------------------------------------------- names
+def check_text(what, s):
+    if not s:
+        raise Refused(f"{what}: empty")
+    try:
+        s.encode("utf-8")
+    except UnicodeEncodeError:
+        raise Refused(f"{what} {s!r}: not valid UTF-8") from None
+    for c in s:
+        if ord(c) < 0x20 or ord(c) == 0x7f:
+            raise Refused(f"{what} {s!r}: control character {ord(c):#04x}")
+
+
+def split_name(raw, is_dir=False):
+    """a member name -> its components; [] for the archive's root directory ('.', './')"""
+    check_text("member name", raw)
+    n = raw
+    while n.startswith("./"):
+        n = n[2:]
+    if is_dir:
+        n = n.rstrip("/")
+    if n in ("", "."):
+        if is_dir:
+            return []
+        raise Refused(f"member name {raw!r}: empty")
+    if n.startswith("/"):
+        raise Refused(f"member name {raw!r}: absolute")
+    parts = n.split("/")
+    for p in parts:
+        if p in ("", ".", ".."):
+            raise Refused(f"member name {raw!r}: has an empty, '.' or '..' component")
+    return parts
+
+
+def link_inside(name_parts, target, root_parts):
+    """the symlink name_parts -> target resolves (lexically) to root_parts or below"""
+    check_text(f"symlink {'/'.join(name_parts)} target", target)
+    if target.startswith("/"):
+        return False
+    stack = list(name_parts[:-1])
+    for p in target.split("/"):
+        if p in ("", "."):
+            continue
+        if p == "..":
+            if len(stack) <= len(root_parts):
+                return False
+            stack.pop()
+        else:
+            stack.append(p)
+    return stack[:len(root_parts)] == root_parts and len(stack) >= len(root_parts)
+
+
+class Guard:
+    """the rules every member must pass before it touches the filesystem; counts what's skipped"""
+
+    def __init__(self, under=""):
+        under = under.strip("/")
+        self.root = under.split("/") if under else []
+        if any(p in ("", ".", "..") for p in self.root):
+            raise Refused(f"--under {under!r}: not a clean relative path")
+        self.kinds = {}        # "a/b" -> "f" | "d" | "l" (explicit members) | "D" (implied directory)
+        self.skipped = {"hardlink": 0, "device": 0, "fifo": 0, "other": 0}
+        self.counts = {"f": 0, "d": 0, "l": 0}
+
+    def check(self, m):
+        """-> (components, kind) for a member to keep, None for one to skip (counted)"""
+        if m.islnk():
+            self.skipped["hardlink"] += 1
+            return None
+        if m.ischr() or m.isblk():
+            self.skipped["device"] += 1
+            return None
+        if m.isfifo():
+            self.skipped["fifo"] += 1
+            return None
+        if not (m.isreg() or m.isdir() or m.issym()):
+            self.skipped["other"] += 1
+            return None
+        parts = split_name(m.name, m.isdir())
+        if not parts:
+            return [], "d"          # the archive's root ('.'): DEST itself, never recorded
+        name = "/".join(parts)
+        if parts[:len(self.root)] != self.root:
+            raise Refused(f"member {name!r} is outside {'/'.join(self.root)!r}, the path asked for")
+        kind = "d" if m.isdir() else "l" if m.issym() else "f"
+        for i in range(1, len(parts)):
+            k = self.kinds.get("/".join(parts[:i]))
+            if k in ("f", "l"):
+                raise Refused(f"member {name!r} is under {'/'.join(parts[:i])!r}, a {'symlink' if k == 'l' else 'file'}")
+        have = self.kinds.get(name)
+        if have is not None and not (have == "D" and kind == "d"):
+            raise Refused(f"member {name!r} appears twice (or under a directory member of that name): would overwrite")
+        if kind == "l" and not link_inside(parts, m.linkname, self.root):
+            raise Refused(f"symlink {name!r} -> {m.linkname!r} points outside {'/'.join(self.root) or 'the tree'}")
+        for i in range(1, len(parts)):
+            self.kinds.setdefault("/".join(parts[:i]), "D")
+        self.kinds[name] = kind
+        self.counts[kind] += 1
+        return parts, kind
+
+    def summary(self):
+        sk = ", ".join(f"{v} {k}" for k, v in self.skipped.items() if v) or "none"
+        return (f"{self.counts['f']} files, {self.counts['d']} directories, {self.counts['l']} symlinks "
+                f"(recorded, not created), skipped: {sk}")
+
+
+def members(producer, guard):
+    """yield (components, kind, TarInfo, file object or None) of every member to keep, the
+    stream read as it comes (tarfile 'r|': no seeking, nothing held whole)"""
+    try:
+        with tarfile.open(fileobj=producer, mode="r|", encoding="utf-8", errors="surrogateescape") as t:
+            for i, m in enumerate(t, 1):
+                t.members.clear()   # 'r|' keeps every TarInfo it has read: don't let it
+                if i > MAX_MEMBERS:
+                    raise Refused(f"more than {MAX_MEMBERS} members: refused")
+                r = guard.check(m)
+                if r is None or not r[0]:
+                    continue
+                yield r[0], r[1], m, (t.extractfile(m) if r[1] == "f" else None)
+    except tarfile.TarError as e:
+        raise Refused(f"not a valid tar stream: {e}") from None
+
+
+# ---------------------------------------------------------------------------- the filesystem
+def open_dir(dfd, name):
+    return os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dfd)
+
+
+def descend(root_fd, parts, create):
+    """an fd of the directory root/parts..., never following a symlink; created (0750) when
+    create. The caller closes it."""
+    fd = os.dup(root_fd)
+    try:
+        for p in parts:
+            if create:
+                try:
+                    os.mkdir(p, DIR_MODE, dir_fd=fd)
+                except FileExistsError:
+                    pass
+            try:
+                nfd = open_dir(fd, p)
+            except (NotADirectoryError, OSError) as e:
+                raise Refused(f"{'/'.join(parts)}: {p!r} is not a directory here (no-follow): {e.strerror}") from None
+            os.close(fd)
+            fd = nfd
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def inside(fd, root_real):
+    real = os.readlink(f"/proc/self/fd/{fd}")
+    if not (real == root_real or real.startswith(root_real.rstrip("/") + "/")):
+        raise Refused(f"{real}: outside {root_real}")
+
+
+def write_member(root_fd, root_real, parts, kind, src):
+    if kind == "d":
+        os.close(_check_close(descend(root_fd, parts, True), root_real))
+        return
+    dfd = descend(root_fd, parts[:-1], True)
+    try:
+        fd = os.open(parts[-1], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                     0o600, dir_fd=dfd)
+    except FileExistsError:
+        os.close(dfd)
+        raise Refused(f"{'/'.join(parts)}: already exists: would overwrite") from None
+    except OSError as e:
+        os.close(dfd)
+        raise Refused(f"{'/'.join(parts)}: {e.strerror}") from None
+    os.close(dfd)
+    try:
+        inside(fd, root_real)
+        with os.fdopen(os.dup(fd), "wb") as f:
+            for b in iter(lambda: src.read(CHUNK), b""):
+                f.write(b)
+        os.fchmod(fd, FILE_MODE)
+    finally:
+        os.close(fd)
+
+
+def _check_close(fd, root_real):
+    try:
+        inside(fd, root_real)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def read_nofollow(root, parts):
+    """the bytes of the regular file root/parts..., never following a symlink on the way (a
+    backup written before vh-untar may hold host symlinks a container chose)"""
+    rfd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        dfd = descend(rfd, parts[:-1], False)
+    finally:
+        os.close(rfd)
+    try:
+        fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dfd)
+    except OSError as e:
+        raise Refused(f"{'/'.join(parts)}: {e.strerror} (no-follow)") from None
+    finally:
+        os.close(dfd)
+    with os.fdopen(fd, "rb") as f:
+        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+            raise Refused(f"{'/'.join(parts)}: not a regular file")
+        return f.read()
+
+
+def open_dest(dest):
+    """DEST (created 0750 if missing, must be empty): its fd and real path"""
+    os.makedirs(dest, mode=DIR_MODE, exist_ok=True)
+    fd = os.open(dest, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    if os.listdir(fd):
+        os.close(fd)
+        raise Refused(f"{dest}: not empty")
+    return fd, os.readlink(f"/proc/self/fd/{fd}")
+
+
+def meta_fields(parts, kind, m):
+    """name, uid, gid, mode, type: what find -printf '%P\\t%U\\t%G\\t%m\\t%y' prints"""
+    return ["/".join(parts), str(m.uid), str(m.gid), f"{m.mode & 0o7777:o}", kind]
+
+
+def extract(argv, dest, max_bytes, under="", meta=None, links=None):
+    """argv's tar into dest under the rules above; -> the summary line"""
+    g = Guard(under)
+    root_fd, root_real = open_dest(dest)
+    mlines, llines = [], []
+    try:
+        with Producer(argv, max_bytes) as p:
+            for parts, kind, m, src in members(p, g):
+                if kind == "l":
+                    llines.append(f"{'/'.join(parts)}\t{m.linkname}\n")
+                else:
+                    write_member(root_fd, root_real, parts, kind, src)
+                mlines.append("\t".join(meta_fields(parts, kind, m)) + "\n")
+            p.finish()
+    finally:
+        os.close(root_fd)
+    for path, lines in ((meta, mlines), (links, llines)):
+        if path:
+            with open(path, "x", encoding="utf-8") as f:
+                f.writelines(lines)
+    return f"{g.summary()}, {p.n} bytes"
+
+
+def cap(argv, max_bytes):
+    out = sys.stdout.buffer
+    with Producer(argv, max_bytes) as p:
+        for b in iter(lambda: p.read(CHUNK), b""):
+            out.write(b)
+        p.finish()
+        out.flush()
+        return f"{p.n} bytes"
+
+
+def main(argv):
+    def usage():
+        print(__doc__.split("\n\n")[2], file=sys.stderr)
+        return 2
+    if "--" not in argv:
+        return usage()
+    i = argv.index("--")
+    opts, cmd = argv[1:i], argv[i + 1:]
+    if not opts or not cmd:
+        return usage()
+    action, rest = opts[0], opts[1:]
+    kw, pos = {}, []
+    while rest:
+        a = rest.pop(0)
+        if a in ("--max-bytes", "--under", "--meta", "--links"):
+            if not rest:
+                return usage()
+            kw[a[2:].replace("-", "_")] = rest.pop(0)
+        else:
+            pos.append(a)
+    try:
+        n = int(kw.pop("max_bytes", ""))
+        if n <= 0:
+            raise ValueError
+    except ValueError:
+        return usage()
+    try:
+        if action == "extract" and len(pos) == 1:
+            s = extract(cmd, pos[0], n, kw.get("under", ""), kw.get("meta"), kw.get("links"))
+        elif action == "cap" and not pos and not kw:
+            s = cap(cmd, n)
+        else:
+            return usage()
+    except (Refused, OSError) as e:
+        print(f"vh-untar: {e}", file=sys.stderr)
+        return 1
+    print(f"vh-untar: {s}", file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

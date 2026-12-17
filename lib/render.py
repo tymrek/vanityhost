@@ -997,6 +997,7 @@ def manifest(cfg, ctx, roles):
                    backup_roles_json=json.dumps(mroles.backup_roles(ctx["_mplan"], cfg), indent=1, sort_keys=True))
         add(h, "/etc/vanityhost/backup-roles.json", "host/etc/vanityhost/backup-roles.json")
         add(h, "/usr/local/sbin/vh-backup-roles", "host/usr/local/sbin/vh-backup-roles", "0755")
+        add(h, "/usr/local/sbin/vh-untar", "host/usr/local/sbin/vh-untar", "0755")   # 2026-12-16: the containers' streams
         add(h, "/usr/local/sbin/vh-backup-export", "host/usr/local/sbin/vh-backup-export", "0755")
         add(h, "/usr/local/sbin/vh-backup-serve", "host/usr/local/sbin/vh-backup-serve", "0755")
         add(h, "/etc/systemd/system/vh-backup-export.service", "host/etc/systemd/system/vh-backup-export.service")

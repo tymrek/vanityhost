@@ -8,8 +8,8 @@ usage: vh-backup-roles export NEWDIR RECIPIENTS      (vh-backup-export, as root)
 Reads /etc/vanityhost/backup-roles.json (render: lib/mroles.py backup_roles), one entry per
 enabled manifest role with [backup].enabled:
   paths  each [backup].paths entry, looked up in every container of the role
-         plain:  NEWDIR/roles/<role>/<container>/<path>, owner/group/mode in
-                 NEWDIR/roles/<role>/meta.tsv
+         plain:  NEWDIR/roles/<role>/<container>/<path>, owner/group/mode (and a symlink's
+                 target) in NEWDIR/roles/<role>/meta.tsv
          sealed: in NEWDIR/secrets-<role>.age (a tar: <container>/<path>, meta.tsv)
   db     [database].dump_command run in its container: db/<filename> in the same place
          as its mode says (sealed by default). A database file that doesn't exist yet
@@ -18,6 +18,14 @@ Nothing sealed is ever written to disk in plaintext: the sealed tar is built in 
 piped to `age -R RECIPIENTS`. The roles' [[secrets]] host files are sealed with the host's
 own (11-backup's HOST_SECRETS).
 
+The containers are untrusted (docs/security.md#backup-trust-boundary): everything they send
+goes through vh-untar's rules (next to this file): each stream capped at MAX_STREAM_BYTES
+(environment; vh-backup-export passes [backup].max_stream_mib), member names validated before
+anything touches the disk, files written no-follow, and a container's symlink never created on
+the host: it is recorded in meta.tsv (type l, its target in the 7th column) and restore
+recreates it inside the container. A member outside the path asked for, or a symlink pointing
+out of it, fails the role. Every other command's output is capped at 1 MiB.
+
 restore: for each role, what differs from the backup is put back (files with their owner,
 group and mode; the database through [database].restore_command, the dump on stdin), with
 the role's services stopped first and started after. Without SECRETS the sealed parts are
@@ -25,6 +33,8 @@ skipped and said so. A second run changes nothing. Prints "changed: …" / "unch
 "note: …" lines; exit 0 ok · 1 failed.
 """
 import hashlib
+import importlib.machinery
+import importlib.util
 import io
 import json
 import os
@@ -34,32 +44,70 @@ import tarfile
 
 SPEC = os.environ.get("VH_BACKUP_ROLES", "/etc/vanityhost/backup-roles.json")
 MAX_SEALED = 1 << 30   # the sealed tar is built in memory: refuse a role bigger than this
+MAX_STREAM = int(os.environ.get("MAX_STREAM_BYTES") or 1 << 30)   # one container stream (vh-untar)
+MAX_SMALL = 1 << 20    # any other command run in a container: its output is a line or two
+
+
+def _load_untar():
+    """vh-untar, from this file's directory (python3 -I puts no directory on sys.path)"""
+    sys.dont_write_bytecode = True
+    path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "vh-untar")
+    loader = importlib.machinery.SourceFileLoader("vh_untar", path)
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("vh_untar", loader))
+    loader.exec_module(mod)
+    return mod
+
+
+U = _load_untar()
 
 
 class Failed(Exception):
     pass
 
 
-def incus(ct, argv, stdin=None, check=True):
-    p = subprocess.run(["incus", "exec", ct, "--"] + argv, input=stdin, capture_output=True)
-    if check and p.returncode != 0:
-        raise Failed(f"{ct}: {' '.join(argv)[:80]}: exit {p.returncode}: {p.stderr.decode(errors='replace').strip()[:200]}")
-    return p
+class Run:
+    def __init__(self, returncode, stdout, stderr):
+        self.returncode, self.stdout, self.stderr = returncode, stdout, stderr
+
+
+def incus(ct, argv, stdin=None, check=True, cap=MAX_SMALL):
+    """argv in the container; its stdout capped (vh-untar), never buffered unbounded"""
+    rc, out, err = U.run_capped(["incus", "exec", ct, "--"] + argv, cap, stdin)
+    if check and rc != 0:
+        raise Failed(f"{ct}: {' '.join(argv)[:80]}: exit {rc}: {err}")
+    return Run(rc, out, err)
 
 
 def exists(ct, path):
     return incus(ct, ["test", "-e", path], check=False).returncode == 0
 
 
-def pull_tar(ct, path):
-    """the path (a file or a tree) from the container as a tar, members relative to /"""
-    data = incus(ct, ["tar", "-C", "/", "--numeric-owner", "-cf", "-", path.lstrip("/")]).stdout
-    return tarfile.open(fileobj=io.BytesIO(data), mode="r:")
+def pull(ct, path):
+    """the path (a file or a tree) from the container: a vh-untar Producer of its tar (members
+    relative to /) and the Guard every member passes (only path and below, links inside it)"""
+    rel = path.strip("/")
+    return U.Producer(["incus", "exec", ct, "--", "tar", "-C", "/", "--numeric-owner", "-cf", "-", rel],
+                      MAX_STREAM), U.Guard(rel)
 
 
-def meta_line(ct, m):
-    kind = "d" if m.isdir() else "l" if m.issym() else "f"
-    return f"{ct}\t{m.name}\t{m.uid}\t{m.gid}\t{m.mode:o}\t{kind}\n"
+def meta_line(ct, name, kind, m):
+    """ct, name, uid, gid, mode, type (f/d/l), symlink target (empty otherwise)"""
+    return f"{ct}\t{name}\t{m.uid}\t{m.gid}\t{m.mode:o}\t{kind}\t{m.linkname if kind == 'l' else ''}\n"
+
+
+def ct_root(roots, plain_dir, ct):
+    """the fd and real path of plain_dir/ct, opened once (no-follow) and empty when first opened"""
+    if ct not in roots:
+        U.check_text("container name", ct)
+        if "/" in ct or ct in (".", ".."):
+            raise Failed(f"container name {ct!r}: not a plain name")
+        roots[ct] = U.open_dest(os.path.join(plain_dir, ct))
+    return roots[ct]
+
+
+def check_sealed(role, buf):
+    if buf.tell() > MAX_SEALED:
+        raise Failed(f"{role}: the sealed part is over {MAX_SEALED} bytes: not built in memory")
 
 
 def add_bytes(tar, name, data, mode=0o600):
@@ -76,44 +124,52 @@ def do_export(new, recipients):
         plain_dir = os.path.join(new, "roles", role)
         sealed_buf = io.BytesIO()
         sealed = tarfile.open(fileobj=sealed_buf, mode="w:")
-        plain_meta, sealed_meta, n_sealed = [], [], 0
-        for pt in r["paths"]:
-            found = False
-            for u in r["units"]:
-                ct = u["name"]
-                if not exists(ct, pt["path"]):
-                    continue
-                found = True
-                src = pull_tar(ct, pt["path"])
-                for m in src.getmembers():
-                    if not (m.isfile() or m.isdir() or m.issym()):
+        plain_meta, sealed_meta, n_sealed, roots, skipped = [], [], 0, {}, []
+        try:
+            for pt in r["paths"]:
+                found = False
+                for u in r["units"]:
+                    ct = u["name"]
+                    if not exists(ct, pt["path"]):
                         continue
-                    if pt["mode"] == "plain":
-                        dest = os.path.join(plain_dir, ct, m.name)
-                        if m.isdir():
-                            os.makedirs(dest, mode=0o750, exist_ok=True)
-                        elif m.issym():
-                            os.makedirs(os.path.dirname(dest), mode=0o750, exist_ok=True)
-                            os.symlink(m.linkname, dest)
-                        else:
-                            os.makedirs(os.path.dirname(dest), mode=0o750, exist_ok=True)
-                            with open(dest, "wb") as f:
-                                f.write(src.extractfile(m).read())
-                            os.chmod(dest, 0o640)
-                        plain_meta.append(meta_line(ct, m))
-                    else:
-                        m2 = tarfile.TarInfo(f"{ct}/{m.name}")
-                        m2.type, m2.mode, m2.mtime, m2.linkname = m.type, 0o700 if m.isdir() else 0o600, m.mtime, m.linkname
-                        if m.isfile():
-                            data = src.extractfile(m).read()
-                            m2.size = len(data)
-                            sealed.addfile(m2, io.BytesIO(data))
-                        else:
-                            sealed.addfile(m2)
-                        sealed_meta.append(meta_line(ct, m))
-                        n_sealed += 1
-            if not found and not pt["optional"]:
-                raise Failed(f"{role}: {pt['path']} exists in none of its containers ({', '.join(u['name'] for u in r['units'])})")
+                    found = True
+                    p, g = pull(ct, pt["path"])
+                    with p:
+                        for parts, kind, m, src in U.members(p, g):
+                            name = "/".join(parts)
+                            if pt["mode"] == "plain":
+                                if kind != "l":   # a symlink: recorded only, never created here
+                                    U.write_member(*ct_root(roots, plain_dir, ct), parts, kind, src)
+                                plain_meta.append(meta_line(ct, name, kind, m))
+                            else:
+                                m2 = tarfile.TarInfo(f"{ct}/{name}")
+                                m2.mtime = m.mtime
+                                if kind == "f":
+                                    data = bytearray()
+                                    for b in iter(lambda: src.read(1 << 16), b""):
+                                        data += b
+                                        if len(data) + sealed_buf.tell() > MAX_SEALED:
+                                            raise Failed(f"{role}: the sealed part is over {MAX_SEALED} bytes: not built in memory")
+                                    m2.size, m2.mode = len(data), 0o600
+                                    sealed.addfile(m2, io.BytesIO(bytes(data)))
+                                else:
+                                    m2.type, m2.mode = (tarfile.DIRTYPE, 0o700) if kind == "d" else (tarfile.SYMTYPE, 0o777)
+                                    m2.linkname = m.linkname if kind == "l" else ""
+                                    sealed.addfile(m2)
+                                check_sealed(role, sealed_buf)
+                                sealed_meta.append(meta_line(ct, name, kind, m))
+                                n_sealed += 1
+                        p.finish()
+                    skipped.append(f"{ct}:{pt['path']}: {g.summary()}")
+                if not found and not pt["optional"]:
+                    raise Failed(f"{role}: {pt['path']} exists in none of its containers ({', '.join(u['name'] for u in r['units'])})")
+        except U.Refused as e:
+            raise Failed(f"{role}: {e}") from None
+        finally:
+            for fd, _ in roots.values():
+                os.close(fd)
+        for line in skipped:
+            print(f"note: {role}: {line}")
         db = r.get("db")
         if db:
             ct = db["container"]
@@ -121,7 +177,10 @@ def do_export(new, recipients):
                 name, data = f"db/{db['filename']}.absent", b""
                 print(f"note: {role}: {ct}:{db['path']} doesn't exist yet: recorded as absent")
             else:
-                name, data = f"db/{db['filename']}", incus(ct, db["dump"]).stdout
+                try:   # the dump: capped like a tar stream (MAX_STREAM), and for sealed, MAX_SEALED
+                    name, data = f"db/{db['filename']}", incus(ct, db["dump"], cap=MAX_STREAM).stdout
+                except U.Refused as e:
+                    raise Failed(f"{role}: database dump: {e}") from None
             if db["mode"] == "sealed":
                 add_bytes(sealed, name, data)
             else:
@@ -137,8 +196,7 @@ def do_export(new, recipients):
             if sealed_meta:   # the sealed paths' owners and modes (a database alone needs none)
                 add_bytes(sealed, "meta.tsv", "".join(sealed_meta).encode())
             sealed.close()
-            if sealed_buf.tell() > MAX_SEALED:
-                raise Failed(f"{role}: the sealed part is {sealed_buf.tell()} bytes (> {MAX_SEALED}): not built in memory")
+            check_sealed(role, sealed_buf)
             out = os.path.join(new, f"secrets-{role}.age")
             p = subprocess.run(["age", "-R", recipients, "-o", out], input=sealed_buf.getvalue(), capture_output=True)
             if p.returncode != 0:
@@ -151,30 +209,58 @@ def do_export(new, recipients):
 
 
 # ---- restore
-def read_meta(path):
+def read_meta(path, cts):
+    """meta.tsv -> {(ct, name): (uid, gid, mode, kind, target)}. Checked again: a backup made
+    before vh-untar may hold names a compromised container chose (absolute, '..', or for a
+    container this role doesn't have): refused, never read from the host."""
     meta = {}
     if os.path.exists(path):
-        for line in open(path):
-            ct, name, uid, gid, mode, kind = line.rstrip("\n").split("\t")
-            meta[(ct, name)] = (int(uid), int(gid), int(mode, 8), kind)
+        for i, line in enumerate(open(path, encoding="utf-8"), 1):
+            f = line.rstrip("\n").split("\t")
+            if len(f) == 6:
+                f.append(None)   # before vh-untar: no symlink target recorded
+            if len(f) != 7:
+                raise Failed(f"{path}:{i}: {len(f)} fields, not 6 or 7")
+            ct, name, uid, gid, mode, kind, target = f
+            if ct not in cts:
+                raise Failed(f"{path}:{i}: container {ct!r} isn't one of this role's ({', '.join(sorted(cts))})")
+            if kind not in ("f", "d", "l"):
+                raise Failed(f"{path}:{i}: type {kind!r}")
+            try:
+                U.split_name(name)
+                if target:
+                    U.check_text("symlink target", target)
+            except U.Refused as e:
+                raise Failed(f"{path}:{i}: {e}") from None
+            meta[(ct, name)] = (int(uid), int(gid), int(mode, 8), kind, target)
     return meta
 
 
 def sha_in(ct, path):
-    p = incus(ct, ["sh", "-c", f"[ -f '/{path}' ] && sha256sum < '/{path}' | cut -d' ' -f1 && stat -c '%u %g %a' '/{path}'"], check=False)
-    return p.stdout.decode().split() if p.returncode == 0 else []
+    """sha256, uid, gid, mode of the regular file /path in the container ([] if it isn't one);
+    the path is an argument, never part of the script"""
+    p = incus(ct, ["sh", "-c", '[ -f "/$1" ] && [ ! -L "/$1" ] && sha256sum < "/$1" | cut -d" " -f1 && stat -c "%u %g %a" "/$1"',
+                   "sh", path], check=False)
+    return p.stdout.decode(errors="replace").split() if p.returncode == 0 else []
+
+
+def link_in(ct, path):
+    """[target, uid, gid] of the symlink /path in the container ([] if it isn't one)"""
+    p = incus(ct, ["sh", "-c", '[ -L "/$1" ] && readlink -- "/$1" && stat -c "%u %g" -- "/$1"', "sh", path], check=False)
+    lines = p.stdout.decode(errors="replace").split("\n")
+    return [lines[0]] + lines[1].split() if p.returncode == 0 and len(lines) >= 2 else []
 
 
 def restore_files(role, base, meta, changes):
     """files under base/<ct>/... with meta (ct, name) -> owner/mode; returns {ct: tar bytes} of
     what differs from the container now"""
     per_ct = {}
-    for (ct, name), (uid, gid, mode, kind) in sorted(meta.items()):
-        src = os.path.join(base, ct, name)
+    for (ct, name), (uid, gid, mode, kind, target) in sorted(meta.items()):
         if kind == "f":
-            if not os.path.isfile(src):
-                raise Failed(f"{role}: {ct}/{name} is in meta.tsv but not in the backup")
-            data = open(src, "rb").read()
+            try:   # no-follow all the way: the backup dir is never a path into the host
+                data = U.read_nofollow(base, [ct] + U.split_name(name))
+            except (U.Refused, FileNotFoundError) as e:
+                raise Failed(f"{role}: {ct}/{name} is in meta.tsv but not readable in the backup: {e}") from None
             if sha_in(ct, name) == [hashlib.sha256(data).hexdigest(), str(uid), str(gid), f"{mode & 0o7777:o}"]:
                 continue
             ti = tarfile.TarInfo(name)
@@ -185,6 +271,15 @@ def restore_files(role, base, meta, changes):
             ti = tarfile.TarInfo(name)
             ti.type, ti.uid, ti.gid, ti.mode = tarfile.DIRTYPE, uid, gid, mode & 0o7777
             per_ct.setdefault(ct, []).insert(0, (ti, None))
+        elif target is None:   # a backup from before vh-untar: it recorded no target
+            print(f"note: {role}: {ct}:/{name}: a symlink without a recorded target (backup made before vh-untar): not restored")
+        else:   # recreated inside the container by its own tar, never on the host
+            if link_in(ct, name) == [target, str(uid), str(gid)]:
+                continue
+            ti = tarfile.TarInfo(name)
+            ti.type, ti.linkname, ti.uid, ti.gid, ti.mode = tarfile.SYMTYPE, target, uid, gid, 0o777
+            per_ct.setdefault(ct, []).append((ti, b""))
+            changes.append(f"{ct}:/{name} -> {target}")
     out = {}
     for ct, items in per_ct.items():
         if all(d is None for _, d in items):
@@ -192,7 +287,7 @@ def restore_files(role, base, meta, changes):
         buf = io.BytesIO()
         with tarfile.open(fileobj=buf, mode="w:") as t:
             for ti, data in items:
-                t.addfile(ti, io.BytesIO(data) if data is not None else None)
+                t.addfile(ti, io.BytesIO(data) if data is not None and ti.isreg() else None)
         out[ct] = buf.getvalue()
     return out
 
@@ -208,7 +303,8 @@ def do_restore(frm, sec):
             continue
         changes, pushes = [], []
         for base in [plain] + ([sealed] if sealed and os.path.isdir(sealed) else []):
-            for ct, data in restore_files(role, base, read_meta(os.path.join(base, "meta.tsv")), changes).items():
+            meta = read_meta(os.path.join(base, "meta.tsv"), {u["name"] for u in r["units"]})
+            for ct, data in restore_files(role, base, meta, changes).items():
                 pushes.append((ct, data))
         if sec is None or not (sealed and os.path.isdir(sealed)):
             print(f"note: {role}: no sealed part (restored without --secrets): its sealed paths and database are skipped")
@@ -223,7 +319,10 @@ def do_restore(frm, sec):
                 elif os.path.isfile(f):
                     dump = open(f, "rb").read()
             if dump is not None:
-                now = incus(db["container"], db["dump"], check=False)
+                try:
+                    now = incus(db["container"], db["dump"], check=False, cap=MAX_STREAM)
+                except U.Refused:
+                    now = Run(1, b"", "")   # bigger than any dump we'd have taken: differs
                 if now.returncode == 0 and now.stdout == dump:
                     dump = None
                 else:
@@ -263,7 +362,7 @@ def main(argv):
         else:
             print(__doc__.split("\n\n")[1], file=sys.stderr)
             return 2
-    except (Failed, OSError, ValueError, KeyError) as e:
+    except (Failed, U.Refused, OSError, ValueError, KeyError) as e:
         print(f"vh-backup-roles: {e}", file=sys.stderr)
         return 1
     return 0

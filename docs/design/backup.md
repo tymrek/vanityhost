@@ -372,8 +372,11 @@ restore will run, on arm64 too (as built: §11.3).
 role with `[backup].enabled`, its containers and services, its `[backup].paths` (`config:` keys
 resolved), its database (`[database].dump_command`/`restore_command`, `[backup.db_dump]`) and
 the host files of its `[[secrets]]`. `vh-backup-export` calls `vh-backup-roles export`:
-plain paths and dumps under `roles/<role>/` (owner, group, mode in `meta.tsv`), sealed ones in
-`secrets-<role>.age` (built in memory, never on disk in plaintext; refused over 1 GiB). The
+plain paths and dumps under `roles/<role>/` (owner, group, mode in `meta.tsv`; a symlink's
+target in its 7th column, the link itself never created on the host: 2026-12-16), sealed ones in
+`secrets-<role>.age` (built in memory, never on disk in plaintext; refused over 1 GiB). Every
+container stream goes through `vh-untar` (capped at `[backup].max_stream_mib`, member names
+validated, no-follow writes: [security.md](../security.md#backup-trust-boundary)). The
 `[[secrets]]` host files are sealed with the host's own (`HOST_SECRETS`). A database that
 doesn't exist yet is recorded as `db/<file>.absent`. `restore.sh apply` calls
 `vh-backup-roles restore`: what differs is put back, the services stopped around it; a

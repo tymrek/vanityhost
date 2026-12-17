@@ -126,7 +126,7 @@ do_apply() {
 
 do_status() {
   if ! incus info "$C" >/dev/null 2>&1; then say "container $C: absent"; return; fi
-  say "container $C: $(incus list "$C" -f csv -c s4)"
+  say "container $C: $(incus list -f csv -c ns4 | awk -F, -v n="$C" '$1 == n {print $2 "," $3}')"   # exact name
   say "rsyslog: $(ct_x "$C" systemctl is-active rsyslog.service 2>/dev/null || true)"
   ct_x "$C" ss -Hltn "sport = :$PORT" 2>/dev/null | sed "s/^/$PHASE  listen: /"
   ct_x "$C" sh -c "ls -lt '$RDIR'/*/*.log 2>/dev/null | head -n 10" | sed "s/^/$PHASE  /"

@@ -341,8 +341,9 @@ stops and disables the export timer and changes nothing else. Required for P1 cu
 **The export** (`/var/backups/vanityhost/current`, `root:vhbackup 0750`, replaced
 atomically each night, one export, no history on the host): `manifest.json` (every file's
 size and sha256, versions), `config/` (the config copy, the WireGuard conf, the
-authorized-keys and recipients files), `site/` + `site-meta.tsv` (web_root, read live from
-www, with every path's owner and mode), `dns/` (the installed zone), `defcon/` (summaries,
+authorized-keys and recipients files), `site/` + `site-meta.tsv` + `site-links.tsv` (web_root,
+read live from www, with every path's owner and mode; symlinks are listed, never created on the
+host, and recreated in www on restore), `dns/` (the installed zone), `defcon/` (summaries,
 heartbeat, level), and four sealed files: `secrets-host.age` (WireGuard private key, ZNC and
 honey secrets), `secrets-www.age` (Caddy's data: ACME account, certificates, CA),
 `secrets-znc.age` (ZNC's live znc.conf and znc.pem), `secrets-logmon.age` (the alerts

@@ -62,7 +62,7 @@ case1() {
   printf '%s\n' "$out" | indent
   [[ $rc -eq 0 ]] && ok "apply succeeded" || { bad "apply failed (rc=$rc)"; return; }
   out=$(run bash -c "
-    echo \"state: \$(incus list logmon -f csv -c s4)\"
+    echo \"state: \$(incus list '^logmon\$' -f csv -c s4)\"
     echo \"listen: \$(incus exec logmon -- ss -Hltn 'sport = :$PORT' | awk '{print \$4}' | tr '\n' ' ')\"
     echo \"ifaces: \$(incus exec logmon -- ls /sys/class/net | sort | tr '\n' ' ')\"
     echo \"rdir: \$(incus exec logmon -- stat -c '%U %G %a' $RDIR)\"

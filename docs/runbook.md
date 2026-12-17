@@ -269,7 +269,15 @@ the digest pull, ZNC): re-run its phase.
 (and its `stale_hours` turns that into [backup-failed](#backup-failed) after 36 h).
 **Do:** `journalctl -u vh-backup-export -n 50` on the host names the part. Common causes: a
 container not running (`incus list`), the disk full (`df -h /var/backups`), the recipients
-file changed (`phases/11-backup.sh -c CONFIG apply` checks it). Fix, then
+file changed (`phases/11-backup.sh -c CONFIG apply` checks it), the service timed out
+(`exit 143` after 4 h: a container stalled its stream). A reason from **vh-untar** means a
+container sent something the backup refuses ([security.md](security.md#backup-trust-boundary)):
+`exceeds the cap` (a site or dump bigger than `[backup].max_stream_mib`: check its size in the
+container before raising the cap), or a member name that is absolute, has `..`, a control
+character, appears twice, lies outside the path asked for, sits under a symlink, or a symlink
+pointing out of the tree: nothing legitimate in a web_root or a role's backup path looks like
+that. Treat it as that container compromised (DEFCON 2: [sysop.md](sysop.md), isolate it, look
+at the named path inside it) until you know why. Fix, then
 `phases/11-backup.sh -c CONFIG export` and expect `vh-backup-export: ok` in the journal. A
 part you didn't expect to fail, with nothing changed on your side: someone tampered with
 the host; treat as DEFCON 1.

@@ -31,6 +31,17 @@ else
   [[ $age -le 30 ]] && ok "the export is ${age} h old" || bad "the export is ${age} h old (docs/runbook.md#backup-export-failed)"
   [[ $n -gt 0 && $nbad -eq 0 ]] && ok "all $n files match the manifest" || bad "$nbad of $n files differ from the manifest"
 fi
+# the container trust boundary (docs/security.md#backup-trust-boundary): vh-untar installed and
+# capped, and the export holds only regular files and directories (no symlink, FIFO or device
+# a container chose); the count of regular files proves the search looked (manifest: $n)
+[[ $(stat -c '%U %a' /usr/local/sbin/vh-untar 2>/dev/null) == "root 755" &&
+   $(sed -n 's/^MAX_STREAM_BYTES=//p' /etc/vanityhost/backup.env 2>/dev/null) =~ ^[1-9][0-9]*$ ]] &&
+  ok "vh-untar installed (root, 0755); backup.env caps container streams at $(sed -n 's/^MAX_STREAM_BYTES=//p' /etc/vanityhost/backup.env) bytes" ||
+  bad "vh-untar or backup.env's MAX_STREAM_BYTES missing (phases/11-backup.sh apply)"
+odd=$(find "$OUT/current" -mindepth 1 ! -type f ! -type d -printf '%P(%y) ' 2>/dev/null | head -c 300)
+nf=$(find "$OUT/current" -type f ! -name manifest.json 2>/dev/null | wc -l)
+[[ -z $odd && $nf -gt 0 && $nf -eq ${n:-0} ]] && ok "the export: $nf regular files (the manifest's $n), no symlink, FIFO or device" ||
+  bad "the export: ${odd:-$nf regular files, the manifest lists ${n:-?}} (docs/security.md#backup-trust-boundary)"
 # secrets: only ciphertext; and no file in the outbox or the recipients holds a secret key
 k=0 c=0
 for f in "$OUT"/current/secrets-*.age; do
@@ -45,5 +56,5 @@ ak=/var/lib/$PU/.ssh/authorized_keys
 nk=$(grep -c . "$ak" 2>/dev/null || echo 0)
 nf=$(grep -c "^restrict,command=\"/usr/local/sbin/vh-backup-serve $OUT\" " "$ak" 2>/dev/null || echo 0)
 [[ $nk -gt 0 && $nf -eq $nk ]] && ok "$PU: $nk key(s), every one forced to vh-backup-serve $OUT (rrsync -ro)" || bad "$PU's authorized_keys: $nf of $nk forced"
-expect 7 "backup checks"
+expect 9 "backup checks"
 done_

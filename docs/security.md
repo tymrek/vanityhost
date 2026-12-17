@@ -50,6 +50,7 @@ external dead-man checks, and off-box age-sealed backups for a clean rebuild.
 | **Internal canary & public honeypot** | `07-roles` (`canary` mandatory on `backnet`, `honey` optional on `honeynet`; hash-locked OpenCanary venv; no egress; neutralised pip cache) | `tests/passive/60-services.sh`, `tests/passive/70-fingerprint.sh`, `tests/active/redteam.sh` |
 | **Host `auditd` watches (`-e 2` locked) & nightly AIDE** | Host `14-integrity` (`50-vanityhost.rules` watching host + container rootfs files, `vh-aide` nightly at 04:30, `vh-phase` change windows) | `tests/passive/88-integrity.sh`, `lab/test-integrity.sh`, `tests/coverage/coverage.sh` |
 | **Off-box age-sealed backups** | Host `11-backup` (`age` public recipients only, no decryption key on host, `vh-backup-serve` forced `rrsync -ro`), off-box `vh-backup` (pinned `restic` + S3 object lock) | `tests/passive/80-backup.sh`, `components/backup/test_backup.py`, `lab/test-backup.sh` |
+| **Backup trust boundary** (2026-12-16; [details](#backup-trust-boundary)) | Host `11-backup`: `vh-untar` (every container stream capped at `[backup].max_stream_mib`, tar members validated, no container symlink or special file created on the host, no-follow writes) used by `vh-backup-export` and `vh-backup-roles`; `phases/restore.sh` and `vh-backup-roles restore` re-check names and never read through a symlink | `tools/test-backup-untar.py` (hostile streams, hostile `meta.tsv`, round trip), `lab/test-backup.sh` |
 | **Automated security updates & pin-age checks** | Host `12-updates` (`vh-ct-update` Debian-Security only, `APT::Update::Error-Mode=any`, `logmon` last, `PIN-STALE`/`PIN-OK` on `pinned_date`) | `tests/passive/82-updates.sh`, `lab/test-container-updates.sh`, `lab/test-role-updates.sh` |
 | **Per-install neutrality** | `tools/new-config` (randomised names, ranges, ports, decoys, web fingerprint; comments stripped from container files) | `tests/passive/70-fingerprint.sh`, `tools/test-new-config.py`, `lab/test-new-config.sh` |
 | **Pre-go-live static & supply-chain gate** | `tools/security-gate.sh` (`cargo audit`, `gitleaks`, `pip-audit`, `check-private`, `golden-diff` masking, `lib/roles.py check`, `shellcheck`, pinned-download scan, `role-rule-samples.py`) | Run on workstation (`--pip-audit-in-lab` with lab VM) |
@@ -122,6 +123,59 @@ canary, honey) keep their resolved, with LLMNR and mDNS off (`ct_baseline`).
 `tests/passive/65-roles.sh` checks every manifest role container (the `resolver` row).
 
 ---
+
+<a id="backup-trust-boundary"></a>
+### The backup's trust boundary
+
+*(Added 2026-12-16T21:30-05:00 — Decision 63, neon's review findings 1 and 4.)*
+
+The nightly export runs as **root on the host** and reads from every container: www's web_root,
+logmon's summaries, the zone, the sealed parts, and each manifest role's backup paths and
+database dump. Any of those containers may be root-compromised, so everything it sends is
+hostile input: the bytes, the tar member names, link targets, file types and its exit status.
+Before 2026-12-16 a compromised role container could make host root write anywhere
+(`vh-backup-roles` joined member names onto the staging path and wrote through its symlinks),
+and www could fill the host's disk or hang the export (an unbounded `tar | tar -xf` and a FIFO
+the manifest then opened).
+
+`/usr/local/sbin/vh-untar` is the one place a container's stream reaches the host's filesystem.
+It holds to these rules, and `vh-backup-export` and `vh-backup-roles` use only it:
+
+| Rule | What it stops |
+|---|---|
+| Each stream is read as it comes, capped at `[backup].max_stream_mib` (default 1024 MiB; [config-reference](config-reference.md#host-config-backup-11-backup)); past it the producer is killed and the export fails. The producer's stderr: 4 KiB kept, the rest drained. At most 200,000 members per stream. | Filling the host's disk or RAM; blocking on a full pipe |
+| Every member name: relative, no empty, `.` or `..` component, no control character (NUL, tab, newline), valid UTF-8, appears once, under the path that was asked for, never under a symlink or file member | Writing outside the staging tree; overwriting; injecting lines into the tab-separated `meta.tsv` / `site-meta.tsv` |
+| A container's **symlink is never created on the host**: it is recorded (`site-links.tsv`, `meta.tsv` column 7) and restore recreates it **inside** the container. A target that is absolute or climbs out of the backed-up tree fails the export. | Host root following a container-chosen link, now or in any later tool |
+| Files are created `O_CREAT\|O_EXCL\|O_NOFOLLOW`, walking down with `dir_fd` and `O_DIRECTORY\|O_NOFOLLOW`, then checked to be inside the destination | Races and anything the name checks missed |
+| Hardlinks, devices, FIFOs and sockets are skipped and counted (the summary line in the export log) | A device node in the outbox; a FIFO that blocks the manifest |
+| Streams that are only copied (the sealed tars, the zone, defcon's level) pass `vh-untar cap`: capped, nothing else | Filling the disk |
+| `vh-backup-export.service` has `TimeoutStartSec=4h` | A container that stalls its stream hanging the export forever |
+
+The manifest generator hashes regular files only (opened `O_NOFOLLOW|O_NONBLOCK`, checked
+`S_ISREG`); anything else fails the export by name. `ct_running` and every other container check
+match the container's exact name (`incus list NAME` is a prefix match: `www` would pass on a
+running `www2`).
+
+**Restore** never resolves a container-supplied path on the host either:
+`vh-backup-roles restore` re-checks every `meta.tsv` line (a backup made before 2026-12-16 may
+hold a name a container chose: absolute, `..`, or for a container the role doesn't have) and
+reads files no-follow, so an old backup's host symlink can't make it read a host file;
+`phases/restore.sh` refuses a symlink anywhere under `secrets/www`, `secrets/znc` or
+`secrets/logmon` (those are the containers' own tars, sealed as they came, and extracted by
+`vh-backup restore` on the workstation; a link to `/etc/shadow` there would otherwise push the
+rebuilt host's file into the container).
+
+**What this does not do:** it can't tell good content from bad. A backup of a compromised
+container is a backup of the compromise; restoring it restores the attacker's files (inside the
+container, not on the host). The disk a compromised container can still take is the cap times
+its streams (www: four, logmon: three). `vh-backup restore` on the workstation unpacks the sealed
+tars with GNU tar as the operator (not root), whose defaults strip leading `/`, refuse `..` and
+hold back dangerous symlinks until the end; it wasn't changed here.
+
+Tests: `tools/test-backup-untar.py` (offline, 78 checks: every hostile stream fails closed with
+a sentinel outside left untouched, a hostile `meta.tsv` is refused, and a real tree round-trips
+byte-identically through export and restore), `lab/test-backup.sh` (the real export, pull and
+restore).
 
 ## The tarpit: what it is for, and what it is not
 
