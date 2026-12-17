@@ -246,3 +246,13 @@ Extracted from `docs/HISTORY.md` (the round-by-round notes) and `CLAUDE.md`. Dat
 - **Rationale:** The repository has already been public since `2026-12-10` (and pushed `2026-12-11`), the merged tree (`7434ab9`) is lab-verified, and `.githooks/pre-push` enforces `check-private`; holding back the push hides little while delaying publication of verified fixes.
 - **Accepted risk:** `logmon`'s configuration is visible on the public remote prior to its dedicated independent security review.
 - **Alternatives rejected:** Holding the `v0.1` push until after the closing `logmon` review.
+
+---
+
+## Decisions (2026-12-16)
+
+### 63 — neon's 2026-12-13 review accepted as the pre-merge fix list (2026-12-16T20:30-05:00)
+- **Decision:** neon's 2026-12-13 review is accepted as the pre-merge fix list. Findings 1, 3, 4 and 6 are fixed on `code/core-2-fixes` before `neon/core-2` merges into `v0.1`. Finding 2 goes into step 3 (AIDE installer side). Findings 5, 7 and 8 go into the next defcon maintenance bump (0.8.9). The docs audit goes into a pre-release docs sweep. The honeypot fingerprint report is parked.
+- **Exposure:** Findings 1 and 4 are in the already-public `v0.1` (`7434ab9`); production does not run either script (operator check, 2026-12-16T20:28-05:00: no `/usr/local/sbin/vh-backup-*` and no backup timer on production). Whether to publish an advisory for the public `v0.1` is an open operator question.
+- **Sources:** `.prompts/reports/neon-2026-12-13-2205-bugreport.md`, `neon-docs-2026-12-13-2217-report.md`, `neon-GPL-2026-12-13-2238-report.md`, `neon-honey-2026-12-14-2052-report.md`. These stay **local and untracked** (operator, 2026-12-16): the repository is public, and the bug report and honeypot report carry exploit and fingerprinting detail for code that is public and, until this fix lands, unfixed.
+- **Alternatives rejected:** Committing the four reports to the public repository (the task as first written); fixing all eight findings in one branch (mixes the Rust defcon release and the AIDE step into a pre-merge security fix).
