@@ -48,22 +48,24 @@ $0 == "VH-END=0" { ended = 1; next }
     c = $0; sub(/.*seen /, "", c); sub(/[^0-9].*/, "", c); n = c + 0; what = "alert"; cur = ""
   }
   if (n < 0) next
+  if (want != "" && k != want) next
   if (ts < t0) { if (n > before[k] + 0) before[k] = n }
   else if (found == "" && n > before[k] + 0) found = what ", x" n (before[k] + 0 ? " (was x" before[k] ")" : "") ", key " k
 }
 END { if (!ended) print "NOEND"; else if (found != "") print found }'
-alert() {
+alert() { # RULE LEVEL [KEY]: KEY (an address) also binds the alert to that source, so an
+           # earlier case's alert of the same rule can't satisfy it
   [[ $DRY -eq 1 ]] || { skip "defcon $1 (DEFCON $2): sent for real, check Discord/ntfy"; return; }
   local r=""
   for _ in $(seq 45); do
     r=$(ct logmon sh -c 'i=$(systemctl show -p InvocationID --value defcon) && [ -n "$i" ] &&
           journalctl _SYSTEMD_INVOCATION_ID="$i" -o short-unix --no-pager && echo VH-END=0' 2>/dev/null |
-        awk -v t0="$T0" -v rule="$1" -v lvl="$2" "$DETECT_AWK") || true
-    [[ -n $r && $r != NOEND ]] && { ok "defcon detected $1 (DEFCON $2): $r"; return; }
+        awk -v t0="$T0" -v rule="$1" -v lvl="$2" -v want="${3:-}" "$DETECT_AWK") || true
+    [[ -n $r && $r != NOEND ]] && { ok "defcon detected $1 (DEFCON $2)${3:+ for $3}: $r"; return; }
     sleep 2
   done
   [[ $r == NOEND ]] && bad "defcon $1: couldn't read defcon's journal" ||
-    bad "defcon neither raised nor counted $1 (DEFCON $2) within 90 s"
+    bad "defcon neither raised nor counted $1 (DEFCON $2)${3:+ for $3} within 90 s"
 }
 klog() { journalctl -k --since "@$T0" --no-pager -o cat 2>/dev/null | grep -q -- "$1"; }
 
@@ -190,7 +192,7 @@ if on honey && [[ ${VH_ROLES_TARPIT_ENABLED:-0} == 1 ]]; then
   timeout 4 bash -c "</dev/tcp/$TN/22" 2>/dev/null && ok "F4: control: the tarpit answers on $TN:22 (from the host)" || bad "F4: control: the tarpit doesn't answer on $TN:22"
   for pair in "$(ctname honey) $HN tarpit $TN 22" "tarpit $TN $(ctname honey) $HN $HP"; do
     read -r a asrc b bdst port <<<"$pair"
-    if ! incus exec "$a" -- true </dev/null >/dev/null 2>&1; then bad "F4: $a doesn't answer a command"; bad "F4: $a: skipped UDP"; bad "F4: $a: skipped ICMP"; bad "F4: $a: no logs"; bad "F4: $a: no logs"; bad "F4: $a: no logs"; continue; fi
+    if ! incus exec "$a" -- true </dev/null >/dev/null 2>&1; then bad "F4: $a doesn't answer a command"; bad "F4: $a: skipped UDP"; bad "F4: $a: skipped ICMP"; bad "F4: $a: no logs"; bad "F4: $a: no logs"; bad "F4: $a: no logs"; bad "F4: $a: no alert"; continue; fi
     incus exec "$a" -- timeout 3 bash -c "</dev/tcp/$bdst/$port" </dev/null 2>/dev/null && bad "F4: $a reached $b on TCP/$port" || ok "F4: $a can't reach $b on TCP/$port"
     incus exec "$a" -- bash -c "echo $TAG > /dev/udp/$bdst/9" </dev/null 2>/dev/null; ok "F4: $a sent UDP/9 to $b (no answer expected; the log below is the proof)"
     # ICMP: ping if the image has it, else a raw socket from python3; neither is a FAIL
@@ -205,9 +207,10 @@ except socket.timeout: sys.exit(0)' "$bdst" </dev/null 2>/dev/null && ok "F4: $a
     for pr in TCP UDP ICMP; do
       klog "FWD-DROP: .*SRC=$asrc DST=$bdst .*PROTO=$pr" && ok "F4: logged FWD-DROP $a -> $b $pr" || bad "F4: no FWD-DROP line for $a -> $b $pr"
     done
+    # keyed to this direction's source: another case's internal-blocked can't stand in for it
+    alert internal-blocked 2 "$asrc"
   done
-  alert internal-blocked 2
-  expect 15 "F4: honeynet isolation checks (2 controls, 6 per direction, 1 alert)"
+  expect 16 "F4: honeynet isolation checks (2 controls, 7 per direction incl. its keyed alert)"
 else skip "F4: needs honey and the tarpit on the honeynet"; fi
 
 # C1: something inside touches the canary
