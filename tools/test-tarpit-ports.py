@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT OR Apache-2.0
 """Offline unit tests for tools/tarpit-ports.
 
 usage: python3 -I tools/test-tarpit-ports.py

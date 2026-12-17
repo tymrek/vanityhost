@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT OR Apache-2.0
 """tarpit-ports: deterministic rotating port selector for the tarpit role.
 
 Draws N rotating TCP ports for a given install seed and period (default: 8 ports,

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # shellcheck disable=SC2015  # "A && ok || bad": ok always succeeds
 # roles/tarpit/tests/passive.sh: tarpit's own passive checks, run by 10-selftest after
 # tests/passive/65-roles.sh. Safe on production: read-only.

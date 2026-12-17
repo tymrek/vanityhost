@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # /usr/local/bin/tarpit-run: read /etc/tarpit/ports.json and exec tarssh with strict
 # Landlock + seccomp sandboxing, randomized banners (no vanityhost fingerprint), and kv logs.
 set -euo pipefail

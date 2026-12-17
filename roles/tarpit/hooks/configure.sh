@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 # shellcheck disable=SC2015  # "A && ok || bad": ok always succeeds
 # roles/tarpit/hooks/configure.sh CONTAINER: ensure /etc/tarpit/ports.json is readable and
 # tarpit.service is active. Idempotent; prints changed/unchanged lines like the phases.
