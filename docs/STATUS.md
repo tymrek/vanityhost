@@ -1,6 +1,6 @@
 # vanityhost — status
 
-Last updated: 2026-12-16T21:37-05:00.
+Last updated: 2026-12-16T22:50-05:00.
 Entry point & doc map: `CLAUDE.md`. Append-only decisions: `docs/DECISIONS.md`. Round-by-round log: `docs/HISTORY.md`. Milestones: `docs/ROADMAP.md`. Reference snapshot: `~/cluster_docs/` (`configs/2026-11-29`, `STATE.txt` 2026-11-30T03:33Z).
 
 ## Current state
@@ -16,7 +16,12 @@ Entry point & doc map: `CLAUDE.md`. Append-only decisions: `docs/DECISIONS.md`. 
   - **End-to-end verification of `neon/core-2` from `clean`:**
     - Default `lab/lab.toml`: M1 **ACCEPTED (6/6)**, passive `172/0/3`, red-team `36/0/1`, idempotent (`0 changed`), Option B `66/66`, `test-antispoof.sh` **52/52**.
     - Tarpit-enabled config: M1 **ACCEPTED (6/6)**, passive `195/0/2`, red-team `36/0/1`, idempotent (`0 changed`), Option B `75/75` + `vh-tarpit-spool` `PrivateNetwork=yes`, `tarpit` `memory.max=134217728` + `0` OOMs, `test-antispoof.sh` **62/62**.
-- **Core step 2 pre-merge fixes: CODE DONE on `code/core-2-fixes` (off `neon/core-2` `a84dc9d`; unmerged, unpushed), LAB NOT YET RUN** (`2026-12-16T21:15-05:00`, Decision 63, neon's 2026-12-13 review):
+- **Core step 2 pre-merge fixes: LAB VERIFIED with two gaps (`2026-12-16T22:50-05:00`, report `.prompts/reports/code-2026-12-16-core2-lab.md`, local)** on `code/core-2-fixes` (HEAD after this entry; unmerged, unpushed). **Stopped and reported** on an anti-spoof harness flake (out of scope):
+  - Default `lab/lab.toml` from `clean`: M1 **ACCEPTED (6)**, passive **175/0/3**, red team **36/0/2**, idempotent (0 changed), antispoof **52/52**, `lab/test-backup.sh all` **57/57** (case 7 restore incl. the site's symlinks via `site-links.tsv`, `25fb967`); apex 301 carries HSTS, nosniff, Referrer-Policy, no Server (live `curl -sI`).
+  - Tarpit config from `clean` (F4 at `884bbfc`): M1 **ACCEPTED (6)**, passive **198/0/2**, red team **51/0/1**, idempotent. F4's alert check was satisfied by an unrelated www alert (my mistake); fixed in `6082ee9` (keyed per source, expect 16) and rerun on the same install: **52/0/1**, DEFCON 2 `internal-blocked` for honey and for the tarpit. Antispoof **61/62, 58/62, 62/62** (3 runs): only filters-off positive controls failed, no filters-on failure, no harness frame dropped by the new rules (kernel log) → parked as a harness flake.
+  - Lab fix: `private.toml` pinned defcon 0.8.7 while core-2's `lab/lab.toml` had 0.8.8; `mkconfig.py` reverted it. `private.toml` now pins 0.8.8 (`c00b0bf…`), old pin kept as a comment.
+  - **Not verified:** tarpit run from `clean` at `6082ee9`; preseed install (reworded file; `clean` predates it); the 7-column `meta.tsv` and role symlinks in the lab (no role backs anything up in either lab config; offline only); backup on the tarpit config (`test-backup.sh` has no config option); pip-audit (`pipx` missing).
+- **Earlier entry: core step 2 pre-merge fixes, CODE DONE on `code/core-2-fixes` (off `neon/core-2` `a84dc9d`; unmerged, unpushed), LAB NOT YET RUN** (`2026-12-16T21:15-05:00`, Decision 63, neon's 2026-12-13 review):
   - Finding 1 (CRITICAL) + 4 (HIGH), `7817436`: new `vh-untar` (bounded, validated tar extraction from a container: byte cap, member names, no host symlinks, `O_NOFOLLOW|O_EXCL` under `dir_fd`, hardlinks/devices/FIFOs skipped and counted); `vh-backup-roles` and `vh-backup-export` use it; every container stream capped (`[backup].max_stream_mib`, default 1024); manifest hashes regular files only; exact-name `incus list` everywhere (7 call sites); `phases/restore.sh` refuses symlinks in sealed parts. Offline `tools/test-backup-untar.py` 78/78 (31/78 on `a84dc9d`: reproduces findings 1 and 4).
   - Finding 3 (HIGH) + 6 (MEDIUM), `3a047d8`: `bridge isolate` default deny on every non-backnet bridge (honeynet: ARP only, rest `FWD-DROP`); apex 301 imports `(security_headers)`. `884bbfc`: red-team F4 (honey ↔ tarpit, expect 15).
   - License hygiene, `22ddf9f`: SPDX on 5 tarpit scripts; preseed header.
@@ -44,7 +49,7 @@ Entry point & doc map: `CLAUDE.md`. Append-only decisions: `docs/DECISIONS.md`. 
 
 ## Open items (core)
 
-- **Lab-verify `code/core-2-fixes`** (needs the operator: `sudo lab/vbox-lab.sh nat-up` and `sudo lab/wg-lab.sh up`): both configs from `clean`, M1, passive, red team (F4 on tarpit), antispoof, idempotency, `lab/test-backup.sh` incl. case 7 restore.
+- **Before merging `code/core-2-fixes` (Claude's view; operator's call):** (1) tarpit config from `clean` at the final commit (~40 min); (2) operator decision on the anti-spoof harness flake: accept as parked, or run the `a84dc9d` control first (~1 h). Preseed install waits for the Decision 66 rewrite.
 - **`v0.1` advisory (Decision 65, operator 2026-12-16T21:22-05:00):** yes, a GitHub security advisory + the CHANGELOG `### Security` entry once the fix is pushed. Draft: `.prompts/reports/advisory-draft-2026-12-16-v0.1-backup.md` (untracked). **Publishing needs a separate go-ahead.**
 - **Preseed rewrite (Decision 66):** rewrite `lab/vbox/debian13-preseed.cfg` from Debian's sources only (no lines from VirtualBox's GPLv3 template), in the **pre-release docs sweep**.
 - **`pip-audit` for the security gate (approved 2026-12-16T21:28-05:00, `pipx install pip-audit`): blocked:** `pipx` isn't installed on crash; installing pipx or `pip install --user` needs the operator's OK. The gate stays 9 pass / 1 fail (pip-audit missing).
