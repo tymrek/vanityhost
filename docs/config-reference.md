@@ -313,7 +313,7 @@ are mandatory (`config.py check` and `render.py` fail if either is disabled).
 |---|---|---|---|
 | `[site].domain` | string | `"example.com"` | Site and BIND zone domain. |
 | `[site].canonical` | string | `"www"` | Subdomain Caddy serves on (`""` = serve on the apex itself). |
-| `[site].apex_redirect` | bool | `true` | Permanent redirect from `<domain>` to `https://<canonical>.<domain>{uri}` when `canonical` is non-empty. |
+| `[site].apex_redirect` | bool | `true` | Permanent redirect from `<domain>` to `https://<canonical>.<domain>{uri}` when `canonical` is non-empty. The 301 imports the same `(security_headers)` snippet as the site (`[site.headers]`, and no `Server` header with `strip_server_header`; 2026-12-16, before it the apex answered without them). |
 | `[site].acme_email` | string | `"hostmaster@example.com"` | Caddy global `email`. |
 | `[site].tls` | string | `"acme"` | `"acme"` (public ACME certificates) or `"internal"` (Caddy `local_certs` CA, no ACME traffic). |
 | `[site].web_root` | path | `"/srv/www"` | Document root inside the `www` container (created `0755 root:root`, contents untouched). |

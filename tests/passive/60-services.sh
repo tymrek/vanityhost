@@ -25,6 +25,22 @@ if on www; then
   ct www runuser -u caddy -- test -r "$VH_SITE_WEB_ROOT" -a -x "$VH_SITE_WEB_ROOT" 2>/dev/null &&
     ok "www: the caddy user can read $VH_SITE_WEB_ROOT" || bad "www: the caddy user can't read $VH_SITE_WEB_ROOT"
   [[ $(ct www caddy version 2>/dev/null | awk '{print $1}' | sed 's/^v//') == 2.6.* ]] && ok "www: Debian's caddy 2.6" || bad "www: caddy isn't 2.6"
+  # the apex redirect (2026-12-16, neon's review finding 6): its 301 carries every security
+  # header the site carries (the site's own answer above is the reference, so this can't pass
+  # by both lacking them) and, with strip_server_header, no Server header
+  if [[ -n ${VH_SITE_CANONICAL:-} && ${VH_SITE_APEX_REDIRECT:-1} == 1 ]]; then
+    a=$(curl -sk -o /dev/null -D - --max-time 8 --resolve "$VH_SITE_DOMAIN:443:$VH_ROLES_WWW_BACKNET_IP" "https://$VH_SITE_DOMAIN/selftest-$$" 2>/dev/null)
+    miss="" n=0
+    for hd in strict-transport-security x-content-type-options referrer-policy; do
+      grep -qi "^$hd:" <<<"$h" || continue
+      n=$((n + 1)); grep -qi "^$hd:" <<<"$a" || miss+=" $hd"
+    done
+    srv=ok; [[ ${VH_SITE_STRIP_SERVER_HEADER:-0} == 1 ]] && grep -qi '^server:' <<<"$a" && srv="a Server header"
+    [[ $(head -n 1 <<<"$a" | awk '{print $2}') == 301 && $n -gt 0 && -z $miss && $srv == ok ]] &&
+      grep -qi "^location: https://$VH_SITE_CANONICAL.$VH_SITE_DOMAIN/selftest-$$" <<<"$a" &&
+      ok "www: the apex 301 -> https://$VH_SITE_CANONICAL.$VH_SITE_DOMAIN carries the site's $n security headers, no Server header" ||
+      bad "www: the apex redirect: $(head -n 1 <<<"$a" | tr -d '\r'); missing:${miss:- none} of the site's $n headers; $srv"
+  else skip "www: no apex redirect configured"; fi
 else skip "www not enabled"; fi
 if on ns; then
   want=$(ct ns cat "/var/lib/bind/db.$VH_SITE_DOMAIN" 2>/dev/null | awk '/SOA/ {f=1} f && /[0-9]{10}/ {match($0, /[0-9]{10}/); print substr($0, RSTART, 10); exit}')

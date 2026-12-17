@@ -1,8 +1,12 @@
 #!/usr/sbin/nft -f
-# Container-to-container (same bridge) isolation for @@{backnet_bridge}.
+# Container-to-container (same bridge) isolation, DEFAULT DENY on every bridge.
 # Bridged traffic never reaches the inet "edge" forward chain, so it is filtered here.
-# Allowed between containers: syslog to logmon (tcp 514) and its replies. Everything else
-# is logged as FWD-DROP (defcon rule internal-blocked, DEFCON 3) and dropped.
+# @@{backnet_bridge}: syslog to logmon (tcp 514), the canary, the declared role pairs and their
+# replies. A manifest role's private bridge: its declared pairs (isolate_private). Every other
+# bridge (the honeynet, where honey and the tarpit are internet-facing decoys that never talk to
+# each other; incusbr0; any future one): ARP only (2026-12-16, neon's review finding 3).
+# Everything else: broadcast/multicast dropped silently, the rest logged as FWD-DROP (defcon:
+# a container source, internal-blocked DEFCON 2) and dropped. docs/security.md#bridge-isolation
 # Traffic to the host, the internet and WireGuard does not use this hook and is unaffected.
 table bridge isolate
 delete table bridge isolate
@@ -15,7 +19,11 @@ table bridge isolate {
     # team (lab/test-antispoof.sh) reads the counter. docs/security.md#anti-spoofing
     ether type ip6 counter drop
     @@{isolate_private}
-    meta ibrname != "@@{backnet_bridge}" accept
+    # every bridge but the backnet that isolate_private didn't take: nothing between containers
+    meta ibrname != "@@{backnet_bridge}" ether type arp accept
+    meta ibrname != "@@{backnet_bridge}" meta pkttype { broadcast, multicast } drop
+    meta ibrname != "@@{backnet_bridge}" limit rate @@{isolate_rate}/second log prefix "FWD-DROP: " level info
+    meta ibrname != "@@{backnet_bridge}" drop
     ether type arp accept
     ether type ip6 ip6 nexthdr icmpv6 icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } drop   # no IPv6 here: no neighbour discovery between containers either, unlogged (SR-18)
     ct state established,related accept

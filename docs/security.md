@@ -105,6 +105,33 @@ IPv4 from www's and the ircbot bot's addresses, a frame from www's MAC and an AR
 www's address: with its filters off they arrive, which proves the test can see a spoof; with them
 on, none does. Its IPv6 frame raises the IPv6 rule's counter and never reaches logmon).
 
+<a id="bridge-isolation"></a>
+### Bridge isolation: default deny between containers on every bridge
+
+*(Added 2026-12-16T21:45-05:00 — Decision 63, neon's review finding 3.)*
+
+Same-bridge traffic between two containers never reaches the `inet` forward chain; only the
+`bridge isolate` table (`templates/host/etc/nftables-isolate.nft`, 03-firewall) sees it. Each
+bridge is default deny between containers:
+
+| Bridge | Allowed between containers | Everything else |
+|---|---|---|
+| backnet | ARP; established/related; syslog to logmon (`tcp/514`); anything to the canary; the declared role pairs (`isolate_roles`) | broadcast/multicast dropped silently; the rest logged `FWD-DROP:` and dropped |
+| a manifest role's private bridge | ARP; established/related; the role's declared pairs (`isolate_private`) | the same, with the role's log prefix |
+| **every other bridge**: the honeynet (honey and the tarpit), and any bridge added later | **ARP only** | the same, `FWD-DROP:` |
+
+Before 2026-12-16 the last row was a blanket accept: harmless while honey was the honeynet's
+only container, but with `roles/tarpit` on the same bridge two internet-facing decoys could
+reach each other unfiltered and unlogged. They need nothing from each other: each talks only to
+the host (DHCP), to logmon (routed through the host's `inet` forward chain) and to the internet
+(DNAT through the host), none of which uses the bridge's forward hook. defcon counts the
+honeynet as containers (`containers` in defcon.toml), so a unicast `FWD-DROP` from honey or the
+tarpit raises [internal-blocked](runbook.md#internal-blocked) at DEFCON 2 (a late non-SYN TCP
+packet: `internal-stale`, DEFCON 5), with no defcon change. IPv6 stays dropped on every bridge
+by the first rule ([anti-spoofing](#anti-spoofing)). Tested: `tools/test-render-variants.py`
+(the rendered rules), `tests/active/redteam.sh` F4 (honey ↔ tarpit TCP, UDP and ICMP dropped
+and logged; both still answer on their ports).
+
 <a id="role-container-resolver"></a>
 ### Role containers: no local resolver
 

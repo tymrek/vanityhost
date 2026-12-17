@@ -17,6 +17,9 @@ rules and its isolate rule are present (the canary can't be removed); defcon.tom
 [[expected_accounts]] (defcon >= 0.5.0) are exactly the accounts that variant's phases create.
   updates     full: the 52security-only drop-in in www/ns/znc/logmon only, updates_overdue_hours
               36; [updates].enabled = false: none, 0
+  apex        full: the apex redirect block imports security_headers (finding 6)
+  isolate     full: every bridge but the backnet is default deny between containers, ARP
+              only (finding 3); no blanket accept for a non-backnet bridge
   accounts    full, plus [backup].enabled, a [defcon].pull_authorized_keys_file and
               [viewers].user = "": vhbackup and spool listed (with 11-backup's and 08-defcon's
               home and shell), viewer not
@@ -141,6 +144,19 @@ def main():
             if name == "minimal":
                 nft = open(os.path.join(out, "host/etc/nftables.conf")).read()
                 (ok if "ct status dnat" not in nft else bad)("minimal: no public forwards (no dnat accepts)")
+        # finding 6: the apex 301 imports the security headers (and with them -Server)
+        caddy = open(os.path.join(tmp, "full.out", "www/etc/caddy/Caddyfile")).read()
+        apex = re.search(r"(?ms)^example\.com \{\n(.*?)^\}", caddy)
+        (ok if apex and "redir https://www.example.com{uri} permanent" in apex.group(1) and "import security_headers" in apex.group(1)
+         else bad)(f"apex: the redirect block imports security_headers ({apex.group(1).split() if apex else 'no apex block'})")
+        # finding 3: no bridge but the backnet is left open between containers
+        iso = open(os.path.join(tmp, "full.out", "host/etc/nftables-isolate.nft")).read()
+        bn = re.search(r'meta ibrname != "([^"]+)"', iso)
+        rules = [l.strip() for l in iso.splitlines() if bn and l.strip().startswith(f'meta ibrname != "{bn.group(1)}"')]
+        want = [f'meta ibrname != "{bn.group(1) if bn else "?"}" ' + x for x in
+                ("ether type arp accept", "meta pkttype { broadcast, multicast } drop",
+                 'limit rate 5/second log prefix "FWD-DROP: " level info', "drop")]
+        (ok if rules == want else bad)(f"isolate: non-backnet bridges default deny, ARP only ({len(rules)} rules)" + ("" if rules == want else f": {rules}"))
         # the toggles: backup on, the digest pull key set, no viewer user
         text = open(EXAMPLE).read()
         for a, b in (('[backup]\nenabled = false', '[backup]\nenabled = true'),
@@ -334,7 +350,7 @@ def main():
         over_txt = re.sub(r"(?m)^internal_stale_per_ip_5m\s*=.*$", "internal_stale_per_ip_5m = 250", base_txt)
         v_ov, e3 = load_th(over_txt, "ov")
         (ok if v_ov == 250 else bad)(f"defcon.thresholds.internal_stale_per_ip_5m override = {v_ov!r} {e3}")
-    count_ok(52)
+    count_ok(54)
     if FAILED:
         print(f"FAILED: {len(FAILED)}")
         return 1

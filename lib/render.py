@@ -815,7 +815,10 @@ def build(cfg, serial):
         s = lambda k: r(f"site.{k}")        # noqa: E731
         canon = g("site.canonical", "")
         site_name = f"{canon}.{domain}" if canon else domain
-        apex_block = ([f"{domain} {{", f"\tredir https://{site_name}{{uri}} permanent", "\timport access_log", "}", ""]
+        # the apex's 301 carries the same headers as the site (and no Server header when
+        # strip_server_header): 2026-12-16, neon's review finding 6
+        apex_block = ([f"{domain} {{", f"\tredir https://{site_name}{{uri}} permanent", "\timport security_headers",
+                       "\timport access_log", "}", ""]
                       if canon and g("site.apex_redirect", True) else [])
         headers = [f"{k} {json.dumps(v)}" for k, v in g("site.headers", {}).items()]
         if g("site.strip_server_header", False):
