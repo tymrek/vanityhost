@@ -178,6 +178,38 @@ if on www && on znc; then
   alert internal-blocked 2
 else skip "F2: needs www and znc"; fi
 
+# F4 (2026-12-16, neon's review finding 3): the honeynet is default deny between containers.
+# honey and the tarpit are both internet-facing decoys: neither may reach the other (TCP, UDP
+# and ICMP, both ways), every attempt dropped and logged FWD-DROP (defcon internal-blocked,
+# DEFCON 2). Positive controls first: both answer on their port from the host, so a "can't
+# reach" below is the bridge, not a dead service. docs/security.md#bridge-isolation
+if on honey && [[ ${VH_ROLES_TARPIT_ENABLED:-0} == 1 ]]; then
+  mark
+  HN=$VH_ROLES_HONEY_HONEYNET_IP TN=$VH_ROLES_TARPIT_HONEYNET_IP HP=${VH_HONEY_SERVICES_SSH_PORT:-22}
+  timeout 4 bash -c "</dev/tcp/$HN/$HP" 2>/dev/null && ok "F4: control: honey answers on $HN:$HP (from the host)" || bad "F4: control: honey doesn't answer on $HN:$HP"
+  timeout 4 bash -c "</dev/tcp/$TN/22" 2>/dev/null && ok "F4: control: the tarpit answers on $TN:22 (from the host)" || bad "F4: control: the tarpit doesn't answer on $TN:22"
+  for pair in "$(ctname honey) $HN tarpit $TN 22" "tarpit $TN $(ctname honey) $HN $HP"; do
+    read -r a asrc b bdst port <<<"$pair"
+    if ! incus exec "$a" -- true </dev/null >/dev/null 2>&1; then bad "F4: $a doesn't answer a command"; bad "F4: $a: skipped UDP"; bad "F4: $a: skipped ICMP"; bad "F4: $a: no logs"; bad "F4: $a: no logs"; bad "F4: $a: no logs"; continue; fi
+    incus exec "$a" -- timeout 3 bash -c "</dev/tcp/$bdst/$port" </dev/null 2>/dev/null && bad "F4: $a reached $b on TCP/$port" || ok "F4: $a can't reach $b on TCP/$port"
+    incus exec "$a" -- bash -c "echo $TAG > /dev/udp/$bdst/9" </dev/null 2>/dev/null; ok "F4: $a sent UDP/9 to $b (no answer expected; the log below is the proof)"
+    # ICMP: ping if the image has it, else a raw socket from python3; neither is a FAIL
+    if incus exec "$a" -- sh -c 'command -v ping' </dev/null >/dev/null 2>&1; then
+      incus exec "$a" -- ping -c 1 -W 2 "$bdst" </dev/null >/dev/null 2>&1 && bad "F4: $a got a ping reply from $b" || ok "F4: $a: no ping reply from $b"
+    elif incus exec "$a" -- sh -c 'command -v python3' </dev/null >/dev/null 2>&1; then
+      incus exec "$a" -- python3 -c 'import socket,sys; s=socket.socket(socket.AF_INET,socket.SOCK_RAW,socket.IPPROTO_ICMP); s.settimeout(2); s.sendto(bytes.fromhex("0800f7ff00000000"),(sys.argv[1],0))
+try: s.recv(64); sys.exit(1)
+except socket.timeout: sys.exit(0)' "$bdst" </dev/null 2>/dev/null && ok "F4: $a: no ICMP echo reply from $b (raw socket)" || bad "F4: $a got an ICMP reply from $b (or couldn't send)"
+    else bad "F4: $a has neither ping nor python3: ICMP not tested"; fi
+    sleep 2
+    for pr in TCP UDP ICMP; do
+      klog "FWD-DROP: .*SRC=$asrc DST=$bdst .*PROTO=$pr" && ok "F4: logged FWD-DROP $a -> $b $pr" || bad "F4: no FWD-DROP line for $a -> $b $pr"
+    done
+  done
+  alert internal-blocked 2
+  expect 15 "F4: honeynet isolation checks (2 controls, 6 per direction, 1 alert)"
+else skip "F4: needs honey and the tarpit on the honeynet"; fi
+
 # C1: something inside touches the canary
 c=$(senders | grep -vx canary | head -n 1)
 body="username=$TAG&password=x"
